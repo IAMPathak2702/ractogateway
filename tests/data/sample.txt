@@ -1,0 +1,41 @@
+Introduction to Artificial Intelligence
+
+Artificial intelligence (AI) is the simulation of human intelligence processes by
+computer systems. These processes include learning, reasoning, and self-correction.
+The term was coined by John McCarthy in 1956 at the Dartmouth Conference, where the
+discipline was born.
+
+Machine Learning
+
+Machine learning is a method of data analysis that automates analytical model building.
+It is based on the idea that systems can learn from data, identify patterns, and make
+decisions with minimal human intervention. Supervised learning uses labelled training
+data; unsupervised learning discovers hidden structure in unlabelled data; reinforcement
+learning trains agents through reward and penalty signals.
+
+Deep Learning
+
+Deep learning is part of a broader family of machine-learning methods based on artificial
+neural networks with representation learning. Modern architectures include convolutional
+neural networks (CNNs) for image tasks, recurrent neural networks (RNNs) for sequences,
+and transformers for natural language. GPT-4, Claude, and Gemini are all transformer-based
+large language models (LLMs).
+
+Natural Language Processing
+
+Natural language processing (NLP) is a subfield of linguistics, computer science, and
+artificial intelligence concerned with the interactions between computers and human
+language. Tasks include tokenisation, named-entity recognition, sentiment analysis,
+machine translation, question answering, and text summarisation.
+
+Computer Vision
+
+Computer vision is an interdisciplinary field that deals with how computers gain
+high-level understanding from digital images or videos. Applications include object
+detection, facial recognition, medical image analysis, and autonomous driving.
+
+Ethics and Safety
+
+As AI systems become more powerful, ensuring they are safe, fair, and aligned with
+human values becomes critical. Researchers study topics such as interpretability,
+robustness, bias mitigation, and value alignment to ensure beneficial outcomes.

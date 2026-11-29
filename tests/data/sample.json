@@ -1,0 +1,37 @@
+{
+  "library": "RactoGateway",
+  "version": "0.1.4",
+  "description": "A unified, production-ready AI SDK for OpenAI, Google Gemini, and Anthropic Claude.",
+  "features": [
+    "RACTO Prompt Engine",
+    "Developer Kits (OpenAI, Google, Anthropic)",
+    "Streaming (sync and async)",
+    "Embeddings",
+    "Tool Calling",
+    "RAG Pipeline",
+    "Fine-tuning",
+    "Performance Optimisation (cache, routing, truncation)",
+    "Redis Infrastructure",
+    "Celery Task Queue",
+    "Kafka Event Streaming",
+    "Model Context Protocol (MCP)"
+  ],
+  "rag_components": {
+    "readers": ["TextReader", "PdfReader", "WordReader", "SpreadsheetReader", "ImageReader", "HtmlReader"],
+    "chunkers": ["FixedChunker", "RecursiveChunker", "SentenceChunker", "SemanticChunker"],
+    "processors": ["TextCleaner", "Lemmatizer", "ProcessingPipeline"],
+    "embedders": ["OpenAIEmbedder", "GoogleEmbedder", "VoyageEmbedder"],
+    "stores": ["InMemoryVectorStore", "ChromaStore", "FAISSStore", "PineconeStore",
+               "QdrantStore", "WeaviateStore", "MilvusStore", "PGVectorStore"]
+  },
+  "install_extras": {
+    "openai": "pip install ractogateway[openai]",
+    "google": "pip install ractogateway[google]",
+    "anthropic": "pip install ractogateway[anthropic]",
+    "rag": "pip install ractogateway[rag]",
+    "rag_all": "pip install ractogateway[rag-all]",
+    "redis": "pip install ractogateway[redis]"
+  },
+  "python_requires": ">=3.10",
+  "license": "Apache-2.0"
+}
