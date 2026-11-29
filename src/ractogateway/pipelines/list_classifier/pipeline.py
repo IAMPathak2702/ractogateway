@@ -102,11 +102,11 @@ _UNSET: Any = object()
 # ---------------------------------------------------------------------------
 
 _PROVIDER_MAP: dict[str, tuple[str, str]] = {
-    "openai":       ("ractogateway.openai_developer_kit",       "OpenAIDeveloperKit"),
-    "anthropic":    ("ractogateway.anthropic_developer_kit",    "AnthropicDeveloperKit"),
-    "google":       ("ractogateway.google_developer_kit",       "GoogleDeveloperKit"),
-    "ollama":       ("ractogateway.ollama_developer_kit",       "OllamaDeveloperKit"),
-    "huggingface":  ("ractogateway.huggingface_developer_kit",  "HuggingFaceDeveloperKit"),
+    "openai": ("ractogateway.openai_developer_kit", "OpenAIDeveloperKit"),
+    "anthropic": ("ractogateway.anthropic_developer_kit", "AnthropicDeveloperKit"),
+    "google": ("ractogateway.google_developer_kit", "GoogleDeveloperKit"),
+    "ollama": ("ractogateway.ollama_developer_kit", "OllamaDeveloperKit"),
+    "huggingface": ("ractogateway.huggingface_developer_kit", "HuggingFaceDeveloperKit"),
 }
 
 
@@ -133,14 +133,12 @@ def _build_kit(
     """
     provider_lower = provider.lower()
     if provider_lower not in _PROVIDER_MAP:
-        raise ValueError(
-            f"Unknown provider {provider!r}. "
-            f"Supported: {sorted(_PROVIDER_MAP)}"
-        )
+        raise ValueError(f"Unknown provider {provider!r}. Supported: {sorted(_PROVIDER_MAP)}")
 
     module_path, class_name = _PROVIDER_MAP[provider_lower]
     try:
         from importlib import import_module  # noqa: PLC0415
+
         mod = import_module(module_path)
         kit_cls = getattr(mod, class_name)
     except ImportError as exc:
@@ -183,15 +181,12 @@ _DEFAULT_CLASSIFIER_PROMPT = RactoPrompt(
         "List multiple selections in descending confidence order (best match first).",
         "NO_MATCH: If no option matches well, still pick the single closest option "
         "and assign it a low confidence (< 0.3) rather than returning empty.",
-        "SINGLE_MODE: In single-selection mode 'selected' must be a plain string, "
-        "not a list.",
-        "MULTI_MODE: In multiple-selection mode 'selected' must be a JSON array "
-        "of strings.",
+        "SINGLE_MODE: In single-selection mode 'selected' must be a plain string, not a list.",
+        "MULTI_MODE: In multiple-selection mode 'selected' must be a JSON array of strings.",
     ],
     tone="precise, structured, and terse",
     output_format=(
-        "A single valid JSON object whose schema is shown in the user message. "
-        "Nothing else."
+        "A single valid JSON object whose schema is shown in the user message. Nothing else."
     ),
     anti_hallucination=True,
 )
@@ -233,9 +228,7 @@ def _match_fuzzy(raw: str, options: list[str], case_sensitive: bool) -> str | No
     """stdlib difflib fuzzy match — returns best match above 0.6 cutoff."""
     norm_options = {_norm(o, case_sensitive): o for o in options}
     candidates = list(norm_options.keys())
-    matches = difflib.get_close_matches(
-        _norm(raw, case_sensitive), candidates, n=1, cutoff=0.6
-    )
+    matches = difflib.get_close_matches(_norm(raw, case_sensitive), candidates, n=1, cutoff=0.6)
     return norm_options[matches[0]] if matches else None
 
 
@@ -343,9 +336,7 @@ def _build_classifier_message(  # noqa: PLR0913
     if include_confidence:
         schema_lines.append(confidence_schema)
     if score_all:
-        schema_lines.append(
-            '"all_scores": {"<option>": <float>, ...}  // score for EVERY option'
-        )
+        schema_lines.append('"all_scores": {"<option>": <float>, ...}  // score for EVERY option')
     if include_reasoning:
         schema_lines.append('"reasoning": "<one-sentence explanation>"')
 
@@ -359,14 +350,13 @@ def _build_classifier_message(  # noqa: PLR0913
             example_lines.append('"confidences": [0.95]')
     if score_all:
         scores_ex = ", ".join(
-            f'"{o}": {round(0.9 - i * 0.15, 2)}'
-            for i, o in enumerate(options[:4])
+            f'"{o}": {round(0.9 - i * 0.15, 2)}' for i, o in enumerate(options[:4])
         )
         example_lines.append(f'"all_scores": {{{scores_ex}}}')
     if include_reasoning:
         example_lines.append('"reasoning": "The query closely matches this option."')
 
-    schema_str  = "{\n  " + ",\n  ".join(schema_lines) + "\n}"
+    schema_str = "{\n  " + ",\n  ".join(schema_lines) + "\n}"
     example_str = "{\n  " + ",\n  ".join(example_lines) + "\n}"
 
     retry_block = ""
@@ -423,21 +413,16 @@ def _parse_and_validate(  # noqa: PLR0912, PLR0913
         data = json.loads(json_text)
     except json.JSONDecodeError as exc:
         raise ValueError(
-            f"LLM response is not valid JSON: {exc}. "
-            f"Received: {json_text[:300]!r}"
+            f"LLM response is not valid JSON: {exc}. Received: {json_text[:300]!r}"
         ) from exc
 
     if not isinstance(data, dict):
-        raise ValueError(
-            f"Expected a JSON object, got {type(data).__name__}."
-        )
+        raise ValueError(f"Expected a JSON object, got {type(data).__name__}.")
 
     # ── selected ─────────────────────────────────────────────────────────
     raw_selected = data.get("selected")
     if raw_selected is None:
-        raise ValueError(
-            f"LLM response missing 'selected' field. Keys found: {list(data.keys())}"
-        )
+        raise ValueError(f"LLM response missing 'selected' field. Keys found: {list(data.keys())}")
 
     raw_list: list[str]
     if isinstance(raw_selected, str):
@@ -445,9 +430,7 @@ def _parse_and_validate(  # noqa: PLR0912, PLR0913
     elif isinstance(raw_selected, list):
         raw_list = [str(x) for x in raw_selected]
     else:
-        raise ValueError(
-            f"'selected' must be string or list, got {type(raw_selected).__name__}."
-        )
+        raise ValueError(f"'selected' must be string or list, got {type(raw_selected).__name__}.")
 
     if not raw_list:
         raise ValueError("'selected' is empty — LLM must choose at least one option.")
@@ -479,9 +462,7 @@ def _parse_and_validate(  # noqa: PLR0912, PLR0913
         try:
             options_enum(matched)
         except ValueError as exc:
-            raise ValueError(
-                f"Option {matched!r} not in options Enum."
-            ) from exc
+            raise ValueError(f"Option {matched!r} not in options Enum.") from exc
 
         if matched not in validated:
             validated.append(matched)
@@ -496,10 +477,7 @@ def _parse_and_validate(  # noqa: PLR0912, PLR0913
         else:
             raw_confs = data.get("confidences")
             if isinstance(raw_confs, list) and raw_confs:
-                confidences = [
-                    max(0.0, min(1.0, float(c)))
-                    for c in raw_confs[: len(validated)]
-                ]
+                confidences = [max(0.0, min(1.0, float(c))) for c in raw_confs[: len(validated)]]
                 while len(confidences) < len(validated):
                     confidences.append(1.0)
             else:
@@ -526,11 +504,12 @@ def _parse_and_validate(  # noqa: PLR0912, PLR0913
                 score_raw = raw_scores.get(opt)
                 if score_raw is None:
                     score_raw = next(
-                        (v for k, v in raw_scores.items()
-                         if _norm(k, False) == _norm(opt, False)),
+                        (v for k, v in raw_scores.items() if _norm(k, False) == _norm(opt, False)),
                         None,
                     )
-                all_scores[opt] = max(0.0, min(1.0, float(score_raw))) if score_raw is not None else 0.0
+                all_scores[opt] = (
+                    max(0.0, min(1.0, float(score_raw))) if score_raw is not None else 0.0
+                )
 
     # ── reasoning ─────────────────────────────────────────────────────────
     reasoning: str | None = None
@@ -692,15 +671,13 @@ class ListClassifierPipeline:
         _valid_modes = {"single", "multiple"}
         if selection_mode not in _valid_modes:
             raise ValueError(
-                f"selection_mode must be one of {sorted(_valid_modes)}, "
-                f"got {selection_mode!r}"
+                f"selection_mode must be one of {sorted(_valid_modes)}, got {selection_mode!r}"
             )
 
         _valid_formats = {"string", "dict", "pydantic"}
         if output_format not in _valid_formats:
             raise ValueError(
-                f"output_format must be one of {sorted(_valid_formats)}, "
-                f"got {output_format!r}"
+                f"output_format must be one of {sorted(_valid_formats)}, got {output_format!r}"
             )
 
         if confidence_threshold is not None and not (0.0 <= confidence_threshold <= 1.0):
@@ -710,7 +687,7 @@ class ListClassifierPipeline:
 
         self._kit = kit
         self._options: list[str] | None = list(options) if options is not None else None
-        self._lock = threading.Lock()          # guards _options mutations
+        self._lock = threading.Lock()  # guards _options mutations
         self._selection_mode = selection_mode
         self._output_format = output_format
         self._prompt = prompt or _DEFAULT_CLASSIFIER_PROMPT
@@ -935,10 +912,14 @@ class ListClassifierPipeline:
             Type depends on *output_format*.
         """
         cfg = self._resolve_config(
-            options=options, selection_mode=selection_mode,
-            output_format=output_format, temperature=temperature,
-            max_tokens=max_tokens, confidence_threshold=confidence_threshold,
-            session_id=session_id, user_id=user_id,
+            options=options,
+            selection_mode=selection_mode,
+            output_format=output_format,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            confidence_threshold=confidence_threshold,
+            session_id=session_id,
+            user_id=user_id,
         )
         ts = _utc_now()
         t0 = time.perf_counter()
@@ -949,8 +930,13 @@ class ListClassifierPipeline:
             cached = self._lookup_semantic_cache(user_query)
         if cached is not None:
             latency_ms = (time.perf_counter() - t0) * 1000
-            self._audit_log(cached, session_id=cfg["session_id"],
-                            user_id=cfg["user_id"], latency_ms=latency_ms, timestamp=ts)
+            self._audit_log(
+                cached,
+                session_id=cfg["session_id"],
+                user_id=cfg["user_id"],
+                latency_ms=latency_ms,
+                timestamp=ts,
+            )
             return self._format_output(cached, cfg["output_format"])
 
         # ── Live LLM call ─────────────────────────────────────────────────
@@ -970,8 +956,13 @@ class ListClassifierPipeline:
         if not result.error:
             self._store_exact_cache(user_query, cfg, result)
             self._store_semantic_cache(user_query, result)
-        self._audit_log(result, session_id=cfg["session_id"],
-                        user_id=cfg["user_id"], latency_ms=latency_ms, timestamp=ts)
+        self._audit_log(
+            result,
+            session_id=cfg["session_id"],
+            user_id=cfg["user_id"],
+            latency_ms=latency_ms,
+            timestamp=ts,
+        )
         return self._format_output(result, cfg["output_format"])
 
     def batch_run(  # noqa: PLR0913
@@ -1003,10 +994,14 @@ class ListClassifierPipeline:
             One result per query, in the same order.
         """
         shared: dict[str, Any] = dict(
-            options=options, selection_mode=selection_mode,
-            output_format=output_format, temperature=temperature,
-            max_tokens=max_tokens, confidence_threshold=confidence_threshold,
-            session_id=session_id, user_id=user_id,
+            options=options,
+            selection_mode=selection_mode,
+            output_format=output_format,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            confidence_threshold=confidence_threshold,
+            session_id=session_id,
+            user_id=user_id,
         )
         return [self.run(q, **shared) for q in queries]
 
@@ -1029,10 +1024,14 @@ class ListClassifierPipeline:
     ) -> ClassifierResult | str | dict[str, Any]:
         """Async variant of :meth:`run` — identical parameters."""
         cfg = self._resolve_config(
-            options=options, selection_mode=selection_mode,
-            output_format=output_format, temperature=temperature,
-            max_tokens=max_tokens, confidence_threshold=confidence_threshold,
-            session_id=session_id, user_id=user_id,
+            options=options,
+            selection_mode=selection_mode,
+            output_format=output_format,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            confidence_threshold=confidence_threshold,
+            session_id=session_id,
+            user_id=user_id,
         )
         ts = _utc_now()
         t0 = time.perf_counter()
@@ -1043,8 +1042,13 @@ class ListClassifierPipeline:
             cached = self._lookup_semantic_cache(user_query)
         if cached is not None:
             latency_ms = (time.perf_counter() - t0) * 1000
-            self._audit_log(cached, session_id=cfg["session_id"],
-                            user_id=cfg["user_id"], latency_ms=latency_ms, timestamp=ts)
+            self._audit_log(
+                cached,
+                session_id=cfg["session_id"],
+                user_id=cfg["user_id"],
+                latency_ms=latency_ms,
+                timestamp=ts,
+            )
             return self._format_output(cached, cfg["output_format"])
 
         # ── Live LLM call ─────────────────────────────────────────────────
@@ -1064,8 +1068,13 @@ class ListClassifierPipeline:
         if not result.error:
             self._store_exact_cache(user_query, cfg, result)
             self._store_semantic_cache(user_query, result)
-        self._audit_log(result, session_id=cfg["session_id"],
-                        user_id=cfg["user_id"], latency_ms=latency_ms, timestamp=ts)
+        self._audit_log(
+            result,
+            session_id=cfg["session_id"],
+            user_id=cfg["user_id"],
+            latency_ms=latency_ms,
+            timestamp=ts,
+        )
         return self._format_output(result, cfg["output_format"])
 
     async def abatch_run(  # noqa: PLR0913
@@ -1099,10 +1108,14 @@ class ListClassifierPipeline:
             Results in the same order as *queries*.
         """
         shared: dict[str, Any] = dict(
-            options=options, selection_mode=selection_mode,
-            output_format=output_format, temperature=temperature,
-            max_tokens=max_tokens, confidence_threshold=confidence_threshold,
-            session_id=session_id, user_id=user_id,
+            options=options,
+            selection_mode=selection_mode,
+            output_format=output_format,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            confidence_threshold=confidence_threshold,
+            session_id=session_id,
+            user_id=user_id,
         )
 
         if max_concurrency is None:
@@ -1173,11 +1186,16 @@ class ListClassifierPipeline:
             try:
                 selected, confidences, all_scores, reasoning, fuzzy_corrected = (
                     _parse_and_validate(
-                        content, options, options_enum,
+                        content,
+                        options,
+                        options_enum,
                         cfg["selection_mode"],
-                        self._include_confidence, self._include_reasoning,
-                        self._score_all, self._case_sensitive,
-                        cfg["confidence_threshold"], self._fuzzy_fallback,
+                        self._include_confidence,
+                        self._include_reasoning,
+                        self._score_all,
+                        self._case_sensitive,
+                        cfg["confidence_threshold"],
+                        self._fuzzy_fallback,
                     )
                 )
                 break
@@ -1258,11 +1276,16 @@ class ListClassifierPipeline:
             try:
                 selected, confidences, all_scores, reasoning, fuzzy_corrected = (
                     _parse_and_validate(
-                        content, options, options_enum,
+                        content,
+                        options,
+                        options_enum,
                         cfg["selection_mode"],
-                        self._include_confidence, self._include_reasoning,
-                        self._score_all, self._case_sensitive,
-                        cfg["confidence_threshold"], self._fuzzy_fallback,
+                        self._include_confidence,
+                        self._include_reasoning,
+                        self._score_all,
+                        self._case_sensitive,
+                        cfg["confidence_threshold"],
+                        self._fuzzy_fallback,
                     )
                 )
                 break
@@ -1329,14 +1352,14 @@ class ListClassifierPipeline:
             resolved_threshold = confidence_threshold
 
         return {
-            "options":              final_options,
-            "selection_mode":       selection_mode or self._selection_mode,
-            "output_format":        output_format or self._output_format,
-            "temperature":          temperature if temperature is not None else self._temperature,
-            "max_tokens":           max_tokens if max_tokens is not None else self._max_tokens,
+            "options": final_options,
+            "selection_mode": selection_mode or self._selection_mode,
+            "output_format": output_format or self._output_format,
+            "temperature": temperature if temperature is not None else self._temperature,
+            "max_tokens": max_tokens if max_tokens is not None else self._max_tokens,
             "confidence_threshold": resolved_threshold,
-            "session_id":           session_id,
-            "user_id":              user_id if user_id is not None else self._user_id,
+            "session_id": session_id,
+            "user_id": user_id if user_id is not None else self._user_id,
         }
 
     # ------------------------------------------------------------------
@@ -1360,16 +1383,20 @@ class ListClassifierPipeline:
     # Pipeline-level caching
     # ------------------------------------------------------------------
 
-    def _lookup_exact_cache(
-        self, user_query: str, cfg: dict[str, Any]
-    ) -> ClassifierResult | None:
+    def _lookup_exact_cache(self, user_query: str, cfg: dict[str, Any]) -> ClassifierResult | None:
         """Return a cached :class:`ClassifierResult` on an exact hit, else ``None``."""
         if self._exact_cache is None:
             return None
         key = _exact_cache_key(
-            user_query, cfg["options"], cfg["selection_mode"],
-            self._include_confidence, self._include_reasoning, self._score_all,
-            cfg["temperature"], cfg["max_tokens"], cfg["confidence_threshold"],
+            user_query,
+            cfg["options"],
+            cfg["selection_mode"],
+            self._include_confidence,
+            self._include_reasoning,
+            self._score_all,
+            cfg["temperature"],
+            cfg["max_tokens"],
+            cfg["confidence_threshold"],
         )
         try:
             cached = self._exact_cache.get(*key)
@@ -1389,9 +1416,15 @@ class ListClassifierPipeline:
         if self._exact_cache is None:
             return
         key = _exact_cache_key(
-            user_query, cfg["options"], cfg["selection_mode"],
-            self._include_confidence, self._include_reasoning, self._score_all,
-            cfg["temperature"], cfg["max_tokens"], cfg["confidence_threshold"],
+            user_query,
+            cfg["options"],
+            cfg["selection_mode"],
+            self._include_confidence,
+            self._include_reasoning,
+            self._score_all,
+            cfg["temperature"],
+            cfg["max_tokens"],
+            cfg["confidence_threshold"],
         )
         try:
             self._exact_cache.put(*key, _result_to_llm_response(result))
@@ -1468,8 +1501,7 @@ class ListClassifierPipeline:
             except Exception:  # noqa: BLE001
                 remaining = 0
             raise ClassifierRateLimitExceededError(
-                f"Rate limit exceeded for user '{user_id}'. "
-                f"Remaining quota: {remaining} tokens."
+                f"Rate limit exceeded for user '{user_id}'. Remaining quota: {remaining} tokens."
             )
 
     # ------------------------------------------------------------------
@@ -1492,9 +1524,7 @@ class ListClassifierPipeline:
             parts.append(f"  {role}: {content_snippet}")
         return "\n".join(parts) + "\n\n"
 
-    def _save_memory(
-        self, session_id: str | None, user_query: str, answer: str
-    ) -> None:
+    def _save_memory(self, session_id: str | None, user_query: str, answer: str) -> None:
         if self._memory is None or not session_id:
             return
         try:
@@ -1508,9 +1538,7 @@ class ListClassifierPipeline:
     # Telemetry
     # ------------------------------------------------------------------
 
-    def _record_span(
-        self, operation: str, latency_ms: float, usage: dict[str, int]
-    ) -> None:
+    def _record_span(self, operation: str, latency_ms: float, usage: dict[str, int]) -> None:
         if self._tracer is not None:
             self._tracer.record_chat_span(
                 provider="pipeline",

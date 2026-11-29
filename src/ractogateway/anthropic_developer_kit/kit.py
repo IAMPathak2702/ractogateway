@@ -213,6 +213,7 @@ class AnthropicDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -383,6 +384,7 @@ class AnthropicDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -566,6 +568,7 @@ class AnthropicDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -696,6 +699,7 @@ class AnthropicDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)

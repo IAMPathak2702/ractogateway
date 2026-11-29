@@ -199,18 +199,18 @@ class GatewayMetricsMiddleware:
         m["requests_total"].labels(
             provider=provider, model=model, operation=operation, status=status
         ).inc()
-        m["duration_seconds"].labels(
-            provider=provider, model=model, operation=operation
-        ).observe(latency_s)
+        m["duration_seconds"].labels(provider=provider, model=model, operation=operation).observe(
+            latency_s
+        )
 
         if input_tokens > 0:
-            m["tokens_total"].labels(
-                provider=provider, model=model, token_type="input"
-            ).inc(input_tokens)
+            m["tokens_total"].labels(provider=provider, model=model, token_type="input").inc(
+                input_tokens
+            )
         if output_tokens > 0:
-            m["tokens_total"].labels(
-                provider=provider, model=model, token_type="output"
-            ).inc(output_tokens)
+            m["tokens_total"].labels(provider=provider, model=model, token_type="output").inc(
+                output_tokens
+            )
 
         cost = self._compute_cost(model, input_tokens, output_tokens)
         if cost > 0:

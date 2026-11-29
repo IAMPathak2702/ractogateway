@@ -64,15 +64,13 @@ class RightToForget:
         if not self._purged:
             return messages
         try:
-            from ractogateway.mail._models import MailMessage  # noqa: PLC0415
+            from ractogateway.mail._models import MailMessage
         except ImportError:
             return messages
         return [
             m
             for m in messages
-            if not (
-                isinstance(m, MailMessage) and m.sender.email.casefold() in self._purged
-            )
+            if not (isinstance(m, MailMessage) and m.sender.email.casefold() in self._purged)
         ]
 
     def purged_count(self) -> int:

@@ -126,9 +126,7 @@ class OllamaServerManager:
             If the server does not become ready within *startup_timeout* seconds.
         """
         if self.is_running:
-            raise RuntimeError(
-                f"OllamaServerManager is already running on {self.base_url}."
-            )
+            raise RuntimeError(f"OllamaServerManager is already running on {self.base_url}.")
 
         env = {**os.environ, "OLLAMA_HOST": f"{self.host}:{self.port}"}
         self._proc = subprocess.Popen(
@@ -177,9 +175,7 @@ class OllamaServerManager:
             If ``ollama pull`` exits with a non-zero status.
         """
         if not self.is_running:
-            raise RuntimeError(
-                "OllamaServerManager is not running.  Call .start() first."
-            )
+            raise RuntimeError("OllamaServerManager is not running.  Call .start() first.")
         env = {**os.environ, "OLLAMA_HOST": f"{self.host}:{self.port}"}
         subprocess.run(
             [self.ollama_bin, "pull", model],

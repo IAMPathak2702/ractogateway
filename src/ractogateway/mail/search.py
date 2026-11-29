@@ -275,11 +275,15 @@ class IndianCalendar:
         elif "last diwali" in lowered:
             year = current.year
             diwali = _HOLIDAYS["diwali"].get(year)
-            if diwali is not None and datetime.combine(
-                diwali,
-                time.max,
-                tzinfo=timezone.utc,
-            ) > current:
+            if (
+                diwali is not None
+                and datetime.combine(
+                    diwali,
+                    time.max,
+                    tzinfo=timezone.utc,
+                )
+                > current
+            ):
                 year -= 1
             diwali = _HOLIDAYS["diwali"].get(year)
             if diwali is None:
@@ -333,7 +337,8 @@ class IndianCalendar:
         elif re.search(r"\blast\s+month\b", lowered):
             month = current.month - 1 if current.month > 1 else 12
             year = current.year if current.month > 1 else current.year - 1
-            import calendar  # noqa: PLC0415
+            import calendar
+
             last_day = calendar.monthrange(year, month)[1]
             resolved = _date_range(
                 "last month",
@@ -341,7 +346,8 @@ class IndianCalendar:
                 date(year, month, last_day),
             )
         elif re.search(r"\bthis\s+month\b", lowered):
-            import calendar  # noqa: PLC0415
+            import calendar
+
             last_day = calendar.monthrange(current.year, current.month)[1]
             resolved = _date_range(
                 "this month",

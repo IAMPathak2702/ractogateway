@@ -161,9 +161,7 @@ def test_privacy_redaction_and_verbatim_mode() -> None:
         subject="Vendor KYC",
         sender="finance@example.com",
         sent_at=datetime(2024, 3, 1, 8, 0, tzinfo=UTC),
-        body_text=(
-            "PAN AABCM1234D and email vendor@example.com were shared for onboarding."
-        ),
+        body_text=("PAN AABCM1234D and email vendor@example.com were shared for onboarding."),
     )
     mail = RactoMailKit(
         connectors=[MockMailConnector(messages=[sensitive])],
@@ -315,8 +313,7 @@ def test_commitment_detection() -> None:
                 sender="vendor@example.com",
                 sent_at=datetime(2024, 3, 5, 9, 0, tzinfo=UTC),
                 body_text=(
-                    "I will send the goods by Friday. "
-                    "We'll follow up with the tracking number."
+                    "I will send the goods by Friday. We'll follow up with the tracking number."
                 ),
             )
         ]
@@ -551,7 +548,9 @@ def test_analytics_computes_sentiment_and_duplicates() -> None:
 
     assert result.total_emails == 4
     assert result.unique_contacts >= 1
-    assert "positive" in result.sentiment_distribution or "neutral" in result.sentiment_distribution
+    assert (
+        "positive" in result.sentiment_distribution or "neutral" in result.sentiment_distribution
+    )
     assert isinstance(result.top_senders, list)
 
 

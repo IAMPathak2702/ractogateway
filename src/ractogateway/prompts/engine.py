@@ -38,9 +38,7 @@ class _Unset:
 # ---------------------------------------------------------------------------
 
 #: MIME types treated as images by every provider.
-_IMAGE_MIMES: frozenset[str] = frozenset(
-    {"image/jpeg", "image/png", "image/gif", "image/webp"}
-)
+_IMAGE_MIMES: frozenset[str] = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
 
 
 class RactoFile:
@@ -218,17 +216,13 @@ def _build_anthropic_content(
                 }
             )
         elif f.is_text:
-            parts.append(
-                {"type": "text", "text": f.data.decode("utf-8", errors="replace")}
-            )
+            parts.append({"type": "text", "text": f.data.decode("utf-8", errors="replace")})
         else:
             label = f.name or "attachment"
             parts.append(
                 {
                     "type": "text",
-                    "text": (
-                        f"[File: {label} ({f.mime_type}) — base64 encoded]\n{f.base64_data}"
-                    ),
+                    "text": (f"[File: {label} ({f.mime_type}) — base64 encoded]\n{f.base64_data}"),
                 }
             )
     parts.append({"type": "text", "text": user_message})
@@ -784,8 +778,7 @@ class RactoPrompt(BaseModel):
         )
         suggestion = f" Did you mean {hint!r}?" if hint else ""
         raise AttributeError(
-            f"RactoPrompt has no field {name!r}.{suggestion} "
-            f"Valid fields: {', '.join(fields)}."
+            f"RactoPrompt has no field {name!r}.{suggestion} Valid fields: {', '.join(fields)}."
         )
 
     @staticmethod

@@ -24,37 +24,105 @@ _SIGNATURE_PATTERNS = [
 ]
 
 _COMMITMENT_KEYWORDS = [
-    "will send", "will deliver", "will provide", "will get back",
-    "shall send", "shall deliver", "promise", "commit",
-    "by end of", "by friday", "by monday", "by tuesday", "by wednesday",
-    "by thursday", "by saturday", "by sunday", "before the deadline",
-    "deliver by", "send you", "get back to you", "follow up",
-    "will do", "i'll", "we'll",
+    "will send",
+    "will deliver",
+    "will provide",
+    "will get back",
+    "shall send",
+    "shall deliver",
+    "promise",
+    "commit",
+    "by end of",
+    "by friday",
+    "by monday",
+    "by tuesday",
+    "by wednesday",
+    "by thursday",
+    "by saturday",
+    "by sunday",
+    "before the deadline",
+    "deliver by",
+    "send you",
+    "get back to you",
+    "follow up",
+    "will do",
+    "i'll",
+    "we'll",
 ]
 
 _DECISION_KEYWORDS = [
-    "decided", "agreed to", "approved", "confirmed", "finalized",
-    "go ahead", "proceed", "rejected", "cancelled", "accepted",
-    "concluded", "resolved", "we have agreed",
+    "decided",
+    "agreed to",
+    "approved",
+    "confirmed",
+    "finalized",
+    "go ahead",
+    "proceed",
+    "rejected",
+    "cancelled",
+    "accepted",
+    "concluded",
+    "resolved",
+    "we have agreed",
 ]
 
 _OPEN_ITEM_KEYWORDS = [
-    "pending", "awaiting", "need to", "please clarify", "can you",
-    "could you", "when will", "update on", "still waiting",
-    "not yet", "outstanding",
+    "pending",
+    "awaiting",
+    "need to",
+    "please clarify",
+    "can you",
+    "could you",
+    "when will",
+    "update on",
+    "still waiting",
+    "not yet",
+    "outstanding",
 ]
 
-_SENTIMENT_POSITIVE_WORDS = frozenset([
-    "happy", "pleased", "great", "excellent", "thank", "appreciate",
-    "good", "wonderful", "satisfied", "resolved", "perfect", "agree",
-    "helpful", "smooth", "successful", "fantastic",
-])
+_SENTIMENT_POSITIVE_WORDS = frozenset(
+    [
+        "happy",
+        "pleased",
+        "great",
+        "excellent",
+        "thank",
+        "appreciate",
+        "good",
+        "wonderful",
+        "satisfied",
+        "resolved",
+        "perfect",
+        "agree",
+        "helpful",
+        "smooth",
+        "successful",
+        "fantastic",
+    ]
+)
 
-_SENTIMENT_NEGATIVE_WORDS = frozenset([
-    "unhappy", "disappointed", "issue", "problem", "concern", "dispute",
-    "error", "failed", "delay", "incorrect", "wrong", "complaint",
-    "urgent", "escalate", "angry", "frustrated", "dissatisfied", "unacceptable",
-])
+_SENTIMENT_NEGATIVE_WORDS = frozenset(
+    [
+        "unhappy",
+        "disappointed",
+        "issue",
+        "problem",
+        "concern",
+        "dispute",
+        "error",
+        "failed",
+        "delay",
+        "incorrect",
+        "wrong",
+        "complaint",
+        "urgent",
+        "escalate",
+        "angry",
+        "frustrated",
+        "dissatisfied",
+        "unacceptable",
+    ]
+)
 
 
 def strip_quotes(text: str) -> str:

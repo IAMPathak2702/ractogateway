@@ -32,9 +32,9 @@ class CommitmentDetector:
         for message in messages:
             texts = extract_commitments_from_text(message.combined_text())
             for idx, commit_text in enumerate(texts):
-                commitment_id = hashlib.sha256(
-                    f"{message.message_id}:{idx}".encode()
-                ).hexdigest()[:16]
+                commitment_id = hashlib.sha256(f"{message.message_id}:{idx}".encode()).hexdigest()[
+                    :16
+                ]
                 commitments.append(
                     Commitment(
                         commitment_id=commitment_id,
@@ -61,7 +61,7 @@ class UnansweredDetector:
         important_senders: list[str] | None = None,
         min_age_hours: float = 24.0,
     ) -> list[UnansweredEmail]:
-        important = set(s.casefold() for s in (important_senders or []))
+        important = {s.casefold() for s in (important_senders or [])}
         now = datetime.now(tz=timezone.utc)
         thread_counts: Counter[str] = Counter(m.thread_id for m in messages)
         unanswered: list[UnansweredEmail] = []
@@ -152,8 +152,7 @@ class ContactProfiler:
         detector = CommitmentDetector()
         commitments = detector.detect(contact_messages)
         summary = (
-            f"{contact_email} has sent {len(contact_messages)} email(s). "
-            f"Sentiment trend: {trend}."
+            f"{contact_email} has sent {len(contact_messages)} email(s). Sentiment trend: {trend}."
         )
         if unresolved:
             summary += f" {len(unresolved)} unresolved issue(s) detected."
@@ -300,13 +299,13 @@ class HtmlTableExtractor:
             if data_rows:
                 for col_idx in range(len(data_rows[0])):
                     col_vals = [row[col_idx] for row in data_rows if col_idx < len(row)]
-                    if col_vals and sum(
-                        1 for v in col_vals if re.match(r"^[\d,.\s]+$", v.strip())
-                    ) > len(col_vals) * 0.5:
+                    if (
+                        col_vals
+                        and sum(1 for v in col_vals if re.match(r"^[\d,.\s]+$", v.strip()))
+                        > len(col_vals) * 0.5
+                    ):
                         numeric_cols.append(col_idx)
-            all_text = " ".join(
-                headers + [c for row in data_rows[:3] for c in row]
-            ).casefold()
+            all_text = " ".join(headers + [c for row in data_rows[:3] for c in row]).casefold()
             if any(w in all_text for w in ["invoice", "bill", "gst", "tax"]):
                 inferred = "invoice"
             elif any(w in all_text for w in ["balance", "debit", "credit", "account"]):

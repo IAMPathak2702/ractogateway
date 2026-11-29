@@ -203,6 +203,7 @@ class OllamaDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -362,6 +363,7 @@ class OllamaDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -531,6 +533,7 @@ class OllamaDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -640,6 +643,7 @@ class OllamaDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -952,7 +956,6 @@ def _normalise_ollama_embedding(
     """Normalise an Ollama EmbedResponse into an EmbeddingResponse."""
     embeddings: list[list[float]] = getattr(raw, "embeddings", []) or []
     vectors = [
-        EmbeddingVector(index=i, text=texts[i], embedding=emb)
-        for i, emb in enumerate(embeddings)
+        EmbeddingVector(index=i, text=texts[i], embedding=emb) for i, emb in enumerate(embeddings)
     ]
     return EmbeddingResponse(vectors=vectors, model=model, usage={}, raw=raw)

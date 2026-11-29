@@ -120,4 +120,3 @@ class ConversationSession:
         )
         if self._store is not None:
             self._store.save(self)
-

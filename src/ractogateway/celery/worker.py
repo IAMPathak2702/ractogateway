@@ -352,7 +352,7 @@ class RactoCeleryWorker:
                 item.user_message,
                 item.temperature if item.temperature != 0.0 else temperature,
                 item.max_tokens if item.max_tokens != DEFAULT_MAX_TOKENS else max_tokens,
-                [],          # no history for batch items
+                [],  # no history for batch items
                 item.extra,
             )
             for item in items

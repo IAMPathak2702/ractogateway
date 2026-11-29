@@ -45,9 +45,7 @@ class EmailAnalyticsEngine:
             sentiment_dist[label] = sentiment_dist.get(label, 0) + 1
             email = m.sender.email
             delta = 0.1 if label == "positive" else (-0.1 if label == "negative" else 0.0)
-            rel_health[email] = round(
-                min(1.0, max(0.0, rel_health.get(email, 0.5) + delta)), 3
-            )
+            rel_health[email] = round(min(1.0, max(0.0, rel_health.get(email, 0.5) + delta)), 3)
 
         seen_hashes: set[str] = set()
         duplicates = 0

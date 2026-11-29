@@ -29,6 +29,7 @@ from ._models import FrameAnalysisMode, FrameEntry, VideoProcessorUsage
 def _require_pil():  # type: ignore[return]
     try:
         from PIL import Image  # noqa: PLC0415
+
         return Image
     except ImportError as exc:
         raise ImportError(
@@ -406,6 +407,7 @@ async def analyze_frames_async(
     sem = asyncio.Semaphore(max_workers)
 
     if mode == FrameAnalysisMode.INDIVIDUAL:
+
         async def _bounded_single(frame: FrameEntry) -> tuple[int, str, dict]:  # noqa: ANN401
             async with sem:
                 text, usg = await _analyze_single_frame_async(frame, kit)

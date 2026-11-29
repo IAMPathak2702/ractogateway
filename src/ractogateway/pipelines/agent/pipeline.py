@@ -610,9 +610,7 @@ class AgentPipeline:
             return [self._executor.execute(name, inp) for name, inp in tool_calls]
         workers = min(len(tool_calls), self._max_parallel_tools)
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [
-                pool.submit(self._executor.execute, name, inp) for name, inp in tool_calls
-            ]
+            futures = [pool.submit(self._executor.execute, name, inp) for name, inp in tool_calls]
             return [f.result() for f in futures]
 
     async def _exec_async(self, tool_calls: list[_ToolCall]) -> list[tuple[str, float]]:
@@ -621,9 +619,7 @@ class AgentPipeline:
             return [await self._executor.aexecute(name, inp) for name, inp in tool_calls]
         capped = tool_calls[: self._max_parallel_tools]
         overflow = tool_calls[self._max_parallel_tools :]
-        results: list[tuple[str, float]] = list(
-            await self._executor.aexecute_parallel(capped)
-        )
+        results: list[tuple[str, float]] = list(await self._executor.aexecute_parallel(capped))
         for name, inp in overflow:
             results.append(await self._executor.aexecute(name, inp))
         return results
@@ -747,8 +743,15 @@ class AgentPipeline:
 
             # ── Record results; check circuit breaker ─────────────────────
             consecutive_errors, cb_result = self._apply_results(
-                tool_calls, exec_results, steps, seen_calls, step_num, thought,
-                consecutive_errors, goal, usage,
+                tool_calls,
+                exec_results,
+                steps,
+                seen_calls,
+                step_num,
+                thought,
+                consecutive_errors,
+                goal,
+                usage,
             )
             if cb_result is not None:
                 return cb_result
@@ -842,8 +845,15 @@ class AgentPipeline:
 
             # ── Record results; check circuit breaker ─────────────────────
             consecutive_errors, cb_result = self._apply_results(
-                tool_calls, exec_results, steps, seen_calls, step_num, thought,
-                consecutive_errors, goal, usage,
+                tool_calls,
+                exec_results,
+                steps,
+                seen_calls,
+                step_num,
+                thought,
+                consecutive_errors,
+                goal,
+                usage,
             )
             if cb_result is not None:
                 return cb_result

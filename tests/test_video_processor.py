@@ -54,7 +54,7 @@ def _fake_jpeg_bytes() -> bytes:
         b"\x1f\x00\x00\x01\x05\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00"
         b"\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\xff\xc4\x00"
         b"\xb5\x10\x00\x02\x01\x03\x03\x02\x04\x03\x05\x05\x04\x04\x00\x00"
-        b"\x01}\x01\x02\x03\x00\x04\x11\x05\x12!1A\x06\x13Qa\x07\"q\x142"
+        b'\x01}\x01\x02\x03\x00\x04\x11\x05\x12!1A\x06\x13Qa\x07"q\x142'
         b"\x81\x91\xa1\x08#B\xb1\xc1\x15R\xd1\xf0$3br\x82\t\n\x16\x17\x18"
         b"\x19\x1a%&'()*456789:CDEFGHIJSTUVWXYZcdefghijstuvwxyz\x83\x84\x85"
         b"\x86\x87\x88\x89\x8a\x92\x93\x94\x95\x96\x97\x98\x99\x9a\xa2\xa3"
@@ -321,9 +321,7 @@ class TestVideoProcessorResultHelpers:
         """Serialised JSON must NOT embed raw image bytes."""
         result = self._make_result()
         # Add image_data to a frame
-        result.frames[0] = result.frames[0].model_copy(
-            update={"image_data": b"\xff\xd8\xff\xd9"}
-        )
+        result.frames[0] = result.frames[0].model_copy(update={"image_data": b"\xff\xd8\xff\xd9"})
         json_str = result.to_json()
         assert json_str is not None
         # Bytes are excluded by to_json's exclude argument
@@ -425,9 +423,7 @@ class TestDeduplication:
             return_value=20.0,
         ) as mock_ssim:
             raw = _make_raw_frames(2)
-            deduplicate_frames(
-                raw, similarity_threshold=90.0, method=DeduplicationMethod.SSIM
-            )
+            deduplicate_frames(raw, similarity_threshold=90.0, method=DeduplicationMethod.SSIM)
         mock_ssim.assert_called_once()
 
 
@@ -533,8 +529,8 @@ class TestTranscriptionAlignment:
 
         updated = align_frames_to_transcript(frames, segments)
 
-        assert updated[0].frame_ids == [0]   # 0.5s in [0, 1]
-        assert updated[1].frame_ids == [1]   # 1.5s in [1, 2]; frame 3 not kept → excluded
+        assert updated[0].frame_ids == [0]  # 0.5s in [0, 1]
+        assert updated[1].frame_ids == [1]  # 1.5s in [1, 2]; frame 3 not kept → excluded
 
     def test_discard_frames_not_included(self) -> None:
         from ractogateway.pipelines.video_processor._transcriber import (
@@ -554,9 +550,7 @@ class TestTranscriptionAlignment:
             align_frames_to_transcript,
         )
 
-        frames = [
-            FrameEntry(frame_id=0, timestamp=0.0, similarity_to_prev=None, kept=True)
-        ]
+        frames = [FrameEntry(frame_id=0, timestamp=0.0, similarity_to_prev=None, kept=True)]
         updated = align_frames_to_transcript(frames, [])
         assert updated == []
 
@@ -610,7 +604,9 @@ class TestSectionBuilder:
         from ractogateway.pipelines.video_processor._summarizer import build_sections
 
         frames = [
-            FrameEntry(frame_id=0, timestamp=0.0, similarity_to_prev=None, kept=True, analysis="A"),
+            FrameEntry(
+                frame_id=0, timestamp=0.0, similarity_to_prev=None, kept=True, analysis="A"
+            ),
             FrameEntry(frame_id=1, timestamp=0.5, similarity_to_prev=95.0, kept=False),
         ]
         sections = build_sections(frames, [])
@@ -634,6 +630,7 @@ class TestVideoProcessorPipelineIntegration:
         )
         # Patch inside the module namespace used at import time
         import ractogateway.pipelines.video_processor._extractor as ext
+
         monkeypatch.setattr(ext, "extract_frames", lambda *a, **kw: _make_raw_frames(n))
 
     def _patch_dedup_keep_all(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -664,21 +661,23 @@ class TestVideoProcessorPipelineIntegration:
         with pytest.raises(ValueError, match="focus_time_seconds"):
             pipeline.run("any.mp4", processing_mode="passive")
 
-    def test_passive_mode_uses_window_extractor(
-        self, tmp_path: Path
-    ) -> None:
+    def test_passive_mode_uses_window_extractor(self, tmp_path: Path) -> None:
         f = tmp_path / "v.mp4"
         f.write_bytes(b"x")
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames_window",
-            return_value=_make_raw_frames(2),
-        ) as mock_window, patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(99),
-        ) as mock_full, patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_similarity",
-            return_value=0.0,
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames_window",
+                return_value=_make_raw_frames(2),
+            ) as mock_window,
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(99),
+            ) as mock_full,
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_similarity",
+                return_value=0.0,
+            ),
         ):
             pipeline = _make_pipeline(
                 safe_mode=True,
@@ -707,12 +706,15 @@ class TestVideoProcessorPipelineIntegration:
         ]
         usage = VideoProcessorUsage()
 
-        with patch(
-            "ractogateway.pipelines.video_processor._transcriber.extract_audio",
-            return_value=Path("audio.wav"),
-        ), patch(
-            "ractogateway.pipelines.video_processor._transcriber.get_audio_duration",
-            return_value=10.0,
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._transcriber.extract_audio",
+                return_value=Path("audio.wav"),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._transcriber.get_audio_duration",
+                return_value=10.0,
+            ),
         ):
             segs = pipeline._run_transcription(
                 Path("video.mp4"),
@@ -760,19 +762,20 @@ class TestVideoProcessorPipelineIntegration:
         assert "2 pre-extracted frames" in result.video_path
         assert result.error is None or "image" in (result.error or "").lower()
 
-    def test_run_bytes_input_creates_temp_file(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_run_bytes_input_creates_temp_file(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Bytes input writes to temp file; video_path label is '<bytes>'."""
         pipeline = _make_pipeline(safe_mode=True)
 
         # Intercept after loader resolves — use a mock for extract_frames
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(0),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_similarity",
-            return_value=0.0,
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(0),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_similarity",
+                return_value=0.0,
+            ),
         ):
             result = pipeline.run(b"\x00\x01\x02")
 
@@ -785,12 +788,15 @@ class TestVideoProcessorPipelineIntegration:
         f = tmp_path / "v.mp4"
         f.write_bytes(b"x")
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(5),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_similarity",
-            return_value=95.0,  # high similarity → discard all except first
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(5),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_similarity",
+                return_value=95.0,  # high similarity → discard all except first
+            ),
         ):
             pipeline = _make_pipeline(
                 safe_mode=True,
@@ -812,12 +818,15 @@ class TestVideoProcessorPipelineIntegration:
         f = tmp_path / "v.mp4"
         f.write_bytes(b"x")
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(3),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_similarity",
-            return_value=50.0,  # 50% similar
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(3),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_similarity",
+                return_value=50.0,  # 50% similar
+            ),
         ):
             pipeline = _make_pipeline(
                 similarity_threshold=90.0,  # constructor: 90 % → keep (50 < 90)
@@ -839,25 +848,29 @@ class TestVideoProcessorPipelineIntegration:
         f.write_bytes(b"x")
         kit = _make_kit_mock("Board: F=ma")
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(2),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_similarity",
-            return_value=10.0,  # keep all
-        ), patch(
-            # Bypass the vision analysis internals — directly test token accumulation
-            "ractogateway.pipelines.video_processor._analyzer.analyze_frames_sync",
-            return_value=[
-                FrameEntry(
-                    frame_id=i,
-                    timestamp=float(i),
-                    similarity_to_prev=None if i == 0 else 10.0,
-                    kept=True,
-                    analysis="Board: F=ma",
-                )
-                for i in range(2)
-            ],
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(2),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_similarity",
+                return_value=10.0,  # keep all
+            ),
+            patch(
+                # Bypass the vision analysis internals — directly test token accumulation
+                "ractogateway.pipelines.video_processor._analyzer.analyze_frames_sync",
+                return_value=[
+                    FrameEntry(
+                        frame_id=i,
+                        timestamp=float(i),
+                        similarity_to_prev=None if i == 0 else 10.0,
+                        kept=True,
+                        analysis="Board: F=ma",
+                    )
+                    for i in range(2)
+                ],
+            ),
         ):
             pipeline = _make_pipeline(
                 kit=kit,
@@ -871,20 +884,21 @@ class TestVideoProcessorPipelineIntegration:
         # kit.chat called for analysis; usage mock returns 100 in + 50 out
         assert result.error is None
 
-    def test_analysis_prompt_is_valid_against_racto_prompt_schema(
-        self, tmp_path: Path
-    ) -> None:
+    def test_analysis_prompt_is_valid_against_racto_prompt_schema(self, tmp_path: Path) -> None:
         """Analysis stage should not fail prompt validation (e.g., missing tone)."""
         f = tmp_path / "v.mp4"
         f.write_bytes(b"x")
         kit = _make_kit_mock("Detected board content")
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(1),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_similarity",
-            return_value=0.0,
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(1),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_similarity",
+                return_value=0.0,
+            ),
         ):
             pipeline = _make_pipeline(
                 kit=kit,
@@ -898,20 +912,21 @@ class TestVideoProcessorPipelineIntegration:
         assert result.error is None
         assert all(err.stage != "analyze" for err in result.stage_errors)
 
-    def test_summary_prompt_is_valid_against_racto_prompt_schema(
-        self, tmp_path: Path
-    ) -> None:
+    def test_summary_prompt_is_valid_against_racto_prompt_schema(self, tmp_path: Path) -> None:
         """Summary stage should not fail prompt validation (e.g., missing tone)."""
         f = tmp_path / "v.mp4"
         f.write_bytes(b"x")
         kit = _make_kit_mock("Structured summary")
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(1),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_similarity",
-            return_value=0.0,
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(1),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_similarity",
+                return_value=0.0,
+            ),
         ):
             pipeline = _make_pipeline(
                 kit=kit,
@@ -926,18 +941,19 @@ class TestVideoProcessorPipelineIntegration:
         assert result.summary == "Structured summary"
         assert all(err.stage != "summarize" for err in result.stage_errors)
 
-    def test_analysis_supports_chatconfig_signature_only_kit(
-        self, tmp_path: Path
-    ) -> None:
+    def test_analysis_supports_chatconfig_signature_only_kit(self, tmp_path: Path) -> None:
         f = tmp_path / "v.mp4"
         f.write_bytes(b"x")
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(1),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_similarity",
-            return_value=0.0,
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(1),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_similarity",
+                return_value=0.0,
+            ),
         ):
             pipeline = _make_pipeline(
                 kit=_StrictChatConfigKit("analyzed"),
@@ -951,18 +967,19 @@ class TestVideoProcessorPipelineIntegration:
         assert result.error is None
         assert all(err.stage != "analyze" for err in result.stage_errors)
 
-    def test_summary_supports_chatconfig_signature_only_kit(
-        self, tmp_path: Path
-    ) -> None:
+    def test_summary_supports_chatconfig_signature_only_kit(self, tmp_path: Path) -> None:
         f = tmp_path / "v.mp4"
         f.write_bytes(b"x")
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(1),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_similarity",
-            return_value=0.0,
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(1),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_similarity",
+                return_value=0.0,
+            ),
         ):
             pipeline = _make_pipeline(
                 kit=_StrictChatConfigKit("strict-summary"),
@@ -1011,15 +1028,19 @@ class TestVideoProcessorPipelineIntegration:
         f.write_bytes(b"x")
         kit = _make_kit_mock("Comprehensive summary of lecture.")
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(1),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_similarity",
-            return_value=0.0,
-        ), patch(
-            "ractogateway.pipelines.video_processor._summarizer.generate_summary_sync",
-            return_value="Comprehensive summary of lecture.",
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(1),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_similarity",
+                return_value=0.0,
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._summarizer.generate_summary_sync",
+                return_value="Comprehensive summary of lecture.",
+            ),
         ):
             pipeline = VideoProcessorPipeline(
                 kit=kit,
@@ -1041,16 +1062,20 @@ class TestVideoProcessorPipelineIntegration:
         f.write_bytes(b"x")
         rag_mock = MagicMock()
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(1),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_similarity",
-            return_value=0.0,
-        ), patch(
-            "ractogateway.pipelines.video_processor._rag.store_result_in_rag",
-            return_value=5,
-        ) as mock_store:
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(1),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_similarity",
+                return_value=0.0,
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._rag.store_result_in_rag",
+                return_value=5,
+            ) as mock_store,
+        ):
             pipeline = VideoProcessorPipeline(
                 kit=_make_kit_mock(),
                 safe_mode=True,
@@ -1073,15 +1098,19 @@ class TestVideoProcessorPipelineIntegration:
         f.write_bytes(b"x")
         rag_mock = MagicMock()
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(1),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_similarity",
-            return_value=0.0,
-        ), patch(
-            "ractogateway.pipelines.video_processor._rag.store_result_in_rag",
-        ) as mock_store:
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(1),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_similarity",
+                return_value=0.0,
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._rag.store_result_in_rag",
+            ) as mock_store,
+        ):
             pipeline = VideoProcessorPipeline(
                 kit=_make_kit_mock(),
                 safe_mode=True,
@@ -1131,9 +1160,7 @@ class TestRateLimiter:
         assert result.error is not None
         assert "Rate limit" in result.error
 
-    def test_passes_when_limit_ok(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
+    def test_passes_when_limit_ok(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         f = tmp_path / "v.mp4"
         f.write_bytes(b"x")
         rate_limiter = MagicMock()
@@ -1327,12 +1354,15 @@ class TestDeduplicateFramesFast:
         )
 
         raw = _make_raw_frames(3)
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.deduplicate_frames",
-            wraps=deduplicate_frames,
-        ) as mock_seq, patch(
-            "ractogateway.pipelines.video_processor._extractor._ssim_similarity",
-            return_value=50.0,  # below 90 → all kept
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.deduplicate_frames",
+                wraps=deduplicate_frames,
+            ) as mock_seq,
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._ssim_similarity",
+                return_value=50.0,  # below 90 → all kept
+            ),
         ):
             result = deduplicate_frames_fast(
                 raw,
@@ -1422,12 +1452,15 @@ class TestDeduplicateFramesFast:
         fake_img = MagicMock()
         fake_pil.open.return_value.convert.return_value = fake_img
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor._require_imagehash",
-            return_value=fake_imagehash,
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._require_pil",
-            return_value=fake_pil,
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._require_imagehash",
+                return_value=fake_imagehash,
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._require_pil",
+                return_value=fake_pil,
+            ),
         ):
             result = _phash_as_int(_fake_jpeg_bytes())
 
@@ -1497,9 +1530,7 @@ class TestAsyncPipelineConcurrency:
     """Verify that _arun_pipeline runs transcription and analysis concurrently."""
 
     @pytest.mark.asyncio
-    async def test_arun_concurrent_stages_both_succeed(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_arun_concurrent_stages_both_succeed(self, tmp_path: Path) -> None:
         """Both transcription and analysis complete without errors."""
         f = tmp_path / "v.mp4"
         f.write_bytes(b"x")
@@ -1513,19 +1544,24 @@ class TestAsyncPipelineConcurrency:
             )
         ]
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(1),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_as_int",
-            return_value=0,
-        ), patch(
-            "ractogateway.pipelines.video_processor._analyzer.analyze_frames_async",
-            return_value=analyzed_frames,
-        ) as mock_analyze, patch(
-            "ractogateway.pipelines.video_processor.pipeline.VideoProcessorPipeline._run_transcription",
-            return_value=[],
-        ) as mock_transcribe:
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(1),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_as_int",
+                return_value=0,
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._analyzer.analyze_frames_async",
+                return_value=analyzed_frames,
+            ) as mock_analyze,
+            patch(
+                "ractogateway.pipelines.video_processor.pipeline.VideoProcessorPipeline._run_transcription",
+                return_value=[],
+            ) as mock_transcribe,
+        ):
             pipeline = VideoProcessorPipeline(
                 kit=_make_kit_mock(),
                 safe_mode=True,
@@ -1540,22 +1576,24 @@ class TestAsyncPipelineConcurrency:
         mock_transcribe.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_arun_analysis_failure_is_nonfatal_in_safe_mode(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_arun_analysis_failure_is_nonfatal_in_safe_mode(self, tmp_path: Path) -> None:
         """Analysis failure in safe_mode yields stage_error but no exception."""
         f = tmp_path / "v.mp4"
         f.write_bytes(b"x")
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(1),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor._phash_as_int",
-            return_value=0,
-        ), patch(
-            "ractogateway.pipelines.video_processor._analyzer.analyze_frames_async",
-            side_effect=RuntimeError("Vision LLM down"),
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(1),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor._phash_as_int",
+                return_value=0,
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._analyzer.analyze_frames_async",
+                side_effect=RuntimeError("Vision LLM down"),
+            ),
         ):
             pipeline = VideoProcessorPipeline(
                 kit=_make_kit_mock(),
@@ -1569,25 +1607,27 @@ class TestAsyncPipelineConcurrency:
         assert any(e.stage == "analyze" for e in result.stage_errors)
 
     @pytest.mark.asyncio
-    async def test_arun_uses_deduplicate_frames_fast(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_arun_uses_deduplicate_frames_fast(self, tmp_path: Path) -> None:
         """_arun_pipeline calls deduplicate_frames_fast not deduplicate_frames."""
         f = tmp_path / "v.mp4"
         f.write_bytes(b"x")
 
-        with patch(
-            "ractogateway.pipelines.video_processor._extractor.extract_frames",
-            return_value=_make_raw_frames(2),
-        ), patch(
-            "ractogateway.pipelines.video_processor._extractor.deduplicate_frames_fast",
-            return_value=[
-                FrameEntry(frame_id=0, timestamp=0.0, kept=True),
-                FrameEntry(frame_id=1, timestamp=1.0, kept=True),
-            ],
-        ) as mock_fast, patch(
-            "ractogateway.pipelines.video_processor._extractor.deduplicate_frames",
-        ) as mock_slow:
+        with (
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.extract_frames",
+                return_value=_make_raw_frames(2),
+            ),
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.deduplicate_frames_fast",
+                return_value=[
+                    FrameEntry(frame_id=0, timestamp=0.0, kept=True),
+                    FrameEntry(frame_id=1, timestamp=1.0, kept=True),
+                ],
+            ) as mock_fast,
+            patch(
+                "ractogateway.pipelines.video_processor._extractor.deduplicate_frames",
+            ) as mock_slow,
+        ):
             pipeline = VideoProcessorPipeline(
                 kit=_make_kit_mock(),
                 safe_mode=True,

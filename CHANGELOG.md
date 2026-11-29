@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.3.0] - 2026-11-29
 
 ### Added
 
@@ -52,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Default Anthropic model is now `claude-opus-5-5` (router fallback `claude-haiku-5-5`).
 - Security: raised dependency floors/caps that blocked vulnerability fixes found by `pip-audit` — `pillow>=13.0`, `pypdf>=6.21.4`, `starlette>=1.3.1` (mcp-sse), `mcp>=1.30`, `nltk>=3.10.4`, `pytest>=9.0.3`; `anthropic` range widened to `>=0.80,<2.0`.
 
-## [0.2.2] - 2026-03-07
+## [0.2.2] - 2026-03-07 (not published to PyPI — shipped as part of 0.3.0)
 
 ### Added
 

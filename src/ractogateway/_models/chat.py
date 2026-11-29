@@ -211,9 +211,9 @@ class ChatConfig(BaseModel):
             "base-64 payload; the model sees the raw encoding, not parsed data. "
             "Pre-convert spreadsheets to CSV.\n\n"
             "**Google Gemini** (``inline_data`` parts):\n"
-            "  - Text (CSV, TXT) → ``{\"text\": decoded_content}`` part.\n"
+            '  - Text (CSV, TXT) → ``{"text": decoded_content}`` part.\n'
             "  - All other files (images, PDFs, XLSX, audio, video) → "
-            "``{\"inline_data\": {\"mime_type\": ..., \"data\": base64}}`` part; "
+            '``{"inline_data": {"mime_type": ..., "data": base64}}`` part; '
             "Gemini 2.x supports images, PDFs, audio (MP3/WAV), video (MP4), "
             "and spreadsheets (XLSX) natively.\n\n"
             "**Ollama** (``images`` list on the message):\n"

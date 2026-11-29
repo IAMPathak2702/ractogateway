@@ -48,9 +48,7 @@ def build_google_contents(
 
     files = attachments or []
     image_parts: list[Any] = [
-        types.Part.from_bytes(data=f.data, mime_type=f.mime_type)
-        for f in files
-        if f.is_image
+        types.Part.from_bytes(data=f.data, mime_type=f.mime_type) for f in files if f.is_image
     ]
 
     if not history and not image_parts:

@@ -19,10 +19,33 @@ from typing import Any
 _SAFE_BUILTINS: dict[str, Any] = {
     name: getattr(builtins, name)
     for name in (
-        "len", "range", "enumerate", "zip", "list", "dict", "set", "tuple",
-        "str", "int", "float", "bool", "sum", "min", "max", "round", "sorted",
-        "print", "abs", "any", "all", "isinstance",
-        "map", "filter", "reversed", "next", "iter",
+        "len",
+        "range",
+        "enumerate",
+        "zip",
+        "list",
+        "dict",
+        "set",
+        "tuple",
+        "str",
+        "int",
+        "float",
+        "bool",
+        "sum",
+        "min",
+        "max",
+        "round",
+        "sorted",
+        "print",
+        "abs",
+        "any",
+        "all",
+        "isinstance",
+        "map",
+        "filter",
+        "reversed",
+        "next",
+        "iter",
         # NOTE: getattr / hasattr / type / vars / dir are deliberately absent:
         # string-based attribute access would bypass the AST validator below.
     )
@@ -114,9 +137,7 @@ def _build_connection_string(
 # SQL / code extraction from LLM output
 # ---------------------------------------------------------------------------
 
-_SQL_FENCE_RE: re.Pattern[str] = re.compile(
-    r"```(?:sql)?\s*(.*?)```", re.DOTALL | re.IGNORECASE
-)
+_SQL_FENCE_RE: re.Pattern[str] = re.compile(r"```(?:sql)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE: re.Pattern[str] = re.compile(
     r"```(?:python)?\s*(.*?)```", re.DOTALL | re.IGNORECASE
 )
@@ -203,8 +224,7 @@ def _mask_rows(
         return rows
     mask_set = {c.lower() for c in mask_columns}
     return [
-        {k: (_MASK_VALUE if k.lower() in mask_set else v) for k, v in row.items()}
-        for row in rows
+        {k: (_MASK_VALUE if k.lower() in mask_set else v) for k, v in row.items()} for row in rows
     ]
 
 
@@ -318,7 +338,7 @@ def _filter_schema(
             blocks.append(block)
             continue
 
-        table_name = first[len("Table: "):].strip()
+        table_name = first[len("Table: ") :].strip()
 
         # RBAC: skip tables not in allowed_tables
         if allowed_set is not None and table_name.lower() not in allowed_set:
@@ -379,51 +399,173 @@ def _filter_schema(
 # also run the analysis step in an isolated process/container (or set
 # ``run_pandas=False``).
 
+
 class UnsafeCodeError(ValueError):
     """LLM-generated analysis code used a construct that is not allowed."""
 
 
 _FORBIDDEN_NODES: tuple[type[ast.AST], ...] = (
-    ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.ClassDef,
-    ast.AsyncFunctionDef, ast.Await, ast.Yield, ast.YieldFrom, ast.While,
-    ast.With, ast.AsyncWith, ast.AsyncFor,
+    ast.Import,
+    ast.ImportFrom,
+    ast.Global,
+    ast.Nonlocal,
+    ast.ClassDef,
+    ast.AsyncFunctionDef,
+    ast.Await,
+    ast.Yield,
+    ast.YieldFrom,
+    ast.While,
+    ast.With,
+    ast.AsyncWith,
+    ast.AsyncFor,
 )
-_FORBIDDEN_NAMES = frozenset({
-    "eval", "exec", "compile", "open", "input", "breakpoint", "help", "exit", "quit",
-    "globals", "locals", "vars", "dir", "getattr", "setattr", "delattr", "hasattr",
-    "type", "object", "memoryview", "super", "classmethod", "staticmethod", "property",
-    "__import__", "__builtins__", "__loader__", "__spec__", "builtins", "os", "sys",
-    "subprocess", "importlib", "socket", "shutil", "pathlib", "io", "pickle",
-})
-_FORBIDDEN_ATTRS = frozenset({
-    # Frame / code / function internals (no leading underscore)
-    "gi_frame", "gi_code", "gi_yieldfrom", "cr_frame", "cr_code", "ag_frame", "ag_code",
-    "f_globals", "f_locals", "f_builtins", "f_back", "f_code", "tb_frame", "tb_next",
-    "co_code", "func_globals", "mro",
-    # Dynamic evaluation / formatting-based attribute access
-    "eval", "query", "format", "format_map", "pipe",
-    # pandas / polars namespaces and side-effecting helpers
-    "io", "api", "util", "testing", "compat", "core", "plotting", "options", "errors",
-    "set_option", "reset_option", "option_context", "describe_option", "Config",
-    "plugins", "sql", "SQLContext", "show_versions", "register_dataframe_namespace",
-    "register_expr_namespace", "register_series_namespace", "register_lazyframe_namespace",
-    "style", "plot", "hist", "boxplot", "clipboard", "map_batches",
-    # numpy raw-memory / file / pickle escape hatches (no ``to_`` prefix)
-    "tofile", "tobytes", "tostring", "tolist_file", "dump", "dumps", "getfield",
-    "setfield", "ctypes", "ctypeslib", "view", "setflags", "itemset", "memmap",
-    "lib", "frombuffer", "fromfile", "fromstring", "fromregex", "base",
-})
+_FORBIDDEN_NAMES = frozenset(
+    {
+        "eval",
+        "exec",
+        "compile",
+        "open",
+        "input",
+        "breakpoint",
+        "help",
+        "exit",
+        "quit",
+        "globals",
+        "locals",
+        "vars",
+        "dir",
+        "getattr",
+        "setattr",
+        "delattr",
+        "hasattr",
+        "type",
+        "object",
+        "memoryview",
+        "super",
+        "classmethod",
+        "staticmethod",
+        "property",
+        "__import__",
+        "__builtins__",
+        "__loader__",
+        "__spec__",
+        "builtins",
+        "os",
+        "sys",
+        "subprocess",
+        "importlib",
+        "socket",
+        "shutil",
+        "pathlib",
+        "io",
+        "pickle",
+    }
+)
+_FORBIDDEN_ATTRS = frozenset(
+    {
+        # Frame / code / function internals (no leading underscore)
+        "gi_frame",
+        "gi_code",
+        "gi_yieldfrom",
+        "cr_frame",
+        "cr_code",
+        "ag_frame",
+        "ag_code",
+        "f_globals",
+        "f_locals",
+        "f_builtins",
+        "f_back",
+        "f_code",
+        "tb_frame",
+        "tb_next",
+        "co_code",
+        "func_globals",
+        "mro",
+        # Dynamic evaluation / formatting-based attribute access
+        "eval",
+        "query",
+        "format",
+        "format_map",
+        "pipe",
+        # pandas / polars namespaces and side-effecting helpers
+        "io",
+        "api",
+        "util",
+        "testing",
+        "compat",
+        "core",
+        "plotting",
+        "options",
+        "errors",
+        "set_option",
+        "reset_option",
+        "option_context",
+        "describe_option",
+        "Config",
+        "plugins",
+        "sql",
+        "SQLContext",
+        "show_versions",
+        "register_dataframe_namespace",
+        "register_expr_namespace",
+        "register_series_namespace",
+        "register_lazyframe_namespace",
+        "style",
+        "plot",
+        "hist",
+        "boxplot",
+        "clipboard",
+        "map_batches",
+        # numpy raw-memory / file / pickle escape hatches (no ``to_`` prefix)
+        "tofile",
+        "tobytes",
+        "tostring",
+        "tolist_file",
+        "dump",
+        "dumps",
+        "getfield",
+        "setfield",
+        "ctypes",
+        "ctypeslib",
+        "view",
+        "setflags",
+        "itemset",
+        "memmap",
+        "lib",
+        "frombuffer",
+        "fromfile",
+        "fromstring",
+        "fromregex",
+        "base",
+    }
+)
 #: Largest numeric literal / constant-folded value allowed in generated code.
 _MAX_CONSTANT = 10**8
 #: Largest literal exponent (``x ** 64`` is fine; ``10 ** 10**9`` is not).
 _MAX_EXPONENT = 64
 #: Largest repetition count for sequence literals (``'-' * 20`` is fine).
 _MAX_REPEAT = 10_000
-_SAFE_CONVERSIONS = frozenset({
-    "to_dict", "to_dicts", "to_list", "to_numpy", "to_frame", "to_series", "to_pandas",
-    "to_datetime", "to_numeric", "to_timedelta", "to_period", "to_timestamp",
-    "to_struct", "to_physical", "from_dict", "from_dicts", "from_records",
-})
+_SAFE_CONVERSIONS = frozenset(
+    {
+        "to_dict",
+        "to_dicts",
+        "to_list",
+        "to_numpy",
+        "to_frame",
+        "to_series",
+        "to_pandas",
+        "to_datetime",
+        "to_numeric",
+        "to_timedelta",
+        "to_period",
+        "to_timestamp",
+        "to_struct",
+        "to_physical",
+        "from_dict",
+        "from_dicts",
+        "from_records",
+    }
+)
 _IO_PREFIXES = ("read_", "to_", "write_", "scan_", "sink_", "from", "load", "save")
 
 
@@ -456,8 +598,12 @@ def _fold_constant(node: ast.AST) -> int | float | None:
                 raise UnsafeCodeError("Generated code uses an oversized exponent.")
             if abs(left) > _MAX_CONSTANT:
                 raise UnsafeCodeError("Generated code uses an oversized constant.")
-        ops = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
-               ast.Mult: lambda a, b: a * b, ast.Pow: lambda a, b: a ** b}
+        ops = {
+            ast.Add: lambda a, b: a + b,
+            ast.Sub: lambda a, b: a - b,
+            ast.Mult: lambda a, b: a * b,
+            ast.Pow: lambda a, b: a**b,
+        }
         fn = ops.get(type(node.op))
         if fn is None:
             return None
@@ -487,19 +633,18 @@ def validate_dataframe_code(code: str) -> None:
             raise UnsafeCodeError(
                 f"Generated code uses a forbidden construct: {type(node).__name__}."
             )
-        if isinstance(node, ast.Name) and (
-            node.id in _FORBIDDEN_NAMES or node.id.startswith("_")
-        ):
+        if isinstance(node, ast.Name) and (node.id in _FORBIDDEN_NAMES or node.id.startswith("_")):
             raise UnsafeCodeError(f"Generated code uses a forbidden name: {node.id!r}.")
         if isinstance(node, ast.Attribute) and not _attr_allowed(node.attr):
-            raise UnsafeCodeError(
-                f"Generated code accesses a forbidden attribute: {node.attr!r}."
-            )
+            raise UnsafeCodeError(f"Generated code accesses a forbidden attribute: {node.attr!r}.")
         # Resource exhaustion: huge literals, constant-folded products/powers,
         # and sequence repetition ('a' * n, [0] * n).
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not (
-            isinstance(node.value, bool)
-        ) and abs(node.value) > _MAX_CONSTANT:
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, (int, float))
+            and not (isinstance(node.value, bool))
+            and abs(node.value) > _MAX_CONSTANT
+        ):
             raise UnsafeCodeError(f"Generated code uses a constant larger than {_MAX_CONSTANT}.")
         if isinstance(node, ast.BinOp):
             _fold_constant(node)
@@ -758,7 +903,10 @@ class SchemaFetcher:
                                     f"FROM {_q(engine, table_name)}"
                                 )
                             ).scalar()
-                            if n_distinct is not None and n_distinct <= sample_cardinality_threshold:
+                            if (
+                                n_distinct is not None
+                                and n_distinct <= sample_cardinality_threshold
+                            ):
                                 rows = extra_conn.execute(
                                     sa.text(
                                         f"SELECT DISTINCT {_q(engine, col_name)} "
@@ -787,9 +935,7 @@ class SchemaFetcher:
                     src = ", ".join(fk["constrained_columns"])
                     ref_table = fk["referred_table"]
                     ref_cols = ", ".join(fk["referred_columns"])
-                    col_lines.append(
-                        f"  FOREIGN KEY ({src}) REFERENCES {ref_table}({ref_cols})"
-                    )
+                    col_lines.append(f"  FOREIGN KEY ({src}) REFERENCES {ref_table}({ref_cols})")
 
                 # ── Indexes ────────────────────────────────────────────
                 if include_indexes:

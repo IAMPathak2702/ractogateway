@@ -59,9 +59,7 @@ def _make_key(
     max_tokens: int,
 ) -> str:
     """Build a deterministic SHA-256 cache key from request parameters."""
-    raw = "\x00".join(
-        [user_message, system_prompt, model, str(temperature), str(max_tokens)]
-    )
+    raw = "\x00".join([user_message, system_prompt, model, str(temperature), str(max_tokens)])
     return hashlib.sha256(raw.encode()).hexdigest()
 
 

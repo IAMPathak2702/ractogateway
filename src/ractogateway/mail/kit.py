@@ -18,8 +18,8 @@ from ._models import (
     AuditLogEntry,
     Commitment,
     ContactProfile,
-    DateRange,
     DailyBriefing,
+    DateRange,
     DeltaCheckpoint,
     EmailAnalytics,
     EmailRef,
@@ -113,8 +113,8 @@ class RactoMailKit:
         self._saved_searches: dict[str, SavedSearch] = {}
         self._query_history: list[MailQueryConfig] = []
 
-        from ._spam import SpamFilter  # noqa: PLC0415
-        from ._security import AuditLog, RightToForget  # noqa: PLC0415
+        from ._security import AuditLog, RightToForget
+        from ._spam import SpamFilter
 
         self._spam_filter = SpamFilter(spam_config) if spam_config is not None else None
         self._security = security_config or SecurityConfig()
@@ -307,7 +307,8 @@ class RactoMailKit:
 
     def get_thread(self, thread_id: str) -> EmailThread:
         """Reconstruct an EmailThread from indexed messages."""
-        from ._thread import build_thread  # noqa: PLC0415
+        from ._thread import build_thread
+
         return build_thread(self._messages, thread_id)
 
     def get_commitments(
@@ -317,7 +318,8 @@ class RactoMailKit:
         thread_id: str | None = None,
     ) -> list[Commitment]:
         """Detect commitments across indexed messages."""
-        from ._intelligence import CommitmentDetector  # noqa: PLC0415
+        from ._intelligence import CommitmentDetector
+
         messages = self._messages
         if connector_id is not None:
             messages = [m for m in messages if m.connector_id == connector_id]
@@ -332,7 +334,8 @@ class RactoMailKit:
         min_age_hours: float = 24.0,
     ) -> list[UnansweredEmail]:
         """Return emails that appear to be awaiting a reply."""
-        from ._intelligence import UnansweredDetector  # noqa: PLC0415
+        from ._intelligence import UnansweredDetector
+
         return UnansweredDetector().detect(
             self._messages,
             important_senders=important_senders,
@@ -341,17 +344,20 @@ class RactoMailKit:
 
     def contact_profile(self, email: str) -> ContactProfile:
         """Build a relationship intelligence profile for a contact."""
-        from ._intelligence import ContactProfiler  # noqa: PLC0415
+        from ._intelligence import ContactProfiler
+
         return ContactProfiler().profile(self._messages, email)
 
     def get_negotiation(self, thread_id: str) -> NegotiationResult:
         """Analyze negotiation patterns in a specific thread."""
-        from ._intelligence import NegotiationTracker  # noqa: PLC0415
+        from ._intelligence import NegotiationTracker
+
         return NegotiationTracker().analyze_thread(self._messages, thread_id)
 
     def sentiment_timeline(self, contact_email: str) -> SentimentTimeline:
         """Build a sentiment timeline for a specific contact."""
-        from ._intelligence import SentimentAnalyzer  # noqa: PLC0415
+        from ._intelligence import SentimentAnalyzer
+
         return SentimentAnalyzer().timeline(self._messages, contact_email)
 
     def analytics(
@@ -361,7 +367,8 @@ class RactoMailKit:
         period_end: datetime | None = None,
     ) -> EmailAnalytics:
         """Compute email analytics for the indexed messages."""
-        from ._analytics import EmailAnalyticsEngine  # noqa: PLC0415
+        from ._analytics import EmailAnalyticsEngine
+
         return EmailAnalyticsEngine().compute(
             self._messages,
             period_start=period_start,
@@ -370,8 +377,9 @@ class RactoMailKit:
 
     def daily_briefing(self) -> DailyBriefing:
         """Generate a daily intelligence briefing."""
-        from ._intelligence import CommitmentDetector, UnansweredDetector  # noqa: PLC0415
-        from ._thread import build_thread  # noqa: PLC0415
+        from ._intelligence import CommitmentDetector, UnansweredDetector
+        from ._thread import build_thread
+
         commitments = CommitmentDetector().detect(self._messages)
         unanswered = UnansweredDetector().detect(self._messages, min_age_hours=4.0)
         # Top 3 threads by message count
@@ -408,7 +416,8 @@ class RactoMailKit:
 
     def extract_html_tables(self, message_id: str) -> list[HtmlTableData]:
         """Extract HTML tables from a specific message's body."""
-        from ._intelligence import HtmlTableExtractor  # noqa: PLC0415
+        from ._intelligence import HtmlTableExtractor
+
         message_map = {m.message_id: m for m in self._messages}
         message = message_map.get(message_id)
         if message is None:
@@ -492,9 +501,7 @@ class RactoMailKit:
             indexed = [m for m in indexed if m.mailbox.casefold() not in excl_folders]
         if self._security.excluded_subjects:
             for pattern in self._security.excluded_subjects:
-                indexed = [
-                    m for m in indexed if pattern.casefold() not in m.subject.casefold()
-                ]
+                indexed = [m for m in indexed if pattern.casefold() not in m.subject.casefold()]
 
         self._messages = indexed
         return SyncStatus(
@@ -636,21 +643,13 @@ class RactoMailKit:
 
     def _matches_facets(self, message: MailMessage, facets: MailFacets) -> bool:
         message_dt = _ensure_utc(message.sent_at)
-        connector_ok = (
-            facets.connectors is None or message.connector_id in facets.connectors
-        )
+        connector_ok = facets.connectors is None or message.connector_id in facets.connectors
         sender_ok = facets.senders is None or message.sender.email in facets.senders
-        labels_ok = (
-            facets.labels is None or bool(set(message.labels).intersection(facets.labels))
-        )
+        labels_ok = facets.labels is None or bool(set(message.labels).intersection(facets.labels))
         spam_ok = facets.include_spam or not message.is_spam
-        date_from_ok = (
-            facets.date_from is None or message_dt >= _ensure_utc(facets.date_from)
-        )
+        date_from_ok = facets.date_from is None or message_dt >= _ensure_utc(facets.date_from)
         date_to_ok = facets.date_to is None or message_dt <= _ensure_utc(facets.date_to)
-        message_ids_ok = (
-            facets.message_ids is None or message.message_id in facets.message_ids
-        )
+        message_ids_ok = facets.message_ids is None or message.message_id in facets.message_ids
         return all(
             (
                 connector_ok,
@@ -819,10 +818,7 @@ class RactoMailKit:
         top_reference = references[0]
         connector_count = len({result.connector_id for result in results})
         lines = [
-            (
-                f"Found {len(results)} matching emails across "
-                f"{connector_count} connector(s)."
-            ),
+            (f"Found {len(results)} matching emails across {connector_count} connector(s)."),
             (
                 f"Strongest hit: {top_reference.subject} from {top_reference.sender} "
                 f"on {top_reference.sent_at.date()}."

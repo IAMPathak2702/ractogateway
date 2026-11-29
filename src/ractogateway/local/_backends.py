@@ -20,9 +20,11 @@ DEFAULT_MODELS_DIR = Path.home() / ".ractogateway" / "models"
 
 # ── Lazy import helpers ───────────────────────────────────────────────────────
 
+
 def _require_ollama_sdk() -> Any:
     try:
-        import ollama  # noqa: PLC0415
+        import ollama
+
         return ollama
     except ImportError as exc:
         raise ImportError(
@@ -34,7 +36,8 @@ def _require_ollama_sdk() -> Any:
 
 def _require_llama_cpp() -> Any:
     try:
-        from llama_cpp import Llama  # noqa: PLC0415
+        from llama_cpp import Llama
+
         return Llama
     except ImportError as exc:
         raise ImportError(
@@ -46,7 +49,8 @@ def _require_llama_cpp() -> Any:
 
 def _require_hf_hub() -> Any:
     try:
-        import huggingface_hub  # noqa: PLC0415
+        import huggingface_hub
+
         return huggingface_hub
     except ImportError as exc:
         raise ImportError(
@@ -56,6 +60,7 @@ def _require_hf_hub() -> Any:
 
 
 # ── Abstract base ─────────────────────────────────────────────────────────────
+
 
 class BaseLocalBackend(ABC):
     """Abstract interface that every local backend must implement."""
@@ -107,6 +112,7 @@ class BaseLocalBackend(ABC):
 
 # ── Ollama backend ────────────────────────────────────────────────────────────
 
+
 def _ollama_is_reachable(base_url: str = _OLLAMA_DEFAULT_URL) -> bool:
     try:
         with urllib.request.urlopen(  # noqa: S310
@@ -154,7 +160,8 @@ class OllamaBackend(BaseLocalBackend):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            import time  # noqa: PLC0415
+            import time
+
             for _ in range(24):  # up to 6 seconds
                 time.sleep(0.25)
                 if _ollama_is_reachable(self._base_url):
@@ -187,17 +194,13 @@ class OllamaBackend(BaseLocalBackend):
         on_progress: Any | None = None,
     ) -> None:
         """Pull the model via ``ollama pull``."""
-        if not _ollama_is_reachable(self._base_url):
-            if not self._try_start_ollama():
-                raise RuntimeError(
-                    "Ollama is not running.\n"
-                    "Install it from https://ollama.com/download and run `ollama serve`."
-                )
-        if verbose:
-            print(
-                f"\nDownloading {model.display_name} via Ollama "
-                f"(~{model.size_gb:.1f} GB)..."
+        if not _ollama_is_reachable(self._base_url) and not self._try_start_ollama():
+            raise RuntimeError(
+                "Ollama is not running.\n"
+                "Install it from https://ollama.com/download and run `ollama serve`."
             )
+        if verbose:
+            print(f"\nDownloading {model.display_name} via Ollama (~{model.size_gb:.1f} GB)...")
             print(f"  Command: ollama pull {model.ollama_tag}\n")
 
         env = {**os.environ, "OLLAMA_HOST": self._base_url.replace("http://", "")}
@@ -217,9 +220,7 @@ class OllamaBackend(BaseLocalBackend):
                     on_progress(stripped)
         rc = proc.wait()
         if rc != 0:
-            raise RuntimeError(
-                f"`ollama pull {model.ollama_tag}` exited with code {rc}."
-            )
+            raise RuntimeError(f"`ollama pull {model.ollama_tag}` exited with code {rc}.")
         if verbose:
             print(f"\n✓ {model.display_name} is ready.\n")
 
@@ -241,7 +242,7 @@ class OllamaBackend(BaseLocalBackend):
             messages=messages,
             options=options or None,
         )
-        return response["message"]["content"]  # type: ignore[index]
+        return str(response["message"]["content"] or "")
 
     def stream(
         self,
@@ -262,7 +263,7 @@ class OllamaBackend(BaseLocalBackend):
             stream=True,
             options=options or None,
         ):
-            delta: str = chunk.get("message", {}).get("content", "")  # type: ignore[union-attr]
+            delta: str = chunk.get("message", {}).get("content", "")
             if delta:
                 yield delta
 
@@ -281,6 +282,7 @@ class OllamaBackend(BaseLocalBackend):
 
 
 # ── LlamaCpp backend ──────────────────────────────────────────────────────────
+
 
 class LlamaCppBackend(BaseLocalBackend):
     """Backend that runs GGUF models directly via ``llama-cpp-python``.
@@ -311,7 +313,8 @@ class LlamaCppBackend(BaseLocalBackend):
 
     def is_available(self) -> bool:
         try:
-            import llama_cpp  # noqa: F401, PLC0415
+            import llama_cpp  # noqa: F401
+
             return True
         except ImportError:
             return False
@@ -393,7 +396,7 @@ class LlamaCppBackend(BaseLocalBackend):
             max_tokens=kwargs.get("max_tokens", 1024),
             temperature=kwargs.get("temperature", 0.7),
         )
-        return response["choices"][0]["message"]["content"]  # type: ignore[index]
+        return str(response["choices"][0]["message"]["content"] or "")
 
     def stream(
         self,
@@ -408,7 +411,7 @@ class LlamaCppBackend(BaseLocalBackend):
             temperature=kwargs.get("temperature", 0.7),
             stream=True,
         ):
-            delta: str = chunk["choices"][0]["delta"].get("content", "")  # type: ignore[index]
+            delta: str = chunk["choices"][0]["delta"].get("content", "")
             if delta:
                 yield delta
 

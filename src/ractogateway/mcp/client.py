@@ -53,6 +53,7 @@ def _require_mcp_client() -> tuple[Any, Any, Any]:
     try:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
+
         return ClientSession, StdioServerParameters, stdio_client
     except ImportError as exc:
         raise ImportError(
@@ -65,6 +66,7 @@ def _require_mcp_sse_client() -> Any:
     """Lazily import the SSE client context-manager factory."""
     try:
         from mcp.client.sse import sse_client
+
         return sse_client
     except ImportError as exc:
         raise ImportError(
@@ -258,9 +260,7 @@ class RactoMCPClient:
 
         if self._config.transport == "stdio":
             if self._config.command is None:
-                raise ValueError(
-                    "MCPClientConfig.command is required for stdio transport."
-                )
+                raise ValueError("MCPClientConfig.command is required for stdio transport.")
             params = stdio_params_cls(
                 command=self._config.command,
                 args=list(self._config.args),
@@ -268,20 +268,15 @@ class RactoMCPClient:
                 # only accept None or a non-empty mapping.
                 env=dict(self._config.env) if self._config.env else None,
             )
-            read, write = await self._exit_stack.enter_async_context(
-                stdio_client(params)
-            )
+            read, write = await self._exit_stack.enter_async_context(stdio_client(params))
 
         elif self._config.transport in ("sse", "streamable-http"):
             if self._config.url is None:
                 raise ValueError(
-                    f"MCPClientConfig.url is required for "
-                    f"{self._config.transport!r} transport."
+                    f"MCPClientConfig.url is required for {self._config.transport!r} transport."
                 )
             sse_client = _require_mcp_sse_client()
-            read, write = await self._exit_stack.enter_async_context(
-                sse_client(self._config.url)
-            )
+            read, write = await self._exit_stack.enter_async_context(sse_client(self._config.url))
 
         else:
             raise ValueError(
@@ -289,9 +284,7 @@ class RactoMCPClient:
                 "Choose 'stdio', 'sse', or 'streamable-http'."
             )
 
-        session: Any = await self._exit_stack.enter_async_context(
-            client_session_cls(read, write)
-        )
+        session: Any = await self._exit_stack.enter_async_context(client_session_cls(read, write))
         await session.initialize()
         self._session = session
 
@@ -469,7 +462,4 @@ class RactoMCPClient:
 
     def __repr__(self) -> str:
         connected = self._session is not None
-        return (
-            f"RactoMCPClient(transport={self._config.transport!r}, "
-            f"connected={connected})"
-        )
+        return f"RactoMCPClient(transport={self._config.transport!r}, connected={connected})"

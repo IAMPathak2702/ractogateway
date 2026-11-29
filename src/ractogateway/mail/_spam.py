@@ -41,11 +41,10 @@ class SpamFilter:
             return True
         if c.block_promotional and _PROMOTIONAL_RE.search(combined):
             return True
-        if c.block_automated and _AUTOMATED_RE.search(
-            message.sender.email + " " + message.body_text
-        ):
-            return True
-        return False
+        return bool(
+            c.block_automated
+            and _AUTOMATED_RE.search(message.sender.email + " " + message.body_text)
+        )
 
     def filter_messages(self, messages: list[MailMessage]) -> list[MailMessage]:
         """Return only the messages that pass the spam filter."""

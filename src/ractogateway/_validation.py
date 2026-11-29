@@ -334,14 +334,10 @@ def _build_correction_message(
     """
     requirements_hint = ""
     if model_name and required_fields:
-        requirements_hint = (
-            f"Required fields for {model_name}: {', '.join(required_fields)}.\n"
-        )
+        requirements_hint = f"Required fields for {model_name}: {', '.join(required_fields)}.\n"
     missing_hint = ""
     if missing_fields:
-        missing_hint = (
-            f"Missing required fields to add now: {', '.join(missing_fields)}.\n"
-        )
+        missing_hint = f"Missing required fields to add now: {', '.join(missing_fields)}.\n"
     return (
         f"Your previous JSON response (attempt {attempt}) failed schema validation.\n"
         "Correct ONLY the fields listed below. If a required field is missing, add it.\n"
@@ -600,10 +596,8 @@ def validate_stream_final(
         return validated.model_dump()
     except ValidationError as exc:
         raise ResponseModelValidationError(
-            f"response_model validation failed on stream final chunk. "
-            f"Error: {exc}",
+            f"response_model validation failed on stream final chunk. Error: {exc}",
             attempts=1,
             last_error=exc,
             raw_response=accumulated_text,
         ) from exc
-

@@ -108,8 +108,7 @@ class ToolExecutor:
         """
         if tool_name not in self._tools:
             return (
-                f"ERROR: Unknown tool '{tool_name}'. "
-                f"Available: {', '.join(self.names)}",
+                f"ERROR: Unknown tool '{tool_name}'. Available: {', '.join(self.names)}",
                 0.0,
             )
         t0 = time.perf_counter()
@@ -128,9 +127,7 @@ class ToolExecutor:
 
     # ── Async execution ───────────────────────────────────────────────────────
 
-    async def aexecute(
-        self, tool_name: str, tool_input: dict[str, Any]
-    ) -> tuple[str, float]:
+    async def aexecute(self, tool_name: str, tool_input: dict[str, Any]) -> tuple[str, float]:
         """Execute *tool_name* asynchronously, retrying up to *max_retries* times on exception.
 
         Async callables are awaited directly; sync callables run in the
@@ -143,8 +140,7 @@ class ToolExecutor:
         """
         if tool_name not in self._tools:
             return (
-                f"ERROR: Unknown tool '{tool_name}'. "
-                f"Available: {', '.join(self.names)}",
+                f"ERROR: Unknown tool '{tool_name}'. Available: {', '.join(self.names)}",
                 0.0,
             )
         fn = self._tools[tool_name]
@@ -156,9 +152,7 @@ class ToolExecutor:
                     result = await fn(**tool_input)
                 else:
                     loop = asyncio.get_event_loop()
-                    result = await loop.run_in_executor(
-                        None, functools.partial(fn, **tool_input)
-                    )
+                    result = await loop.run_in_executor(None, functools.partial(fn, **tool_input))
                 obs = _truncate(str(result) if result is not None else "OK (no output)")
                 return obs, (time.perf_counter() - t0) * 1000.0
             except Exception as exc:
@@ -214,16 +208,12 @@ def make_rag_tool(rag_pipeline: Any) -> tuple[str, Callable]:  # type: ignore[ty
         """Search the knowledge base for information relevant to the query."""
         result = rag_pipeline.search(query)
         # Support RetrievalResult.chunks or plain list
-        chunks = (
-            getattr(result, "chunks", None) or getattr(result, "results", None) or []
-        )
+        chunks = getattr(result, "chunks", None) or getattr(result, "results", None) or []
         if chunks:
             parts = []
             for i, chunk in enumerate(chunks[:5], 1):
                 text = (
-                    getattr(chunk, "text", None)
-                    or getattr(chunk, "content", None)
-                    or str(chunk)
+                    getattr(chunk, "text", None) or getattr(chunk, "content", None) or str(chunk)
                 )
                 parts.append(f"[Result {i}] {text}")
             return "\n\n".join(parts)
@@ -238,16 +228,12 @@ def make_rag_tool_async(rag_pipeline: Any) -> tuple[str, Callable]:  # type: ign
     async def rag_search(query: str) -> str:
         """Search the knowledge base for information relevant to the query."""
         result = await rag_pipeline.asearch(query)
-        chunks = (
-            getattr(result, "chunks", None) or getattr(result, "results", None) or []
-        )
+        chunks = getattr(result, "chunks", None) or getattr(result, "results", None) or []
         if chunks:
             parts = []
             for i, chunk in enumerate(chunks[:5], 1):
                 text = (
-                    getattr(chunk, "text", None)
-                    or getattr(chunk, "content", None)
-                    or str(chunk)
+                    getattr(chunk, "text", None) or getattr(chunk, "content", None) or str(chunk)
                 )
                 parts.append(f"[Result {i}] {text}")
             return "\n\n".join(parts)

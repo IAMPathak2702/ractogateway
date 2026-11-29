@@ -21,8 +21,11 @@ def test_package_import_is_lazy() -> None:
     # Save all ractogateway modules so we can restore them after this test.
     # Without restoring, Pydantic model identity breaks for subsequent tests
     # (two copies of the same class exist in different import cycles).
-    saved = {k: v for k, v in sys.modules.items()
-             if k == "ractogateway" or k.startswith("ractogateway.")}
+    saved = {
+        k: v
+        for k, v in sys.modules.items()
+        if k == "ractogateway" or k.startswith("ractogateway.")
+    }
 
     for module_name in list(saved):
         sys.modules.pop(module_name, None)

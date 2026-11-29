@@ -61,6 +61,7 @@ def _require_mcp_server() -> tuple[Any, Any]:
     try:
         import mcp.types as mcp_types
         from mcp.server import Server
+
         return Server, mcp_types
     except ImportError as exc:
         raise ImportError(
@@ -73,6 +74,7 @@ def _require_mcp_stdio() -> Any:
     """Lazily import the stdio server context manager."""
     try:
         from mcp.server.stdio import stdio_server
+
         return stdio_server
     except ImportError as exc:
         raise ImportError(
@@ -88,6 +90,7 @@ def _require_mcp_sse_server() -> tuple[Any, Any, Any, Any, Any]:
         from mcp.server.sse import SseServerTransport
         from starlette.applications import Starlette
         from starlette.routing import Mount, Route
+
         return SseServerTransport, Starlette, Route, Mount, uvicorn
     except ImportError as exc:
         raise ImportError(
@@ -285,9 +288,7 @@ class RactoMCPServer:
                 self._run_sse(host, port, auth_token=token, allowed_origins=allowed_origins)
             )
         else:
-            raise ValueError(
-                f"Unknown transport {transport!r}. Choose 'stdio' or 'sse'."
-            )
+            raise ValueError(f"Unknown transport {transport!r}. Choose 'stdio' or 'sse'.")
 
     def get_asgi_app(
         self,
@@ -317,16 +318,12 @@ class RactoMCPServer:
         Pass ``auth_token`` whenever the app is reachable by anyone but you;
         ``allowed_origins`` / ``allowed_hosts`` add DNS-rebinding protection.
         """
-        sse_transport_cls, starlette_cls, route_cls, mount_cls, _ = (
-            _require_mcp_sse_server()
-        )
+        sse_transport_cls, starlette_cls, route_cls, mount_cls, _ = _require_mcp_sse_server()
         mcp_server = self._build_server(*_require_mcp_server())
         sse = sse_transport_cls("/messages/")
 
         async def _handle_sse(request: Any) -> Any:
-            async with sse.connect_sse(
-                request.scope, request.receive, request._send
-            ) as streams:
+            async with sse.connect_sse(request.scope, request.receive, request._send) as streams:
                 await mcp_server.run(
                     streams[0],
                     streams[1],
@@ -371,17 +368,13 @@ class RactoMCPServer:
         allowed_origins: list[str] | None = None,
     ) -> None:
         """Run with HTTP SSE transport."""
-        sse_transport_cls, starlette_cls, route_cls, mount_cls, uvicorn = (
-            _require_mcp_sse_server()
-        )
+        sse_transport_cls, starlette_cls, route_cls, mount_cls, uvicorn = _require_mcp_sse_server()
         server_cls, mcp_types = _require_mcp_server()
         mcp_server = self._build_server(server_cls, mcp_types)
         sse = sse_transport_cls("/messages/")
 
         async def _handle_sse(request: Any) -> Any:
-            async with sse.connect_sse(
-                request.scope, request.receive, request._send
-            ) as streams:
+            async with sse.connect_sse(request.scope, request.receive, request._send) as streams:
                 await mcp_server.run(
                     streams[0],
                     streams[1],
@@ -455,10 +448,7 @@ class RactoMCPServer:
             arguments: dict[str, Any] | None,
         ) -> list[Any]:
             if name not in callables:
-                raise ValueError(
-                    f"Unknown tool {name!r}. "
-                    f"Available: {sorted(callables)}"
-                )
+                raise ValueError(f"Unknown tool {name!r}. Available: {sorted(callables)}")
             fn = callables[name]
             args: dict[str, Any] = arguments or {}
             if inspect.iscoroutinefunction(fn):
@@ -487,10 +477,7 @@ class RactoMCPServer:
         return name in self._schemas
 
     def __repr__(self) -> str:
-        return (
-            f"RactoMCPServer(name={self._name!r}, "
-            f"tools={self.tool_names})"
-        )
+        return f"RactoMCPServer(name={self._name!r}, tools={self.tool_names})"
 
 
 # ---------------------------------------------------------------------------
@@ -548,8 +535,7 @@ class MCPHTTPGuard:
             await self.app(scope, receive, send)
             return
         headers = {
-            k.decode("latin-1").lower(): v.decode("latin-1")
-            for k, v in scope.get("headers", [])
+            k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])
         }
         host = _host_without_port(headers.get("host", ""))
         if self._hosts is not None and host not in self._hosts:

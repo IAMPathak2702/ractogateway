@@ -118,11 +118,7 @@ class MailMessage(BaseModel):
         attachment_text = "\n".join(
             attachment.text_content for attachment in self.attachments if attachment.text_content
         )
-        return "\n".join(
-            part
-            for part in (self.subject, self.body_text, attachment_text)
-            if part
-        )
+        return "\n".join(part for part in (self.subject, self.body_text, attachment_text) if part)
 
 
 class MailPrivacyConfig(BaseModel):
@@ -547,7 +543,7 @@ class WebhookSyncConfig(BaseModel):
 
     provider: str  # gmail, outlook
     endpoint_url: str | None = None
-    topic_name: str | None = None   # Gmail Pub/Sub
+    topic_name: str | None = None  # Gmail Pub/Sub
     subscription_id: str | None = None  # Outlook Graph
 
 

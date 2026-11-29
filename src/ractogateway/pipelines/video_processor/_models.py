@@ -369,7 +369,9 @@ class VideoProcessorResult(BaseModel):
             for se in self.stage_errors:
                 lines.append(f"### `{se.stage}` — {se.error_type}\n\n```\n{se.message}\n```\n")
                 if se.traceback:
-                    lines.append(f"<details><summary>Traceback</summary>\n\n```\n{se.traceback}```\n</details>\n")
+                    lines.append(
+                        f"<details><summary>Traceback</summary>\n\n```\n{se.traceback}```\n</details>\n"
+                    )
 
         if self.summary:
             lines.append(f"## Summary\n\n{self.summary}\n")
@@ -382,9 +384,7 @@ class VideoProcessorResult(BaseModel):
         if self.sections:
             lines.append("## Sections\n")
             for sec in self.sections:
-                lines.append(
-                    f"### {sec.timestamp_start:.1f}s - {sec.timestamp_end:.1f}s\n"
-                )
+                lines.append(f"### {sec.timestamp_start:.1f}s - {sec.timestamp_end:.1f}s\n")
                 if sec.visual_content:
                     lines.append(f"**Visual:** {sec.visual_content}\n")
                 if sec.audio_content:

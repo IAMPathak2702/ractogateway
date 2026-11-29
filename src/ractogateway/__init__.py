@@ -438,6 +438,7 @@ __all__ = [
     "truncation",
 ]
 
+
 def __getattr__(name: str) -> Any:
     if name in _MODULE_EXPORTS:
         module = import_module(_MODULE_EXPORTS[name])

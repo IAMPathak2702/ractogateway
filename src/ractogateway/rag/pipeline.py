@@ -107,9 +107,7 @@ class RactoRAG:
         default_prompt: RactoPrompt | None = None,
     ) -> None:
         if vector_store is not None and store is not None:
-            raise TypeError(
-                "Pass only one of 'vector_store' or legacy alias 'store', not both."
-            )
+            raise TypeError("Pass only one of 'vector_store' or legacy alias 'store', not both.")
         resolved_store = vector_store if vector_store is not None else store
         if resolved_store is None:
             raise TypeError(

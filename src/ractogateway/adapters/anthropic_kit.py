@@ -127,8 +127,7 @@ class AnthropicLLMKit(BaseLLMAdapter):
     ) -> None:
         if platform not in ANTHROPIC_PLATFORMS:
             raise ValueError(
-                f"Unknown Anthropic platform {platform!r}. Expected one of: "
-                f"{ANTHROPIC_PLATFORMS}."
+                f"Unknown Anthropic platform {platform!r}. Expected one of: {ANTHROPIC_PLATFORMS}."
             )
         super().__init__(model, api_key=api_key, **kwargs)
         self.platform = platform
@@ -307,9 +306,7 @@ class AnthropicLLMKit(BaseLLMAdapter):
         _tmp = prompt.to_messages(user_message, attachments=_atts, provider="anthropic")
         user_content: Any = _tmp[1]["content"]
         history_msgs = (
-            [{"role": t["role"], "content": t["content"]} for t in history]
-            if history
-            else []
+            [{"role": t["role"], "content": t["content"]} for t in history] if history else []
         )
         request: dict[str, Any] = {
             "model": self.model,

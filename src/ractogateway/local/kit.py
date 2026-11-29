@@ -5,24 +5,24 @@ from __future__ import annotations
 import asyncio
 import queue
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from pydantic import BaseModel
 
 from ._backends import (
+    _OLLAMA_DEFAULT_URL,
     DEFAULT_MODELS_DIR,
     BaseLocalBackend,
     LlamaCppBackend,
     OllamaBackend,
-    _OLLAMA_DEFAULT_URL,
 )
-from ._registry import LocalModelInfo, MODEL_REGISTRY, resolve_model
-
+from ._registry import MODEL_REGISTRY, LocalModelInfo, resolve_model
 
 # ── Public enums & models ─────────────────────────────────────────────────────
+
 
 class BackendType(str, Enum):
     """Which local inference backend to use."""
@@ -50,6 +50,7 @@ class LocalResponse(BaseModel):
 
 
 # ── Auto backend detection ────────────────────────────────────────────────────
+
 
 def _detect_backend(
     *,
@@ -86,6 +87,7 @@ def _detect_backend(
 
 
 # ── Main kit ──────────────────────────────────────────────────────────────────
+
 
 class LocalLLMKit:
     """Privacy-first local LLM kit — all inference stays on your laptop.
@@ -223,11 +225,7 @@ class LocalLLMKit:
         # Duck-type ChatConfig
         if hasattr(message, "user_message"):
             user_text = str(message.user_message)
-            sys_text = (
-                getattr(message, "system_message", None)
-                or system
-                or self._system_prompt
-            )
+            sys_text = getattr(message, "system_message", None) or system or self._system_prompt
         else:
             user_text = str(message)
             sys_text = system or self._system_prompt
@@ -446,9 +444,7 @@ class LocalLLMKit:
     def print_model_table(self) -> None:
         """Print a formatted table of all available models to stdout."""
         rows = self.list_available_models()
-        print(
-            f"\n{'Model':<22} {'Size':>6}  {'RAM':>5}  {'Family':<10}  Description"
-        )
+        print(f"\n{'Model':<22} {'Size':>6}  {'RAM':>5}  {'Family':<10}  Description")
         print("-" * 80)
         for m in rows:
             status = "✓" if self._backend.is_model_ready(m) else " "

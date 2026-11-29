@@ -9,19 +9,19 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from ractogateway.local import (
+    MODEL_REGISTRY,
     BackendType,
     DownloadStatus,
+    LlamaCppBackend,
     LocalLLMKit,
     LocalModelInfo,
     LocalResponse,
-    MODEL_REGISTRY,
     OllamaBackend,
-    LlamaCppBackend,
     resolve_model,
 )
 
-
 # ── Registry tests ────────────────────────────────────────────────────────────
+
 
 def test_registry_contains_expected_families() -> None:
     families = {m.family for m in MODEL_REGISTRY.values()}
@@ -70,6 +70,7 @@ def test_local_model_info_is_frozen() -> None:
 
 # ── LocalResponse model tests ─────────────────────────────────────────────────
 
+
 def test_local_response_fields() -> None:
     resp = LocalResponse(
         content="Hello world",
@@ -84,15 +85,14 @@ def test_local_response_fields() -> None:
 
 # ── OllamaBackend unit tests (mocked) ────────────────────────────────────────
 
+
 def test_ollama_backend_name() -> None:
     be = OllamaBackend()
     assert be.name == "ollama"
 
 
 def test_ollama_is_available_when_reachable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "ractogateway.local._backends._ollama_is_reachable", lambda *a, **kw: True
-    )
+    monkeypatch.setattr("ractogateway.local._backends._ollama_is_reachable", lambda *a, **kw: True)
     be = OllamaBackend()
     assert be.is_available() is True
 
@@ -108,13 +108,16 @@ def test_ollama_is_not_available_when_unreachable_no_autostart(
 
 
 def test_ollama_model_ready_detection(monkeypatch: pytest.MonkeyPatch) -> None:
-    import json, urllib.request
+    import json
+    import urllib.request
 
     class FakeResp:
         def read(self) -> bytes:
             return json.dumps({"models": [{"name": "llama3.2:3b"}]}).encode()
-        def __enter__(self) -> "FakeResp":
+
+        def __enter__(self) -> FakeResp:
             return self
+
         def __exit__(self, *_: Any) -> None:
             pass
 
@@ -143,11 +146,13 @@ def test_ollama_chat_delegates_to_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_ollama_stream_yields_deltas(monkeypatch: pytest.MonkeyPatch) -> None:
     mock_client = MagicMock()
-    mock_client.chat.return_value = iter([
-        {"message": {"content": "Hello"}},
-        {"message": {"content": " world"}},
-        {"message": {"content": ""}},
-    ])
+    mock_client.chat.return_value = iter(
+        [
+            {"message": {"content": "Hello"}},
+            {"message": {"content": " world"}},
+            {"message": {"content": ""}},
+        ]
+    )
     mock_ollama = MagicMock()
     mock_ollama.Client.return_value = mock_client
     monkeypatch.setattr("ractogateway.local._backends._require_ollama_sdk", lambda: mock_ollama)
@@ -160,6 +165,7 @@ def test_ollama_stream_yields_deltas(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # ── LlamaCppBackend unit tests ────────────────────────────────────────────────
 
+
 def test_llamacpp_backend_name() -> None:
     be = LlamaCppBackend()
     assert be.name == "llamacpp"
@@ -167,6 +173,7 @@ def test_llamacpp_backend_name() -> None:
 
 def test_llamacpp_not_available_when_not_installed(monkeypatch: pytest.MonkeyPatch) -> None:
     import builtins
+
     original_import = builtins.__import__
 
     def fake_import(name: str, *args: Any, **kwargs: Any) -> Any:
@@ -210,6 +217,7 @@ def test_llamacpp_delete_nonexistent_returns_false(tmp_path: Path) -> None:
 
 # ── LocalLLMKit tests (mocked backend) ───────────────────────────────────────
 
+
 def _make_kit_with_mock_backend(model: str = "llama3.2") -> tuple[LocalLLMKit, MagicMock]:
     """Return a kit wired to a mock backend that reports model as ready."""
     mock_backend = MagicMock(spec=OllamaBackend)
@@ -228,7 +236,7 @@ def _make_kit_with_mock_backend(model: str = "llama3.2") -> tuple[LocalLLMKit, M
 
 
 def test_kit_chat_returns_local_response() -> None:
-    kit, mock_be = _make_kit_with_mock_backend("llama3.2")
+    kit, _ = _make_kit_with_mock_backend("llama3.2")
     response = kit.chat("What is 2+2?")
     assert isinstance(response, LocalResponse)
     assert response.content == "Mock LLM response"
@@ -244,7 +252,7 @@ def test_kit_stream_yields_tokens() -> None:
 
 @pytest.mark.asyncio
 async def test_kit_achat_is_async_equivalent() -> None:
-    kit, mock_be = _make_kit_with_mock_backend("mistral")
+    kit, _ = _make_kit_with_mock_backend("mistral")
     response = await kit.achat("Hello")
     assert response.content == "Mock LLM response"
 
@@ -375,6 +383,7 @@ def test_kit_duck_types_chat_config_object() -> None:
 
 # ── Integration: LocalLLMKit as kit= in RactoMailKit ─────────────────────────
 
+
 def test_mail_kit_uses_local_llm_for_answer() -> None:
     from datetime import UTC, datetime
 
@@ -402,7 +411,9 @@ def test_mail_kit_uses_local_llm_for_answer() -> None:
     # Build a mock LocalLLMKit
     mock_kit = MagicMock()
     mock_response = MagicMock()
-    mock_response.content = "Invoice INV-999 for Rs. 75,000 is outstanding from vendor@example.com."
+    mock_response.content = (
+        "Invoice INV-999 for Rs. 75,000 is outstanding from vendor@example.com."
+    )
     mock_kit.chat.return_value = mock_response
 
     mail = RactoMailKit(connectors=[connector], kit=mock_kit)
@@ -417,4 +428,5 @@ def test_mail_kit_uses_local_llm_for_answer() -> None:
 
 def test_top_level_local_module_accessible() -> None:
     import ractogateway as rg
+
     assert rg.local.LocalLLMKit is LocalLLMKit

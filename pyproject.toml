@@ -123,27 +123,27 @@ all = [
 # pip install ractogateway[rag-ocr-aws]        — AWS Textract
 # pip install ractogateway[rag-ocr-azure]      — Azure Document Intelligence
 # pip install ractogateway[rag-ocr-pdf]        — pdf2image (needed for any OCR on PDFs)
-rag-ocr-pdf       = ["pdf2image>=1.16,<2.0", "pillow>=13.0,<14.0"]
-rag-ocr-tesseract = ["pytesseract>=0.3,<1.0", "pillow>=13.0,<14.0", "pdf2image>=1.16,<2.0"]
-rag-ocr-easy      = ["easyocr>=1.7,<2.0", "pillow>=13.0,<14.0", "pdf2image>=1.16,<2.0"]
+rag-ocr-pdf       = ["pdf2image>=1.16,<2.0", "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'"]
+rag-ocr-tesseract = ["pytesseract>=0.3,<1.0", "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'", "pdf2image>=1.16,<2.0"]
+rag-ocr-easy      = ["easyocr>=1.7,<2.0", "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'", "pdf2image>=1.16,<2.0"]
 rag-ocr-google    = [
     "google-cloud-vision>=3.0,<4.0",
     "google-cloud-documentai>=2.0,<3.0",
     "pdf2image>=1.16,<2.0",
-    "pillow>=13.0,<14.0",
+    "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'",
 ]
-rag-ocr-aws       = ["boto3>=1.38,<2.0", "pdf2image>=1.16,<2.0", "pillow>=13.0,<14.0"]
+rag-ocr-aws       = ["boto3>=1.38,<2.0", "pdf2image>=1.16,<2.0", "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'"]
 rag-ocr-azure     = [
     "azure-ai-documentintelligence>=1.0,<2.0",
     "pdf2image>=1.16,<2.0",
-    "pillow>=13.0,<14.0",
+    "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'",
 ]
 
 # ── RAG file readers (each optional) ─────────────────────────────────────────
 rag-pdf     = ["pypdf>=6.21.4,<7.0"]
 rag-word    = ["python-docx>=1.1,<2.0"]
 rag-excel   = ["openpyxl>=3.1,<4.0"]
-rag-image   = ["pillow>=13.0,<14.0"]
+rag-image   = ["pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'"]
 rag-nlp     = ["nltk>=3.10.4,<4.0"]
 rag-readers = [
     "ractogateway[rag-pdf]",
@@ -257,7 +257,7 @@ pipelines-agent-http = ["httpx>=0.27,<1.0"]
 pipelines-video = [
     "opencv-python>=4.8,<5.0",
     "imagehash>=4.3,<5.0",
-    "pillow>=13.0,<14.0",
+    "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'",
     "ffmpeg-python>=0.2,<1.0",
     "scikit-image>=0.22,<2.0",
     "numpy>=1.24,<3.0",
@@ -354,6 +354,7 @@ select = [
 ignore = [
     "S101",    # assert used in tests is fine
     "PLR0913", # too many arguments — unavoidable in SDK design
+    "PLR0917", # too many positional arguments — same rationale as PLR0913
     "E402",    # lazy optional-dependency guards intentionally precede some imports
     "RUF022",  # __all__ lists are grouped semantically, not alphabetically
     "TC001",   # runtime imports needed by Pydantic model fields
@@ -398,6 +399,13 @@ known-first-party = ["ractogateway"]
 "src/ractogateway/mcp/server.py" = ["SLF001"]
 # Telemetry: S106 false-positive on "token_type" label arg; N806 handled by renaming
 "src/ractogateway/telemetry/metrics.py" = ["S106"]
+# Mail intelligence: heuristic scoring thresholds and keyword tables are inline by design.
+"src/ractogateway/mail/_intelligence.py" = ["PLR2004", "N806"]
+"src/ractogateway/mail/_thread.py" = ["PLR2004"]
+"src/ractogateway/mail/_spam.py" = ["PLR0911"]
+"src/ractogateway/mail/search.py" = ["PLR0912", "PLR0915"]
+# llama-cpp's class is imported lazily under its upstream name.
+"src/ractogateway/local/_backends.py" = ["N806"]
 # Package __init__ collects a large TYPE_CHECKING import surface for re-exports.
 "src/ractogateway/__init__.py" = ["I001"]
 # Prebuilt pipelines are currently under active development.
@@ -552,6 +560,8 @@ module = [
     # Local-model inference providers
     "ollama.*",
     "huggingface_hub.*",
+    "llama_cpp",
+    "llama_cpp.*",
     # MCP
     "mcp.*",
     "starlette.*",

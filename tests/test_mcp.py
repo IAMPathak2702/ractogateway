@@ -61,9 +61,7 @@ class TestMCPClientConfig:
         assert cfg.command is None
 
     def test_streamable_http_config(self) -> None:
-        cfg = MCPClientConfig(
-            transport="streamable-http", url="http://localhost:9000"
-        )
+        cfg = MCPClientConfig(transport="streamable-http", url="http://localhost:9000")
         assert cfg.transport == "streamable-http"
 
     def test_frozen(self) -> None:
@@ -166,6 +164,7 @@ class TestRactoMCPServer:
 
         class MyModel(BaseModel):
             """A Pydantic model tool."""
+
             value: int
 
         registry = ToolRegistry()
@@ -320,6 +319,7 @@ class TestRactoMCPClientMocked:
         client = RactoMCPClient(self._make_config())
         with pytest.raises(RuntimeError, match="not connected"):
             client._require_session()
+
     def test_list_tools_sync_raises_in_loop(self) -> None:
         from ractogateway.mcp.client import RactoMCPClient
 
@@ -435,17 +435,14 @@ class TestMCPMultiClient:
     def test_not_connected_raises(self) -> None:
         from ractogateway.mcp.multi_client import MCPMultiClient
 
-        multi = MCPMultiClient(
-            [MCPClientConfig(transport="stdio", command="python")]
-        )
+        multi = MCPMultiClient([MCPClientConfig(transport="stdio", command="python")])
         with pytest.raises(RuntimeError, match="not connected"):
             multi._require_connected()
+
     def test_list_tools_sync_raises_in_loop(self) -> None:
         from ractogateway.mcp.multi_client import MCPMultiClient
 
-        multi = MCPMultiClient(
-            [MCPClientConfig(transport="stdio", command="python")]
-        )
+        multi = MCPMultiClient([MCPClientConfig(transport="stdio", command="python")])
 
         async def _inner() -> None:
             with pytest.raises(RuntimeError, match="running event loop"):
@@ -679,9 +676,7 @@ class TestMCPAgent:
 
         # The second call must include tool results in the history.
         second_config: ChatConfig = kit.chat.call_args_list[1][0][0]
-        assert any(
-            "add" in msg.content for msg in second_config.history
-        )
+        assert any("add" in msg.content for msg in second_config.history)
 
     @pytest.mark.asyncio
     async def test_arun_executes_tool_then_continues(self) -> None:

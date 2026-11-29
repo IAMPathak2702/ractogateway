@@ -35,6 +35,7 @@ async def _chat_with_prompt_async(
     except TypeError:
         return await kit.achat(prompt=prompt)
 
+
 # ---------------------------------------------------------------------------
 # Summary prompt
 # ---------------------------------------------------------------------------
@@ -72,9 +73,7 @@ def _build_context(
     if sections:
         lines.append("=== TIMELINE (visual + audio by timestamp) ===\n")
         for sec in sections:
-            lines.append(
-                f"[{sec.timestamp_start:.1f}s -{sec.timestamp_end:.1f}s]"
-            )
+            lines.append(f"[{sec.timestamp_start:.1f}s -{sec.timestamp_end:.1f}s]")
             if sec.visual_content:
                 lines.append(f"  VISUAL: {sec.visual_content}")
             if sec.audio_content:
@@ -193,15 +192,9 @@ def build_sections(
     if transcript:
         sections: list[VideoSection] = []
         for seg in transcript:
-            matching_ids = [
-                f.frame_id
-                for f in kept_frames
-                if seg.start <= f.timestamp <= seg.end
-            ]
+            matching_ids = [f.frame_id for f in kept_frames if seg.start <= f.timestamp <= seg.end]
             visual = "\n\n".join(
-                f.analysis
-                for f in kept_frames
-                if f.frame_id in matching_ids and f.analysis
+                f.analysis for f in kept_frames if f.frame_id in matching_ids and f.analysis
             )
             sections.append(
                 VideoSection(

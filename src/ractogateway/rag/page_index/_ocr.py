@@ -58,9 +58,7 @@ class BaseOcrBackend(ABC):
             Extracted text, or an empty string if nothing was recognised.
         """
 
-    async def aextract_text(
-        self, image_bytes: bytes, mime_type: str = "image/png"
-    ) -> str:
+    async def aextract_text(self, image_bytes: bytes, mime_type: str = "image/png") -> str:
         """Async variant of :meth:`extract_text` (thread-pool offload)."""
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, self.extract_text, image_bytes, mime_type)
@@ -142,9 +140,7 @@ class TesseractOcrBackend(BaseOcrBackend):
                 "Install it with:  pip install ractogateway[rag-ocr-tesseract]"
             ) from exc
         img = _bytes_to_pil(image_bytes)
-        return str(
-            pytesseract.image_to_string(img, lang=self._lang, config=self._config)
-        )
+        return str(pytesseract.image_to_string(img, lang=self._lang, config=self._config))
 
     def extract_with_confidence(self, image_bytes: bytes) -> tuple[str, float]:
         """Return ``(text, mean_confidence)`` for confidence-aware ingestion."""
@@ -320,9 +316,7 @@ class GoogleDocumentAIBackend(BaseOcrBackend):
                     "google-cloud-documentai is required for GoogleDocumentAIBackend. "
                     "Install it with:  pip install ractogateway[rag-ocr-google]"
                 ) from exc
-            opts = ClientOptions(
-                api_endpoint=f"{self._location}-documentai.googleapis.com"
-            )
+            opts = ClientOptions(api_endpoint=f"{self._location}-documentai.googleapis.com")
             if self._credentials_path:
                 creds = _load_service_account_credentials(
                     service_account,
@@ -332,9 +326,7 @@ class GoogleDocumentAIBackend(BaseOcrBackend):
                     client_options=opts, credentials=creds
                 )
             else:
-                self._client = documentai.DocumentProcessorServiceClient(
-                    client_options=opts
-                )
+                self._client = documentai.DocumentProcessorServiceClient(client_options=opts)
         return self._client
 
     def extract_text(self, image_bytes: bytes, mime_type: str = "image/png") -> str:
@@ -410,9 +402,7 @@ class AWSTextractBackend(BaseOcrBackend):
         client = self._get_client()
         response = client.detect_document_text(Document={"Bytes": image_bytes})
         lines = [
-            block["Text"]
-            for block in response.get("Blocks", [])
-            if block["BlockType"] == "LINE"
+            block["Text"] for block in response.get("Blocks", []) if block["BlockType"] == "LINE"
         ]
         return "\n".join(lines)
 

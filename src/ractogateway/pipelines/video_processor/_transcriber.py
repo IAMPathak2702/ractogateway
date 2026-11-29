@@ -36,6 +36,7 @@ from ._models import TranscriberBackend, TranscriptSegment
 def _require_ffmpeg():  # type: ignore[return]
     try:
         import ffmpeg  # noqa: PLC0415
+
         return ffmpeg
     except ImportError as exc:
         raise ImportError(
@@ -47,6 +48,7 @@ def _require_ffmpeg():  # type: ignore[return]
 def _require_faster_whisper():  # type: ignore[return]
     try:
         from faster_whisper import WhisperModel  # noqa: PLC0415
+
         return WhisperModel
     except ImportError as exc:
         raise ImportError(
@@ -58,6 +60,7 @@ def _require_faster_whisper():  # type: ignore[return]
 def _require_openai_whisper():  # type: ignore[return]
     try:
         import whisper  # noqa: PLC0415
+
         return whisper
     except ImportError as exc:
         raise ImportError(
@@ -69,6 +72,7 @@ def _require_openai_whisper():  # type: ignore[return]
 def _require_transformers():  # type: ignore[return]
     try:
         from transformers import pipeline as hf_pipeline  # noqa: PLC0415
+
         return hf_pipeline
     except ImportError as exc:
         raise ImportError(
@@ -80,6 +84,7 @@ def _require_transformers():  # type: ignore[return]
 def _require_openai_client():  # type: ignore[return]
     try:
         from openai import OpenAI  # noqa: PLC0415
+
         return OpenAI
     except ImportError as exc:
         raise ImportError(
@@ -91,6 +96,7 @@ def _require_openai_client():  # type: ignore[return]
 def _require_google_speech():  # type: ignore[return]
     try:
         from google.cloud import speech  # noqa: PLC0415
+
         return speech
     except ImportError as exc:
         raise ImportError(
@@ -102,6 +108,7 @@ def _require_google_speech():  # type: ignore[return]
 def _require_huggingface_hub():  # type: ignore[return]
     try:
         from huggingface_hub import InferenceClient  # noqa: PLC0415
+
         return InferenceClient
     except ImportError as exc:
         raise ImportError(
@@ -113,6 +120,7 @@ def _require_huggingface_hub():  # type: ignore[return]
 def _require_groq():  # type: ignore[return]
     try:
         from groq import Groq  # noqa: PLC0415
+
         return Groq
     except ImportError as exc:
         raise ImportError(
@@ -124,6 +132,7 @@ def _require_groq():  # type: ignore[return]
 def _require_deepgram():  # type: ignore[return]
     try:
         from deepgram import DeepgramClient  # noqa: PLC0415
+
         return DeepgramClient
     except ImportError as exc:
         raise ImportError(
@@ -135,6 +144,7 @@ def _require_deepgram():  # type: ignore[return]
 def _require_ollama():  # type: ignore[return]
     try:
         import ollama  # noqa: PLC0415
+
         return ollama
     except ImportError as exc:
         raise ImportError(
@@ -171,13 +181,12 @@ def extract_audio(
         input_kwargs["to"] = float(end_time_seconds)
 
     (
-        ffmpeg
-        .input(str(video_path), **input_kwargs)
+        ffmpeg.input(str(video_path), **input_kwargs)
         .output(
             str(audio_path),
             format="wav",
             acodec="pcm_s16le",
-            ac=1,       # mono
+            ac=1,  # mono
             ar="16000",  # 16 kHz — optimal for Whisper
         )
         .overwrite_output()
@@ -205,11 +214,7 @@ def align_frames_to_transcript(
     """Assign frame IDs to transcript segments by timestamp overlap."""
     updated: list[TranscriptSegment] = []
     for seg in segments:
-        ids = [
-            f.frame_id
-            for f in frames
-            if f.kept and seg.start <= f.timestamp <= seg.end
-        ]
+        ids = [f.frame_id for f in frames if f.kept and seg.start <= f.timestamp <= seg.end]
         updated.append(seg.model_copy(update={"frame_ids": ids}))
     return updated
 
@@ -397,9 +402,7 @@ class GoogleAPITranscriber(BaseTranscriber):
                 end = words[-1].end_time.total_seconds()
             else:
                 start = end = 0.0
-            segments.append(
-                TranscriptSegment(start=start, end=end, text=alt.transcript.strip())
-            )
+            segments.append(TranscriptSegment(start=start, end=end, text=alt.transcript.strip()))
         return segments
 
 

@@ -106,9 +106,7 @@ PageRecord: TypeAlias = TextPageRecord | OcrPageRecord
 # ---------------------------------------------------------------------------
 
 
-def _split_into_windows(
-    text: str, page_size: int, page_overlap: int
-) -> list[TextPageRecord]:
+def _split_into_windows(text: str, page_size: int, page_overlap: int) -> list[TextPageRecord]:
     """Split *text* into fixed-size windows. Returns (page_number, content)."""
     windows: list[tuple[int | None, str]] = []
     start = 0
@@ -288,9 +286,7 @@ class PageIndexRAG:
                         buf = io.BytesIO()
                         images[0].save(buf, format="PNG")
                         ocr_text, conf = self._ocr_page_image(buf.getvalue())
-                        if ocr_text.strip() and (
-                            conf is None or conf >= self._min_ocr_confidence
-                        ):
+                        if ocr_text.strip() and (conf is None or conf >= self._min_ocr_confidence):
                             pages.append((i, ocr_text, True, conf))
         return pages
 
@@ -336,11 +332,7 @@ class PageIndexRAG:
     def _build_context(self, results: list[PageIndexResult]) -> str:
         parts: list[str] = []
         for r in results:
-            page_label = (
-                f"p.{r.entry.page_number}"
-                if r.entry.page_number
-                else f"window {r.rank}"
-            )
+            page_label = f"p.{r.entry.page_number}" if r.entry.page_number else f"window {r.rank}"
             title = f" — {r.entry.section_title}" if r.entry.section_title else ""
             parts.append(
                 f"[{r.rank}] Source: {r.entry.source} ({page_label}){title}\n{r.entry.content}"
@@ -381,17 +373,13 @@ class PageIndexRAG:
         for rank, (eid, score, matched) in enumerate(scored[:top_k], start=1):
             entry = self._entries[eid]
             results.append(
-                PageIndexResult(
-                    entry=entry, score=score, rank=rank, matched_terms=matched
-                )
+                PageIndexResult(entry=entry, score=score, rank=rank, matched_terms=matched)
             )
         return results
 
     async def aretrieve(self, query: str, top_k: int = 5) -> list[PageIndexResult]:
         """Async variant of :meth:`retrieve`."""
-        return await asyncio.get_event_loop().run_in_executor(
-            None, self.retrieve, query, top_k
-        )
+        return await asyncio.get_event_loop().run_in_executor(None, self.retrieve, query, top_k)
 
     # ------------------------------------------------------------------
     # Ingest — PDF
@@ -465,9 +453,7 @@ class PageIndexRAG:
             None, lambda: self.ingest(path, **metadata)
         )
 
-    def ingest_text(
-        self, text: str, source: str = "manual", **metadata: Any
-    ) -> list[PageEntry]:
+    def ingest_text(self, text: str, source: str = "manual", **metadata: Any) -> list[PageEntry]:
         """Index raw text directly (no file I/O).
 
         Parameters
@@ -573,9 +559,7 @@ class PageIndexRAG:
                 try:
                     result = await self.aingest(str(fp), **metadata)
                 except Exception as exc:
-                    logging.getLogger(__name__).warning(
-                        "PageIndexRAG: skipping %s - %s", fp, exc
-                    )
+                    logging.getLogger(__name__).warning("PageIndexRAG: skipping %s - %s", fp, exc)
                     result = []
                 done_count += 1
                 if on_progress is not None:
@@ -787,10 +771,7 @@ class PageIndexRAG:
             "bm25": {
                 "k1": self._bm25._k1,
                 "b": self._bm25._b,
-                "corpus": {
-                    eid: dict(counter)
-                    for eid, counter in self._bm25._corpus.items()
-                },
+                "corpus": {eid: dict(counter) for eid, counter in self._bm25._corpus.items()},
                 "lengths": self._bm25._lengths,
                 "df": dict(self._bm25._df),
                 "avg_dl": self._bm25._avg_dl,

@@ -64,7 +64,7 @@ Install extras::
 """
 
 from ._backends import LlamaCppBackend, OllamaBackend
-from ._registry import LocalModelInfo, MODEL_REGISTRY, resolve_model
+from ._registry import MODEL_REGISTRY, LocalModelInfo, resolve_model
 from .kit import BackendType, DownloadStatus, LocalLLMKit, LocalResponse
 
 __all__ = [
