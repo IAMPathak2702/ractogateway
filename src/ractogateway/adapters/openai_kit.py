@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from ractogateway._model_caps import is_openai_reasoning_model, openai_effort
 from ractogateway.adapters._openai_schema import build_response_format
 from ractogateway.adapters.base import (
     BaseLLMAdapter,
@@ -121,14 +122,12 @@ class OpenAILLMKit(BaseLLMAdapter):
         # Tool calls
         tool_calls: list[ToolCallResult] = []
         if msg.tool_calls:
-            import json
-
             for tc in msg.tool_calls:
                 tool_calls.append(
                     ToolCallResult(
                         id=tc.id,
                         name=tc.function.name,
-                        arguments=json.loads(tc.function.arguments),
+                        arguments=_safe_json_args(tc.function.arguments),
                     )
                 )
 
@@ -231,8 +230,10 @@ class OpenAILLMKit(BaseLLMAdapter):
         max_tokens: int = 4096,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        kwargs.pop("native_thinking", None)
+        native_thinking = bool(kwargs.pop("native_thinking", False))
         kwargs.pop("thinking_budget", None)
+        effort = openai_effort(kwargs.pop("reasoning_effort", None))
+        reasoning = is_openai_reasoning_model(self.model)
         _atts = list(kwargs.pop("attachments", None) or [])
         messages = prompt.to_messages(user_message, attachments=_atts, provider="openai")
         if history:
@@ -242,12 +243,19 @@ class OpenAILLMKit(BaseLLMAdapter):
                 *[{"role": t["role"], "content": t["content"]} for t in history],
                 messages[-1],
             ]
-        request: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
+        request: dict[str, Any] = {"model": self.model, "messages": messages}
+        if reasoning:
+            # o-series / GPT-5+: ``max_tokens`` is rejected (use
+            # ``max_completion_tokens``, which also covers hidden reasoning
+            # tokens) and only the default temperature is accepted.
+            request["max_completion_tokens"] = max_tokens
+            if effort is None and native_thinking:
+                effort = "high"
+            if effort is not None:
+                request["reasoning_effort"] = effort
+        else:
+            request["temperature"] = temperature
+            request["max_tokens"] = max_tokens
         if tools and len(tools) > 0:
             request["tools"] = self.translate_tools(tools)
 
@@ -265,3 +273,16 @@ class OpenAILLMKit(BaseLLMAdapter):
 
         request.update(kwargs)
         return request
+
+
+def _safe_json_args(raw: str | None) -> dict[str, Any]:
+    """Parse tool-call arguments; malformed/non-object JSON is kept under ``_raw``."""
+    import json
+
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {"_raw": raw}
+    return parsed if isinstance(parsed, dict) else {"_raw": raw}

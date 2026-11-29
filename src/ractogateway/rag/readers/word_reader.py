@@ -77,9 +77,7 @@ class WordReader(BaseReader):
         tables_text: list[str] = []
         for table in doc.tables:
             for row in table.rows:
-                row_text = "\t".join(
-                    cell.text.strip() for cell in row.cells if cell.text.strip()
-                )
+                row_text = "\t".join(cell.text.strip() for cell in row.cells if cell.text.strip())
                 if row_text:
                     tables_text.append(row_text)
         return paragraphs, tables_text

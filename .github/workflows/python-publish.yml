@@ -25,6 +25,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0   # full history for release-notes generation
+          ref: ${{ inputs.tag || github.ref }}
 
       # ── 2. Python ────────────────────────────────────────────────────────────
       - name: Set up Python
@@ -37,16 +38,33 @@ jobs:
         id: meta
         run: |
           python - <<'EOF'
-          import tomllib, os
+          import os, pathlib, re, tomllib
 
           with open("pyproject.toml", "rb") as f:
               data = tomllib.load(f)
 
           proj = data["project"]
           name        = proj["name"]
-          version     = proj["version"]
+          version     = proj.get("version")
+          if version is None:
+              # dynamic = ["version"] -> read __version__ from [tool.hatch.version].path
+              if "version" not in proj.get("dynamic", []):
+                  raise SystemExit("pyproject.toml has no [project].version and it is not dynamic")
+              path = data.get("tool", {}).get("hatch", {}).get("version", {}).get("path")
+              if not path:
+                  raise SystemExit("version is dynamic but [tool.hatch.version].path is not set")
+              match = re.search(
+                  r"^__version__\s*=\s*['\"]([^'\"]+)['\"]",
+                  pathlib.Path(path).read_text(encoding="utf-8"),
+                  re.MULTILINE,
+              )
+              if not match:
+                  raise SystemExit(f"__version__ not found in {path}")
+              version = match.group(1)
           description = proj.get("description", "")
           license_id  = proj.get("license", "")
+          if isinstance(license_id, dict):  # table form: license = {text = "..."}
+              license_id = license_id.get("text", "")
           homepage    = proj.get("urls", {}).get("Homepage", "")
 
           output_file = os.environ["GITHUB_OUTPUT"]
@@ -66,12 +84,16 @@ jobs:
       # ── 4. Guard: tag must match pyproject.toml version ──────────────────────
       - name: Verify tag matches pyproject.toml version
         run: |
-          TAG="${{ github.ref_name }}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           # Strip leading 'v' for comparison
           TAG_VER="${TAG#v}"
           PKG_VER="${{ steps.meta.outputs.version }}"
           if [ "$TAG_VER" != "$PKG_VER" ]; then
             echo "ERROR: tag '$TAG' does not match pyproject.toml version '$PKG_VER'."
+            exit 1
+          fi
+          if [ -z "$PKG_VER" ]; then
+            echo "ERROR: could not determine the package version."
             exit 1
           fi
           echo "Version check passed: $PKG_VER"
@@ -98,7 +120,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ inputs.tag || github.ref_name }}
           name: "${{ steps.meta.outputs.name }} v${{ steps.meta.outputs.version }}"
           body_path: README.md          # full README as release description
           files: dist/*                 # attach .whl and .tar.gz

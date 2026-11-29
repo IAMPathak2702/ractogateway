@@ -83,9 +83,7 @@ class KafkaStreamProcessor:
         outputs = handler(batch)
         if outputs is not None:
             if self._producer is None:
-                raise RuntimeError(
-                    "A producer is required when handler returns output events."
-                )
+                raise RuntimeError("A producer is required when handler returns output events.")
             self._publish_outputs(batch, outputs, output_topic=output_topic)
 
         if self._config.commit_on_success:
@@ -132,9 +130,7 @@ class KafkaStreamProcessor:
                 continue
 
             if output_topic is None:
-                raise ValueError(
-                    "output_topic is required when handler returns raw values."
-                )
+                raise ValueError("output_topic is required when handler returns raw values.")
             key = batch[idx].key if idx < len(batch) else None
             producer.publish(
                 output_topic,
@@ -142,4 +138,3 @@ class KafkaStreamProcessor:
                 key=key,
                 wait=self._config.wait_for_publish,
             )
-

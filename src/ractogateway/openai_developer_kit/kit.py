@@ -230,6 +230,7 @@ class OpenAIDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -298,6 +299,7 @@ class OpenAIDeveloperKit:
                 attachments=config.attachments,
                 native_thinking=config.native_thinking,
                 thinking_budget=config.thinking_budget,
+                reasoning_effort=config.reasoning_effort,
                 **config.extra,
             )
             return validate_and_retry(
@@ -399,6 +401,7 @@ class OpenAIDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -466,6 +469,7 @@ class OpenAIDeveloperKit:
                 attachments=config.attachments,
                 native_thinking=config.native_thinking,
                 thinking_budget=config.thinking_budget,
+                reasoning_effort=config.reasoning_effort,
                 **config.extra,
             )
             return await async_validate_and_retry(
@@ -581,6 +585,7 @@ class OpenAIDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -602,6 +607,7 @@ class OpenAIDeveloperKit:
             attachments=config.attachments,
             native_thinking=config.native_thinking,
             thinking_budget=config.thinking_budget,
+            reasoning_effort=config.reasoning_effort,
             **config.extra,
         )
         request["stream"] = True
@@ -695,6 +701,7 @@ class OpenAIDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -716,6 +723,7 @@ class OpenAIDeveloperKit:
             attachments=config.attachments,
             native_thinking=config.native_thinking,
             thinking_budget=config.thinking_budget,
+            reasoning_effort=config.reasoning_effort,
             **config.extra,
         )
         request["stream"] = True

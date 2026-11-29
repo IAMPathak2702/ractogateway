@@ -38,6 +38,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
+from ractogateway._model_caps import lookup_model
 from ractogateway.telemetry._models import ModelPricing
 from ractogateway.telemetry._pricing import DEFAULT_COST_TABLE
 
@@ -148,7 +149,7 @@ class GatewayMetricsMiddleware:
     # ------------------------------------------------------------------
 
     def _compute_cost(self, model: str, input_tokens: int, output_tokens: int) -> float:
-        pricing = self._price_table.get(model)
+        pricing = lookup_model(self._price_table, model)
         if pricing is None:
             return 0.0
         return (
@@ -198,18 +199,18 @@ class GatewayMetricsMiddleware:
         m["requests_total"].labels(
             provider=provider, model=model, operation=operation, status=status
         ).inc()
-        m["duration_seconds"].labels(
-            provider=provider, model=model, operation=operation
-        ).observe(latency_s)
+        m["duration_seconds"].labels(provider=provider, model=model, operation=operation).observe(
+            latency_s
+        )
 
         if input_tokens > 0:
-            m["tokens_total"].labels(
-                provider=provider, model=model, token_type="input"
-            ).inc(input_tokens)
+            m["tokens_total"].labels(provider=provider, model=model, token_type="input").inc(
+                input_tokens
+            )
         if output_tokens > 0:
-            m["tokens_total"].labels(
-                provider=provider, model=model, token_type="output"
-            ).inc(output_tokens)
+            m["tokens_total"].labels(provider=provider, model=model, token_type="output").inc(
+                output_tokens
+            )
 
         cost = self._compute_cost(model, input_tokens, output_tokens)
         if cost > 0:

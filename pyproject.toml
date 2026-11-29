@@ -22,6 +22,9 @@ keywords = [
     "gemini",
     "anthropic",
     "claude",
+    "bedrock",
+    "amazon-bedrock",
+    "aws",
     "gpt",
     "structured-output",
     "prompt-engineering",
@@ -34,6 +37,7 @@ keywords = [
     "pydantic",
     "sdk",
     "gateway",
+    "email-intelligence",
     "unified-api",
     "developer-kit",
     "rag",
@@ -93,16 +97,23 @@ dependencies = [
 # ── LLM providers ────────────────────────────────────────────────────────────
 openai = ["openai>=1.0,<3.0"]
 google = ["google-genai>=1.0,<2.0"]
-anthropic = ["anthropic>=0.40,<1.0"]
+anthropic = ["anthropic>=0.80,<2.0"]
+# Amazon Bedrock (Converse API — Nova, Claude, Llama, Mistral, Cohere, DeepSeek, ...)
+bedrock = ["boto3>=1.38,<2.0"]
 # Local / self-hosted model inference
 ollama = ["ollama>=0.3,<1.0"]
 huggingface = ["huggingface_hub>=0.23,<2.0"]
+# Privacy-first local LLM — runs on your laptop, zero data egress
+local-llamacpp = ["llama-cpp-python>=0.2,<1.0", "huggingface_hub>=0.23,<2.0"]
+local-llamacpp-gpu = ["llama-cpp-python>=0.2,<1.0", "huggingface_hub>=0.23,<2.0"]
+local = ["ractogateway[ollama]", "ractogateway[local-llamacpp]"]
 all = [
     "ractogateway[openai]",
     "ractogateway[google]",
     "ractogateway[anthropic]",
     "ractogateway[ollama]",
     "ractogateway[huggingface]",
+    "ractogateway[bedrock]",
 ]
 
 # ── RAG OCR backends (each optional) ─────────────────────────────────────────
@@ -112,28 +123,28 @@ all = [
 # pip install ractogateway[rag-ocr-aws]        — AWS Textract
 # pip install ractogateway[rag-ocr-azure]      — Azure Document Intelligence
 # pip install ractogateway[rag-ocr-pdf]        — pdf2image (needed for any OCR on PDFs)
-rag-ocr-pdf       = ["pdf2image>=1.16,<2.0", "pillow>=10.0,<12.0"]
-rag-ocr-tesseract = ["pytesseract>=0.3,<1.0", "pillow>=10.0,<12.0", "pdf2image>=1.16,<2.0"]
-rag-ocr-easy      = ["easyocr>=1.7,<2.0", "pillow>=10.0,<12.0", "pdf2image>=1.16,<2.0"]
+rag-ocr-pdf       = ["pdf2image>=1.16,<2.0", "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'"]
+rag-ocr-tesseract = ["pytesseract>=0.3,<1.0", "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'", "pdf2image>=1.16,<2.0"]
+rag-ocr-easy      = ["easyocr>=1.7,<2.0", "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'", "pdf2image>=1.16,<2.0"]
 rag-ocr-google    = [
     "google-cloud-vision>=3.0,<4.0",
     "google-cloud-documentai>=2.0,<3.0",
     "pdf2image>=1.16,<2.0",
-    "pillow>=10.0,<12.0",
+    "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'",
 ]
-rag-ocr-aws       = ["boto3>=1.26,<2.0", "pdf2image>=1.16,<2.0", "pillow>=10.0,<12.0"]
+rag-ocr-aws       = ["boto3>=1.38,<2.0", "pdf2image>=1.16,<2.0", "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'"]
 rag-ocr-azure     = [
     "azure-ai-documentintelligence>=1.0,<2.0",
     "pdf2image>=1.16,<2.0",
-    "pillow>=10.0,<12.0",
+    "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'",
 ]
 
 # ── RAG file readers (each optional) ─────────────────────────────────────────
-rag-pdf     = ["pypdf>=4.0,<6.0"]
+rag-pdf     = ["pypdf>=6.21.4,<7.0"]
 rag-word    = ["python-docx>=1.1,<2.0"]
 rag-excel   = ["openpyxl>=3.1,<4.0"]
-rag-image   = ["pillow>=10.0,<12.0"]
-rag-nlp     = ["nltk>=3.8,<4.0"]
+rag-image   = ["pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'"]
+rag-nlp     = ["nltk>=3.10.4,<4.0"]
 rag-readers = [
     "ractogateway[rag-pdf]",
     "ractogateway[rag-word]",
@@ -178,9 +189,9 @@ rag-all = [
 
 # ── MCP (Model Context Protocol) ─────────────────────────────────────────────
 # Core: stdio + SSE client transport.
-mcp     = ["mcp>=1.0,<2.0"]
+mcp     = ["mcp>=1.30,<2.0"]
 # Server SSE transport: requires starlette ASGI framework + uvicorn web server.
-mcp-sse = ["mcp>=1.0,<2.0", "starlette>=0.41,<1.0", "uvicorn>=0.32,<1.0"]
+mcp-sse = ["mcp>=1.30,<2.0", "starlette>=1.3.1,<2.0", "uvicorn>=0.32,<1.0"]
 
 # ── Performance / cost-optimisation (optional) ────────────────────────────────
 # tiktoken enables exact token counting in TokenTruncator (OpenAI models).
@@ -216,6 +227,7 @@ observability = [
 # Real-world end-to-end LLM pipeline patterns.
 # Each extra pulls in only the dependencies needed for that pipeline.
 #
+# pip install ractogateway[mail]                 — RactoMail foundation
 # pip install ractogateway[pipelines-sql]        — NL-to-SQL + pandas + answer
 # pip install ractogateway[pipelines-sql-viz]    — above + Plotly charts
 # pip install ractogateway[pipelines-sql-polars] — NL-to-SQL + Polars (fast, no pandas needed)
@@ -228,6 +240,7 @@ observability = [
 # pip install ractogateway[pipelines-agent]                — AgentPipeline (no extra deps)
 # pip install ractogateway[pipelines-agent-http]           — AgentPipeline + http_get tool
 # pip install ractogateway[pipelines]                      — all pipelines bundled
+mail = []
 pipelines-sql = ["sqlalchemy>=2.0,<3.0", "pandas>=2.0,<3.0"]
 pipelines-sql-viz = [
     "sqlalchemy>=2.0,<3.0",
@@ -244,7 +257,7 @@ pipelines-agent-http = ["httpx>=0.27,<1.0"]
 pipelines-video = [
     "opencv-python>=4.8,<5.0",
     "imagehash>=4.3,<5.0",
-    "pillow>=10.0,<12.0",
+    "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'",
     "ffmpeg-python>=0.2,<1.0",
     "scikit-image>=0.22,<2.0",
     "numpy>=1.24,<3.0",
@@ -278,7 +291,7 @@ dev = [
     "ractogateway[mcp]",
     "ractogateway[observability]",
     "ractogateway[pipelines-sql-viz]",
-    "pytest>=8.0",
+    "pytest>=9.0.3",
     "pytest-asyncio>=0.24",
     "ruff>=0.8",
     "mypy>=1.13",
@@ -341,6 +354,7 @@ select = [
 ignore = [
     "S101",    # assert used in tests is fine
     "PLR0913", # too many arguments — unavoidable in SDK design
+    "PLR0917", # too many positional arguments — same rationale as PLR0913
     "E402",    # lazy optional-dependency guards intentionally precede some imports
     "RUF022",  # __all__ lists are grouped semantically, not alphabetically
     "TC001",   # runtime imports needed by Pydantic model fields
@@ -354,12 +368,14 @@ known-first-party = ["ractogateway"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["S101", "PLR2004"]
-"src/ractogateway/prompts/engine.py" = ["E501"]               # guardrail strings intentionally verbose
+"src/ractogateway/prompts/engine.py" = ["E501", "PLR0911", "PLR0912"]  # verbose guardrail strings; field-validation dispatcher
 "src/ractogateway/tools/registry.py" = ["PLR2004"]            # magic length constant is self-documenting
 # Middleware pipeline in each kit: cache + routing + tracing logic exceeds pylint branch/statement limits by design
 "src/ractogateway/anthropic_developer_kit/kit.py" = ["PLR0911", "PLR0912", "PLR0915"]
 "src/ractogateway/google_developer_kit/kit.py" = ["PLR0912", "PLR0915"]
 "src/ractogateway/openai_developer_kit/kit.py" = ["PLR0912", "PLR0915"]
+"src/ractogateway/bedrock_developer_kit/kit.py" = ["PLR0911", "PLR0912", "PLR0915"]
+"src/ractogateway/adapters/bedrock_kit.py" = ["PLR0912", "PLR0915"]
 "src/ractogateway/rag/stores/faiss_store.py" = ["S301", "S403"] # pickle used for local persistence
 "src/ractogateway/rag/stores/pgvector_store.py" = ["S608"]    # SQL string formatting is parameterised
 "src/ractogateway/rag/chunkers/recursive_chunker.py" = ["PLR0912"] # chunking algorithm needs branching
@@ -383,6 +399,13 @@ known-first-party = ["ractogateway"]
 "src/ractogateway/mcp/server.py" = ["SLF001"]
 # Telemetry: S106 false-positive on "token_type" label arg; N806 handled by renaming
 "src/ractogateway/telemetry/metrics.py" = ["S106"]
+# Mail intelligence: heuristic scoring thresholds and keyword tables are inline by design.
+"src/ractogateway/mail/_intelligence.py" = ["PLR2004", "N806"]
+"src/ractogateway/mail/_thread.py" = ["PLR2004"]
+"src/ractogateway/mail/_spam.py" = ["PLR0911"]
+"src/ractogateway/mail/search.py" = ["PLR0912", "PLR0915"]
+# llama-cpp's class is imported lazily under its upstream name.
+"src/ractogateway/local/_backends.py" = ["N806"]
 # Package __init__ collects a large TYPE_CHECKING import surface for re-exports.
 "src/ractogateway/__init__.py" = ["I001"]
 # Prebuilt pipelines are currently under active development.
@@ -407,6 +430,7 @@ known-first-party = ["ractogateway"]
 "src/ractogateway/pipelines/sql_analyst/_models.py" = ["RUF100"]
 "src/ractogateway/pipelines/sql_analyst/_schema.py" = [
     "E501",
+    "PLR0911",
     "PLR0912",
     "PLR0915",
     "RUF100",
@@ -493,6 +517,18 @@ module = [
     "anthropic.*",
     # RAG optional deps
     "pypdf.*",
+    "pdf2image",
+    "pdf2image.*",
+    "pytesseract",
+    "pytesseract.*",
+    "easyocr",
+    "easyocr.*",
+    "boto3",
+    "boto3.*",
+    "botocore",
+    "botocore.*",
+    "azure",
+    "azure.*",
     "docx.*",
     "openpyxl.*",
     "PIL.*",
@@ -524,6 +560,8 @@ module = [
     # Local-model inference providers
     "ollama.*",
     "huggingface_hub.*",
+    "llama_cpp",
+    "llama_cpp.*",
     # MCP
     "mcp.*",
     "starlette.*",

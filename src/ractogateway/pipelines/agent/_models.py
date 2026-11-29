@@ -17,9 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field
 class StopReason(str, Enum):
     """Why the agent loop terminated."""
 
-    FINISHED = "finished"          # finish() tool was called - task complete
-    MAX_STEPS = "max_steps"        # hit the max_steps hard cap
-    ERROR = "error"                # unrecoverable exception (safe_mode=True only)
+    FINISHED = "finished"  # finish() tool was called - task complete
+    MAX_STEPS = "max_steps"  # hit the max_steps hard cap
+    ERROR = "error"  # unrecoverable exception (safe_mode=True only)
     CIRCUIT_BREAK = "circuit_break"  # too many consecutive tool errors → forced finish
 
 

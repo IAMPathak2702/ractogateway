@@ -174,9 +174,7 @@ class HuggingFaceDeveloperKit:
 
         hf = _require_huggingface_hub()
         params: dict[str, Any] = {}
-        token = self._api_key or os.environ.get("HF_TOKEN") or os.environ.get(
-            "HUGGINGFACE_TOKEN"
-        )
+        token = self._api_key or os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_TOKEN")
         if token:
             params["token"] = token
         if self._base_url:
@@ -188,9 +186,7 @@ class HuggingFaceDeveloperKit:
 
         hf = _require_huggingface_hub()
         params: dict[str, Any] = {}
-        token = self._api_key or os.environ.get("HF_TOKEN") or os.environ.get(
-            "HUGGINGFACE_TOKEN"
-        )
+        token = self._api_key or os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_TOKEN")
         if token:
             params["token"] = token
         if self._base_url:
@@ -246,6 +242,7 @@ class HuggingFaceDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -403,6 +400,7 @@ class HuggingFaceDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -572,6 +570,7 @@ class HuggingFaceDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -682,6 +681,7 @@ class HuggingFaceDeveloperKit:
         prompt = self._resolve_prompt(config)
         if config.chain_of_thought:
             from ractogateway._cot import apply_chain_of_thought
+
             prompt = apply_chain_of_thought(prompt)
         model = self._resolve_model(config.user_message)
         config = self._apply_truncation(config, model)
@@ -1017,7 +1017,6 @@ def _normalise_hf_embedding(
         embeddings = [list(row) for row in raw]
 
     vectors = [
-        EmbeddingVector(index=i, text=texts[i], embedding=emb)
-        for i, emb in enumerate(embeddings)
+        EmbeddingVector(index=i, text=texts[i], embedding=emb) for i, emb in enumerate(embeddings)
     ]
     return EmbeddingResponse(vectors=vectors, model=model, usage={}, raw=raw)

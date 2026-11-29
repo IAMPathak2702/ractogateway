@@ -4,6 +4,7 @@ All LLM calls are monkey-patched with a fake ``FakeKit`` that returns
 pre-programmed JSON responses, letting us exercise every code path without
 network access.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -191,7 +192,9 @@ class TestToolExecutor:
         ex = self._make_executor()
 
         async def _run() -> list[tuple[str, float]]:
-            return await ex.aexecute_parallel([("add", {"a": 1, "b": 1}), ("add", {"a": 2, "b": 2})])
+            return await ex.aexecute_parallel(
+                [("add", {"a": 1, "b": 1}), ("add", {"a": 2, "b": 2})]
+            )
 
         results = asyncio.get_event_loop().run_until_complete(_run())
         assert len(results) == 2
@@ -280,23 +283,22 @@ class TestMakeHttpTool:
     def test_http_get_success(self) -> None:
         name, fn = make_http_tool()
         assert name == "http_get"
-
-        mock_resp = MagicMock()
-        mock_resp.text = "Hello from the web!"
-        mock_resp.raise_for_status = MagicMock()
-
-        with patch("httpx.get", return_value=mock_resp):
+        with patch(
+            "ractogateway._security.safe_http_get", return_value="Hello from the web!"
+        ) as mock_get:
             out = fn(url="https://example.com")
         assert "Hello from the web" in out
+        assert mock_get.call_args.kwargs["max_bytes"] == 2_000_000
 
     def test_http_get_error(self) -> None:
         _, fn = make_http_tool()
-        with patch("httpx.get", side_effect=RuntimeError("timeout")):
+        with patch("ractogateway._security.safe_http_get", side_effect=RuntimeError("timeout")):
             out = fn(url="https://bad.example")
         assert "HTTP error" in out
 
     def test_http_missing_httpx(self) -> None:
         import builtins
+
         real_import = builtins.__import__
 
         def mock_import(name: str, *args: Any, **kwargs: Any) -> Any:
@@ -305,7 +307,10 @@ class TestMakeHttpTool:
             return real_import(name, *args, **kwargs)
 
         _, fn = make_http_tool()
-        with patch("builtins.__import__", side_effect=mock_import), pytest.raises(ImportError, match="httpx"):
+        with (
+            patch("builtins.__import__", side_effect=mock_import),
+            pytest.raises(ImportError, match="httpx"),
+        ):
             fn(url="https://example.com")
 
 
@@ -428,10 +433,16 @@ class TestBuildTranscript:
 class TestAgentResult:
     def _make_result(self) -> AgentResult:
         steps = [
-            AgentStep(step_num=1, tool_name="search", tool_input={"q": "test"}, observation="result"),
-            AgentStep(step_num=2, tool_name=FINISH_TOOL, tool_input={"answer": "42"}, is_finish=True),
+            AgentStep(
+                step_num=1, tool_name="search", tool_input={"q": "test"}, observation="result"
+            ),
+            AgentStep(
+                step_num=2, tool_name=FINISH_TOOL, tool_input={"answer": "42"}, is_finish=True
+            ),
         ]
-        usage = AgentUsage(total_input_tokens=100, total_output_tokens=50, steps_taken=2, tools_called=1)
+        usage = AgentUsage(
+            total_input_tokens=100, total_output_tokens=50, steps_taken=2, tools_called=1
+        )
         return AgentResult(
             goal="Find the answer",
             final_answer="42",
@@ -471,6 +482,7 @@ class TestAgentResult:
         ret = r.to_json(path)
         assert ret is None
         import pathlib
+
         content = pathlib.Path(path).read_text(encoding="utf-8")
         assert "Find the answer" in content
 
@@ -666,6 +678,7 @@ class TestAgentPipelineSync:
 
     def test_user_tool_shadows_builtin(self) -> None:
         """A user tool named 'rag_search' should override the rag tool."""
+
         def rag_search(query: str) -> str:  # type: ignore[return]
             """Custom RAG."""
             return "custom result"

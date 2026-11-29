@@ -80,11 +80,7 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
 
     def _resolve_token(self) -> str | None:
         """Return the first available HF token from kwargs or env vars."""
-        return (
-            self.api_key
-            or os.environ.get("HF_TOKEN")
-            or os.environ.get("HUGGINGFACE_TOKEN")
-        )
+        return self.api_key or os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_TOKEN")
 
     def _make_client(self, *, async_: bool = False) -> Any:
         """Return a sync or async HuggingFace InferenceClient."""
@@ -171,9 +167,7 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
         if raw_usage is not None:
             usage = {
                 "prompt_tokens": int(getattr(raw_usage, "prompt_tokens", 0) or 0),
-                "completion_tokens": int(
-                    getattr(raw_usage, "completion_tokens", 0) or 0
-                ),
+                "completion_tokens": int(getattr(raw_usage, "completion_tokens", 0) or 0),
                 "total_tokens": int(getattr(raw_usage, "total_tokens", 0) or 0),
             }
 

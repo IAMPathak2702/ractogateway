@@ -205,4 +205,8 @@ NULL
 .claude
 Refactor code for consistency_ streamline error messages, improve for… · IAMPathak2702_ractogateway@c86c7ab_files
 data
-tests/data
+# Test fixtures: commit the small sample.* files the RAG tests read;
+# keep everything else here (e.g. private PDFs) out of git.
+!tests/data/
+tests/data/*
+!tests/data/sample.*

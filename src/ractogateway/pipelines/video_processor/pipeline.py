@@ -310,30 +310,22 @@ class VideoProcessorPipeline:
                 self._resolve(kwargs, "dedup_method", self._dedup_method)
             ),
             "max_frames": self._resolve(kwargs, "max_frames", self._max_frames),
-            "analyze_frames": self._resolve(
-                kwargs, "analyze_frames", self._analyze_frames
-            ),
+            "analyze_frames": self._resolve(kwargs, "analyze_frames", self._analyze_frames),
             "frame_analysis_mode": FrameAnalysisMode(
                 self._resolve(kwargs, "frame_analysis_mode", self._frame_analysis_mode)
             ),
             "grid_size": self._resolve(kwargs, "grid_size", self._grid_size),
             "batch_size": self._resolve(kwargs, "batch_size", self._batch_size),
-            "transcribe_audio": self._resolve(
-                kwargs, "transcribe_audio", self._transcribe_audio
-            ),
+            "transcribe_audio": self._resolve(kwargs, "transcribe_audio", self._transcribe_audio),
             "language": self._resolve(kwargs, "language", self._language),
-            "generate_summary": self._resolve(
-                kwargs, "generate_summary", self._generate_summary
-            ),
+            "generate_summary": self._resolve(kwargs, "generate_summary", self._generate_summary),
             "processing_mode": VideoProcessingMode(
                 self._resolve(kwargs, "processing_mode", self._processing_mode)
             ),
             "focus_time_seconds": self._resolve(
                 kwargs, "focus_time_seconds", self._focus_time_seconds
             ),
-            "window_seconds": self._resolve(
-                kwargs, "window_seconds", self._window_seconds
-            ),
+            "window_seconds": self._resolve(kwargs, "window_seconds", self._window_seconds),
             "store_in_rag": kwargs.get("store_in_rag", False),
             "user_id": self._resolve(kwargs, "user_id", self._user_id),
         }
@@ -409,9 +401,7 @@ class VideoProcessorPipeline:
 
         focus = cfg["focus_time_seconds"]
         if focus is None:
-            raise ValueError(
-                "focus_time_seconds is required when processing_mode='passive'."
-            )
+            raise ValueError("focus_time_seconds is required when processing_mode='passive'.")
         focus_s = self.parse_timestamp(focus)
         if focus_s < 0:
             raise ValueError("focus_time_seconds must be >= 0.")
@@ -435,8 +425,7 @@ class VideoProcessorPipeline:
             return result
 
         frames = [
-            f.model_copy(update={"timestamp": f.timestamp + offset_seconds})
-            for f in result.frames
+            f.model_copy(update={"timestamp": f.timestamp + offset_seconds}) for f in result.frames
         ]
         transcript = [
             seg.model_copy(
@@ -533,10 +522,7 @@ class VideoProcessorPipeline:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
             raise
 
-        if (
-            processing_mode == VideoProcessingMode.PASSIVE
-            and frame_paths is not None
-        ):
+        if processing_mode == VideoProcessingMode.PASSIVE and frame_paths is not None:
             exc = ValueError(
                 "processing_mode='passive' does not support pre-extracted frame lists. "
                 "Provide a video file/URL/bytes source."
@@ -549,9 +535,7 @@ class VideoProcessorPipeline:
         # ── 2. Extract frames ── FATAL: no frames = pipeline is meaningless ──
         try:
             if frame_paths is not None:
-                raw_frames = load_frames_from_paths(
-                    frame_paths, frame_format=self._frame_format
-                )
+                raw_frames = load_frames_from_paths(frame_paths, frame_format=self._frame_format)
             elif window_start_seconds is not None:
                 raw_frames = extract_frames_window(
                     video_path,  # type: ignore[arg-type]
@@ -588,9 +572,7 @@ class VideoProcessorPipeline:
             err = _make_stage_error("deduplicate", exc)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise RuntimeError(
-                f"[Stage: deduplicate] {err.error_type}: {err.message}"
-            ) from exc
+            raise RuntimeError(f"[Stage: deduplicate] {err.error_type}: {err.message}") from exc
 
         usage.frames_kept = sum(1 for f in frames if f.kept)
         usage.frames_discarded = sum(1 for f in frames if not f.kept)
@@ -655,9 +637,7 @@ class VideoProcessorPipeline:
         summary: str | None = None
         if cfg["generate_summary"]:
             try:
-                summary = generate_summary_sync(
-                    sections, transcript, self._summary_kit, usage
-                )
+                summary = generate_summary_sync(sections, transcript, self._summary_kit, usage)
             except Exception as exc:
                 err = _make_stage_error("summarize", exc)
                 stage_errors.append(err)
@@ -686,9 +666,7 @@ class VideoProcessorPipeline:
         if cfg["store_in_rag"] and self._rag_pipeline is not None:
             try:
                 count = store_result_in_rag(result, self._rag_pipeline)
-                result = result.model_copy(
-                    update={"rag_stored": True, "rag_chunk_count": count}
-                )
+                result = result.model_copy(update={"rag_stored": True, "rag_chunk_count": count})
             except Exception as exc:
                 err = _make_stage_error("rag_store", exc)
                 if self._safe_mode:
@@ -748,9 +726,7 @@ class VideoProcessorPipeline:
         lines: list[str] = []
         if result.sections:
             for sec in result.sections:
-                lines.append(
-                    f"[{sec.timestamp_start:.1f}s - {sec.timestamp_end:.1f}s]"
-                )
+                lines.append(f"[{sec.timestamp_start:.1f}s - {sec.timestamp_end:.1f}s]")
                 if sec.visual_content:
                     lines.append(f"VISUAL: {sec.visual_content}")
                 if sec.audio_content:
@@ -889,12 +865,10 @@ class VideoProcessorPipeline:
             updated_usage = result.usage.model_copy(
                 update={
                     "summary_input_tokens": (
-                        result.usage.summary_input_tokens
-                        + int(usage.get("prompt_tokens", 0))
+                        result.usage.summary_input_tokens + int(usage.get("prompt_tokens", 0))
                     ),
                     "summary_output_tokens": (
-                        result.usage.summary_output_tokens
-                        + int(usage.get("completion_tokens", 0))
+                        result.usage.summary_output_tokens + int(usage.get("completion_tokens", 0))
                     ),
                 }
             )
@@ -915,9 +889,7 @@ class VideoProcessorPipeline:
                         "error": result.error or str(err),
                     }
                 )
-            raise RuntimeError(
-                f"[Stage: answer] {err.error_type}: {err.message}"
-            ) from exc
+            raise RuntimeError(f"[Stage: answer] {err.error_type}: {err.message}") from exc
 
     async def aanswer_question(
         self,
@@ -961,12 +933,10 @@ class VideoProcessorPipeline:
             updated_usage = result.usage.model_copy(
                 update={
                     "summary_input_tokens": (
-                        result.usage.summary_input_tokens
-                        + int(usage.get("prompt_tokens", 0))
+                        result.usage.summary_input_tokens + int(usage.get("prompt_tokens", 0))
                     ),
                     "summary_output_tokens": (
-                        result.usage.summary_output_tokens
-                        + int(usage.get("completion_tokens", 0))
+                        result.usage.summary_output_tokens + int(usage.get("completion_tokens", 0))
                     ),
                 }
             )
@@ -987,9 +957,7 @@ class VideoProcessorPipeline:
                         "error": result.error or str(err),
                     }
                 )
-            raise RuntimeError(
-                f"[Stage: answer] {err.error_type}: {err.message}"
-            ) from exc
+            raise RuntimeError(f"[Stage: answer] {err.error_type}: {err.message}") from exc
 
     async def _arun_pipeline(
         self,
@@ -1036,9 +1004,7 @@ class VideoProcessorPipeline:
 
         # ── 1. Resolve source — non-blocking via to_thread ── FATAL ──────────
         try:
-            video_path, frame_paths = await asyncio.to_thread(
-                resolve_video_source, source
-            )
+            video_path, frame_paths = await asyncio.to_thread(resolve_video_source, source)
         except Exception as exc:
             err = _make_stage_error("load", exc)
             if self._safe_mode:
@@ -1053,9 +1019,7 @@ class VideoProcessorPipeline:
                         "processing_mode='passive' does not support pre-extracted frame lists. "
                         "Provide a video file/URL/bytes source."
                     )
-                return load_frames_from_paths(
-                    frame_paths, frame_format=self._frame_format
-                )
+                return load_frames_from_paths(frame_paths, frame_format=self._frame_format)
             if window_start_seconds is not None:
                 return extract_frames_window(
                     video_path,  # type: ignore[arg-type]
@@ -1100,9 +1064,7 @@ class VideoProcessorPipeline:
             err = _make_stage_error("deduplicate", exc)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise RuntimeError(
-                f"[Stage: deduplicate] {err.error_type}: {err.message}"
-            ) from exc
+            raise RuntimeError(f"[Stage: deduplicate] {err.error_type}: {err.message}") from exc
 
         usage.frames_kept = sum(1 for f in frames if f.kept)
         usage.frames_discarded = sum(1 for f in frames if not f.kept)
@@ -1216,9 +1178,7 @@ class VideoProcessorPipeline:
         if cfg["store_in_rag"] and self._rag_pipeline is not None:
             try:
                 count = await store_result_in_rag_async(result, self._rag_pipeline)
-                result = result.model_copy(
-                    update={"rag_stored": True, "rag_chunk_count": count}
-                )
+                result = result.model_copy(update={"rag_stored": True, "rag_chunk_count": count})
             except Exception as exc:
                 err = _make_stage_error("rag_store", exc)
                 if self._safe_mode:

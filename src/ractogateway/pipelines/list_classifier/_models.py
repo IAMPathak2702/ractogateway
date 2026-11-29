@@ -302,10 +302,10 @@ class ClassifierResult(BaseModel):
             session_id=session_id,
             latency_ms=latency_ms,
             usage={
-                "input_tokens":  self.usage.input_tokens,
+                "input_tokens": self.usage.input_tokens,
                 "output_tokens": self.usage.output_tokens,
-                "total_tokens":  self.usage.total_tokens,
-                "retry_count":   self.usage.retry_count,
+                "total_tokens": self.usage.total_tokens,
+                "retry_count": self.usage.retry_count,
             },
             error=self.error,
         )

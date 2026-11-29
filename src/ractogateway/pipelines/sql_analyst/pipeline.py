@@ -50,11 +50,12 @@ Production features
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from typing import Any
 
 from ractogateway._models.chat import ChatConfig
-from ractogateway.pipelines.sql_analyst._guard import ReadOnlySQLGuard
+from ractogateway.pipelines.sql_analyst._guard import ReadOnlySQLGuard, SQLAccessPolicy
 from ractogateway.pipelines.sql_analyst._models import (
     PipelineUsage,
     RateLimitExceededError,
@@ -168,6 +169,8 @@ _DEFAULT_PANDAS_PROMPT = RactoPrompt(
     constraints=[
         "Use only `df` (the DataFrame) and `pd` (pandas) — no other imports.",
         "Assign the final answer to a variable named `result`.",
+        "Sandboxed: no file/network I/O (read_*/to_csv/write_*), no .query()/.eval(), "
+        "no while-loops, no dunder or underscore-prefixed names.",
         "Return code inside a ```python code block and nothing else outside it.",
         "Keep the code concise and efficient.",
     ],
@@ -210,6 +213,8 @@ _DEFAULT_POLARS_PROMPT = RactoPrompt(
     constraints=[
         "Use only `df` (the Polars DataFrame) and `pl` (the polars module) — no other imports.",
         "Assign the final answer to a variable named `result`.",
+        "Sandboxed: no file/network I/O (read_*/to_csv/write_*), no .query()/.eval(), "
+        "no while-loops, no dunder or underscore-prefixed names.",
         "Return code inside a ```python code block and nothing else outside it.",
         "Use Polars-native operations — do NOT use pandas syntax or methods.",
         "Keep the code concise and efficient.",
@@ -513,8 +518,7 @@ class SQLAnalystPipeline:
         _valid_engines = {"pandas", "polars"}
         if analysis_engine not in _valid_engines:
             raise ValueError(
-                f"analysis_engine must be one of {sorted(_valid_engines)}, "
-                f"got {analysis_engine!r}"
+                f"analysis_engine must be one of {sorted(_valid_engines)}, got {analysis_engine!r}"
             )
         self._analysis_engine = analysis_engine
         self._memory = memory
@@ -594,14 +598,25 @@ class SQLAnalystPipeline:
         cfg = self._resolve_config(
             connection_string=connection_string,
             engine_override=engine,
-            host=host, port=port, database=database,
-            username=username, password=password, driver=driver,
-            run_pandas=run_pandas, run_answer=run_answer, chart=chart,
+            host=host,
+            port=port,
+            database=database,
+            username=username,
+            password=password,
+            driver=driver,
+            run_pandas=run_pandas,
+            run_answer=run_answer,
+            chart=chart,
             force_read_only=force_read_only,
-            sql_temp=sql_temperature, sql_tok=sql_max_tokens,
-            pd_temp=pandas_temperature, pd_tok=pandas_max_tokens,
-            ans_temp=answer_temperature, ans_tok=answer_max_tokens,
-            max_rows=max_rows, user_id=user_id, session_id=session_id,
+            sql_temp=sql_temperature,
+            sql_tok=sql_max_tokens,
+            pd_temp=pandas_temperature,
+            pd_tok=pandas_max_tokens,
+            ans_temp=answer_temperature,
+            ans_tok=answer_max_tokens,
+            max_rows=max_rows,
+            user_id=user_id,
+            session_id=session_id,
         )
         if self._safe_mode:
             try:
@@ -649,14 +664,25 @@ class SQLAnalystPipeline:
         cfg = self._resolve_config(
             connection_string=connection_string,
             engine_override=engine,
-            host=host, port=port, database=database,
-            username=username, password=password, driver=driver,
-            run_pandas=run_pandas, run_answer=run_answer, chart=chart,
+            host=host,
+            port=port,
+            database=database,
+            username=username,
+            password=password,
+            driver=driver,
+            run_pandas=run_pandas,
+            run_answer=run_answer,
+            chart=chart,
             force_read_only=force_read_only,
-            sql_temp=sql_temperature, sql_tok=sql_max_tokens,
-            pd_temp=pandas_temperature, pd_tok=pandas_max_tokens,
-            ans_temp=answer_temperature, ans_tok=answer_max_tokens,
-            max_rows=max_rows, user_id=user_id, session_id=session_id,
+            sql_temp=sql_temperature,
+            sql_tok=sql_max_tokens,
+            pd_temp=pandas_temperature,
+            pd_tok=pandas_max_tokens,
+            ans_temp=answer_temperature,
+            ans_tok=answer_max_tokens,
+            max_rows=max_rows,
+            user_id=user_id,
+            session_id=session_id,
         )
         if self._safe_mode:
             try:
@@ -719,7 +745,11 @@ class SQLAnalystPipeline:
         if cfg["run_pandas"]:
             if use_polars:
                 pandas_code, pd_usg = self._generate_analysis_code(
-                    user_query, columns, df, cfg["pd_temp"], cfg["pd_tok"],
+                    user_query,
+                    columns,
+                    df,
+                    cfg["pd_temp"],
+                    cfg["pd_tok"],
                     engine="polars",
                 )
                 usage.pandas_input_tokens = pd_usg.get("prompt_tokens", 0)
@@ -727,7 +757,11 @@ class SQLAnalystPipeline:
                 pandas_result = _execute_polars(pandas_code, df, pl_module)
             else:
                 pandas_code, pd_usg = self._generate_analysis_code(
-                    user_query, columns, df, cfg["pd_temp"], cfg["pd_tok"],
+                    user_query,
+                    columns,
+                    df,
+                    cfg["pd_temp"],
+                    cfg["pd_tok"],
                     engine="pandas",
                 )
                 usage.pandas_input_tokens = pd_usg.get("prompt_tokens", 0)
@@ -802,9 +836,7 @@ class SQLAnalystPipeline:
         if cfg["engine"] is not None:
             db_engine = cfg["engine"]
         else:
-            db_engine = await loop.run_in_executor(
-                None, lambda: sa.create_engine(cfg["conn_str"])
-            )
+            db_engine = await loop.run_in_executor(None, lambda: sa.create_engine(cfg["conn_str"]))
 
         # ── Schema (cache → fetch → filter) ───────────────────────────
         schema_text = await loop.run_in_executor(
@@ -840,7 +872,11 @@ class SQLAnalystPipeline:
         if cfg["run_pandas"]:
             if use_polars:
                 pandas_code, pd_usg = await self._agenerate_analysis_code(
-                    user_query, columns, df, cfg["pd_temp"], cfg["pd_tok"],
+                    user_query,
+                    columns,
+                    df,
+                    cfg["pd_temp"],
+                    cfg["pd_tok"],
                     engine="polars",
                 )
                 usage.pandas_input_tokens = pd_usg.get("prompt_tokens", 0)
@@ -851,7 +887,11 @@ class SQLAnalystPipeline:
                 )
             else:
                 pandas_code, pd_usg = await self._agenerate_analysis_code(
-                    user_query, columns, df, cfg["pd_temp"], cfg["pd_tok"],
+                    user_query,
+                    columns,
+                    df,
+                    cfg["pd_temp"],
+                    cfg["pd_tok"],
                     engine="pandas",
                 )
                 usage.pandas_input_tokens = pd_usg.get("prompt_tokens", 0)
@@ -927,7 +967,11 @@ class SQLAnalystPipeline:
         for attempt in range(self._max_sql_retries + 1):
             # On retries, the error + prior SQL are embedded inside the message
             sql, sql_usg = self._generate_sql(
-                user_query, schema_text, memory_ctx, cfg["sql_temp"], cfg["sql_tok"],
+                user_query,
+                schema_text,
+                memory_ctx,
+                cfg["sql_temp"],
+                cfg["sql_tok"],
                 prior_sql=sql if attempt > 0 else "",
                 error_msg=last_error or "",
             )
@@ -935,16 +979,22 @@ class SQLAnalystPipeline:
             usage.sql_input_tokens += sql_usg.get("prompt_tokens", 0)
             usage.sql_output_tokens += sql_usg.get("completion_tokens", 0)
 
-            if cfg["force_ro"]:
-                ReadOnlySQLGuard.check(sql)
+            self._check_generated_sql(sql, cfg)
 
             final_sql = _inject_limit(sql, cfg["max_rows"])
 
             try:
                 with db_engine.connect() as conn:
-                    rp = conn.execute(sa.text(final_sql))
-                    columns = list(rp.keys())
-                    rows = [dict(zip(columns, row)) for row in rp.fetchall()]
+                    restore = _enter_read_only(conn, cfg["force_ro"])
+                    try:
+                        rp = conn.execute(sa.text(final_sql))
+                        columns = list(rp.keys())
+                        rows = [
+                            dict(zip(columns, row)) for row in _fetch_capped(rp, cfg["max_rows"])
+                        ]
+                    finally:
+                        restore()
+                columns, rows = self._drop_blocked_columns(columns, rows)
                 return final_sql, columns, rows
             except Exception as exc:
                 last_error = str(exc)
@@ -970,29 +1020,40 @@ class SQLAnalystPipeline:
 
         for attempt in range(self._max_sql_retries + 1):
             sql, sql_usg = await self._agenerate_sql(
-                user_query, schema_text, memory_ctx, cfg["sql_temp"], cfg["sql_tok"],
+                user_query,
+                schema_text,
+                memory_ctx,
+                cfg["sql_temp"],
+                cfg["sql_tok"],
                 prior_sql=sql if attempt > 0 else "",
                 error_msg=last_error or "",
             )
             usage.sql_input_tokens += sql_usg.get("prompt_tokens", 0)
             usage.sql_output_tokens += sql_usg.get("completion_tokens", 0)
 
-            if cfg["force_ro"]:
-                ReadOnlySQLGuard.check(sql)
+            self._check_generated_sql(sql, cfg)
 
             final_sql = _inject_limit(sql, cfg["max_rows"])
 
             try:
-                def _exec(engine: Any = db_engine, fsql: str = final_sql) -> (
-                    tuple[list[str], list[dict[str, Any]]]
-                ):
+
+                def _exec(
+                    engine: Any = db_engine, fsql: str = final_sql
+                ) -> tuple[list[str], list[dict[str, Any]]]:
                     with engine.connect() as conn:
-                        rp = conn.execute(sa.text(fsql))
-                        cols = list(rp.keys())
-                        rws = [dict(zip(cols, row)) for row in rp.fetchall()]
+                        restore = _enter_read_only(conn, cfg["force_ro"])
+                        try:
+                            rp = conn.execute(sa.text(fsql))
+                            cols = list(rp.keys())
+                            rws = [
+                                dict(zip(cols, row)) for row in _fetch_capped(rp, cfg["max_rows"])
+                            ]
+                        finally:
+                            restore()
                     return cols, rws
 
                 columns, rows = await loop.run_in_executor(None, _exec)
+                columns, rows = self._drop_blocked_columns(columns, rows)
                 return final_sql, columns, rows
             except Exception as exc:
                 last_error = str(exc)
@@ -1010,14 +1071,25 @@ class SQLAnalystPipeline:
         *,
         connection_string: str | None,
         engine_override: Any,
-        host: str, port: int, database: str | None,
-        username: str | None, password: str | None, driver: str,
-        run_pandas: bool | None, run_answer: bool | None,
-        chart: Any, force_read_only: bool | None,
-        sql_temp: float | None, sql_tok: int | None,
-        pd_temp: float | None, pd_tok: int | None,
-        ans_temp: float | None, ans_tok: int | None,
-        max_rows: int | None, user_id: str | None, session_id: str | None,
+        host: str,
+        port: int,
+        database: str | None,
+        username: str | None,
+        password: str | None,
+        driver: str,
+        run_pandas: bool | None,
+        run_answer: bool | None,
+        chart: Any,
+        force_read_only: bool | None,
+        sql_temp: float | None,
+        sql_tok: int | None,
+        pd_temp: float | None,
+        pd_tok: int | None,
+        ans_temp: float | None,
+        ans_tok: int | None,
+        max_rows: int | None,
+        user_id: str | None,
+        session_id: str | None,
     ) -> dict[str, Any]:
         """Merge pipeline defaults with per-call overrides into a flat config dict."""
         # Resolve engine: per-call → pipeline-level → None (build from conn_str)
@@ -1035,23 +1107,23 @@ class SQLAnalystPipeline:
             )
 
         return {
-            "conn_str":         conn_str,
-            "engine":           resolved_engine,
-            "run_pandas":       run_pandas       if run_pandas       is not None else self._run_pandas,
-            "run_answer":       run_answer       if run_answer       is not None else self._run_answer,
-            "chart":            chart            if chart            is not _UNSET else self._chart,
-            "force_ro":         force_read_only  if force_read_only  is not None else self._force_read_only,
-            "sql_temp":         sql_temp         if sql_temp         is not None else self._sql_temperature,
-            "sql_tok":          sql_tok          if sql_tok          is not None else self._sql_max_tokens,
-            "pd_temp":          pd_temp          if pd_temp          is not None else self._pandas_temperature,
-            "pd_tok":           pd_tok           if pd_tok           is not None else self._pandas_max_tokens,
-            "ans_temp":         ans_temp         if ans_temp         is not None else self._answer_temperature,
-            "ans_tok":          ans_tok          if ans_tok          is not None else self._answer_max_tokens,
-            "max_rows":         max_rows         if max_rows         is not None else self._max_rows,
+            "conn_str": conn_str,
+            "engine": resolved_engine,
+            "run_pandas": run_pandas if run_pandas is not None else self._run_pandas,
+            "run_answer": run_answer if run_answer is not None else self._run_answer,
+            "chart": chart if chart is not _UNSET else self._chart,
+            "force_ro": force_read_only if force_read_only is not None else self._force_read_only,
+            "sql_temp": sql_temp if sql_temp is not None else self._sql_temperature,
+            "sql_tok": sql_tok if sql_tok is not None else self._sql_max_tokens,
+            "pd_temp": pd_temp if pd_temp is not None else self._pandas_temperature,
+            "pd_tok": pd_tok if pd_tok is not None else self._pandas_max_tokens,
+            "ans_temp": ans_temp if ans_temp is not None else self._answer_temperature,
+            "ans_tok": ans_tok if ans_tok is not None else self._answer_max_tokens,
+            "max_rows": max_rows if max_rows is not None else self._max_rows,
             "schema_cache_ttl": self._schema_cache_ttl,
-            "analysis_engine":  self._analysis_engine,
-            "user_id":          user_id          if user_id          is not None else self._user_id,
-            "session_id":       session_id,
+            "analysis_engine": self._analysis_engine,
+            "user_id": user_id if user_id is not None else self._user_id,
+            "session_id": session_id,
         }
 
     # ------------------------------------------------------------------
@@ -1061,7 +1133,7 @@ class SQLAnalystPipeline:
     def _get_kit(self, step: str) -> Any:
         """Return the kit for *step*, falling back to the default kit."""
         override = {
-            "sql":    self._sql_kit,
+            "sql": self._sql_kit,
             "pandas": self._pandas_kit,
             "answer": self._answer_kit,
         }.get(step)
@@ -1080,13 +1152,13 @@ class SQLAnalystPipeline:
     ) -> str:
         """Fetch schema with cache support, then apply RBAC + doc filtering."""
         if schema_override:
-            schema_blocked = list(
-                set(self._blocked_columns or []) | set(self._mask_columns or [])
-            )
+            schema_blocked = list(set(self._blocked_columns or []) | set(self._mask_columns or []))
             return _filter_schema(
                 schema_override,
-                self._allowed_tables, schema_blocked or None,
-                self._table_docs, self._column_docs,
+                self._allowed_tables,
+                schema_blocked or None,
+                self._table_docs,
+                self._column_docs,
             )
 
         # Try cache (keyed by conn_str; skip if engine was passed directly)
@@ -1103,13 +1175,13 @@ class SQLAnalystPipeline:
             sample_value_limit=self._schema_sample_value_limit,
         )
         # mask_columns values should also be hidden from the schema shown to the LLM
-        schema_blocked = list(
-            set(self._blocked_columns or []) | set(self._mask_columns or [])
-        )
+        schema_blocked = list(set(self._blocked_columns or []) | set(self._mask_columns or []))
         filtered = _filter_schema(
             raw_schema,
-            self._allowed_tables, schema_blocked or None,
-            self._table_docs, self._column_docs,
+            self._allowed_tables,
+            schema_blocked or None,
+            self._table_docs,
+            self._column_docs,
         )
 
         if conn_str:
@@ -1137,13 +1209,41 @@ class SQLAnalystPipeline:
             except Exception:  # noqa: BLE001
                 remaining = 0
             raise RateLimitExceededError(
-                f"Rate limit exceeded for user '{user_id}'. "
-                f"Remaining quota: {remaining} tokens."
+                f"Rate limit exceeded for user '{user_id}'. Remaining quota: {remaining} tokens."
             )
 
     # ------------------------------------------------------------------
     # Internal: memory helpers
     # ------------------------------------------------------------------
+
+    def _check_generated_sql(self, sql: str, cfg: dict[str, Any]) -> None:
+        """Validate LLM-generated SQL before it reaches the database.
+
+        The read-only guard runs when ``force_read_only`` is on; the table /
+        column policy always runs when ``allowed_tables`` /
+        ``blocked_columns`` / ``mask_columns`` are configured. Hiding a table
+        from the schema alone does not stop a prompt-injected model from
+        querying it.
+        """
+        if cfg["force_ro"]:
+            ReadOnlySQLGuard.check(sql)
+        SQLAccessPolicy(
+            allowed_tables=self._allowed_tables,
+            blocked_columns=self._blocked_columns,
+            mask_columns=self._mask_columns,
+        ).check(sql)
+
+    def _drop_blocked_columns(
+        self, columns: list[str], rows: list[dict[str, Any]]
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        """Remove blocked columns from results (covers ``SELECT *``)."""
+        blocked = {c.lower() for c in self._blocked_columns or []}
+        if not blocked:
+            return columns, rows
+        keep = [c for c in columns if c.lower() not in blocked]
+        if len(keep) == len(columns):
+            return columns, rows
+        return keep, [{k: v for k, v in r.items() if k.lower() not in blocked} for r in rows]
 
     def _get_memory_context(self, session_id: str | None) -> str:
         """Return a formatted string of prior conversation turns, or empty string."""
@@ -1162,9 +1262,7 @@ class SQLAnalystPipeline:
             parts.append(f"  {role}: {content}")
         return "\n".join(parts) + "\n\n"
 
-    def _save_memory(
-        self, session_id: str | None, user_query: str, answer: str | None
-    ) -> None:
+    def _save_memory(self, session_id: str | None, user_query: str, answer: str | None) -> None:
         """Append this turn to the conversation memory (non-fatal on error)."""
         if self._memory is None or not session_id:
             return
@@ -1224,9 +1322,7 @@ class SQLAnalystPipeline:
             sample = str(df.head(5))  # polars
 
         lib_name = "polars (`pl`)" if engine == "polars" else "pandas (`pd`)"
-        prompt = (
-            _DEFAULT_POLARS_PROMPT if engine == "polars" else self._pandas_prompt
-        )
+        prompt = _DEFAULT_POLARS_PROMPT if engine == "polars" else self._pandas_prompt
         config = ChatConfig(
             user_message=(
                 f"DataFrame columns: {columns}\n"
@@ -1332,9 +1428,7 @@ class SQLAnalystPipeline:
             sample = str(df.head(5))
 
         lib_name = "polars (`pl`)" if engine == "polars" else "pandas (`pd`)"
-        prompt = (
-            _DEFAULT_POLARS_PROMPT if engine == "polars" else self._pandas_prompt
-        )
+        prompt = _DEFAULT_POLARS_PROMPT if engine == "polars" else self._pandas_prompt
         config = ChatConfig(
             user_message=(
                 f"DataFrame columns: {columns}\n"
@@ -1409,11 +1503,7 @@ class SQLAnalystPipeline:
             return None, None
 
         # Prefer pandas_result if it's a DataFrame; otherwise fall back to raw df
-        viz_df = (
-            pandas_result
-            if isinstance(pandas_result, pd_module.DataFrame)
-            else df
-        )
+        viz_df = pandas_result if isinstance(pandas_result, pd_module.DataFrame) else df
 
         spec: ChartSpec | None
 
@@ -1444,19 +1534,13 @@ class SQLAnalystPipeline:
     @staticmethod
     def _result_to_str(pandas_result: Any, df: Any, pd_module: Any) -> str:
         """Convert the pandas result (or raw df) to a compact string for the LLM."""
-        target = (
-            pandas_result
-            if isinstance(pandas_result, pd_module.DataFrame)
-            else df
-        )
+        target = pandas_result if isinstance(pandas_result, pd_module.DataFrame) else df
         if isinstance(target, pd_module.DataFrame):
             return target.to_string(index=False, max_rows=50)
         return str(target)
 
     @staticmethod
-    def _result_to_str_any(
-        analysis_result: Any, df: Any, use_polars: bool, pd_module: Any
-    ) -> str:
+    def _result_to_str_any(analysis_result: Any, df: Any, use_polars: bool, pd_module: Any) -> str:
         """Convert analysis result to string for the answer LLM.
 
         Works for both pandas and Polars DataFrames as well as scalars.
@@ -1482,6 +1566,7 @@ class SQLAnalystPipeline:
         """Return the pandas module, or ``None`` if not installed."""
         try:
             import pandas as pd  # noqa: PLC0415
+
             return pd
         except ImportError:
             return None
@@ -1521,8 +1606,12 @@ class SQLAnalystPipeline:
 
     @staticmethod
     def _resolve_connection_string(
-        host: str, port: int, database: str | None,
-        username: str | None, password: str | None, driver: str,
+        host: str,
+        port: int,
+        database: str | None,
+        username: str | None,
+        password: str | None,
+        driver: str,
     ) -> str:
         if not database:
             raise ValueError(
@@ -1530,9 +1619,7 @@ class SQLAnalystPipeline:
             )
         return _build_connection_string(host, port, database, username, password, driver)
 
-    def _record_span(
-        self, operation: str, latency_ms: float, usage: dict[str, int]
-    ) -> None:
+    def _record_span(self, operation: str, latency_ms: float, usage: dict[str, int]) -> None:
         if self._tracer is not None:
             self._tracer.record_chat_span(
                 provider="pipeline",
@@ -1610,3 +1697,45 @@ class AsyncSQLAnalystPipeline(SQLAnalystPipeline):
     ) -> SQLAnalystResult:
         """Async ``run()`` — delegates to :meth:`SQLAnalystPipeline.arun`."""
         return await self.arun(user_query, **kwargs)
+
+
+def _enter_read_only(conn: Any, enabled: bool) -> Any:
+    """Put *conn* into a database-enforced read-only mode (defence in depth).
+
+    PostgreSQL / MySQL / MariaDB: a read-only transaction (rolled back when
+    the connection is released). SQLite: ``PRAGMA query_only`` (connection
+    level, reset afterwards to keep pooled connections clean). Other
+    dialects: no-op; the lexical guard still applies. Returns a callable
+    that undoes the change.
+    """
+
+    def _noop() -> None:
+        return None
+
+    if not enabled:
+        return _noop
+    name = getattr(getattr(conn, "dialect", None), "name", "") or ""
+    try:
+        if name == "postgresql":
+            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        elif name in ("mysql", "mariadb"):
+            conn.exec_driver_sql("START TRANSACTION READ ONLY")
+        elif name == "sqlite":
+            conn.exec_driver_sql("PRAGMA query_only = ON")
+
+            def _reset() -> None:
+                # The connection may already be closed.
+                with contextlib.suppress(Exception):
+                    conn.exec_driver_sql("PRAGMA query_only = OFF")
+
+            return _reset
+    except Exception:  # noqa: BLE001 - unsupported variant; lexical guard still applies
+        return _noop
+    return _noop
+
+
+def _fetch_capped(result: Any, max_rows: int) -> list[Any]:
+    """Fetch at most *max_rows* rows: a client-side cap independent of the SQL LIMIT."""
+    if max_rows and max_rows > 0:
+        return list(result.fetchmany(max_rows))
+    return list(result.fetchall())

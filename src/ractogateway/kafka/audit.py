@@ -62,4 +62,3 @@ class KafkaAuditLogger:
             wait=wait,
         )
         return event
-

@@ -279,6 +279,7 @@ class MCPAgent:
             )
 
         from ractogateway.mcp.multi_client import MCPMultiClient
+
         async def _fetch() -> ToolRegistry:
             async with MCPMultiClient(configs) as multi:
                 return await multi.to_registry()
@@ -310,10 +311,7 @@ class MCPAgent:
         response = self._kit.chat(working_config)
 
         for _ in range(self._max_turns):
-            if (
-                response.finish_reason != FinishReason.TOOL_CALL
-                or not response.tool_calls
-            ):
+            if response.finish_reason != FinishReason.TOOL_CALL or not response.tool_calls:
                 break
 
             results = _execute_tool_calls_sync(response.tool_calls, self._registry)
@@ -359,15 +357,10 @@ class MCPAgent:
         response = await self._kit.achat(working_config)
 
         for _ in range(self._max_turns):
-            if (
-                response.finish_reason != FinishReason.TOOL_CALL
-                or not response.tool_calls
-            ):
+            if response.finish_reason != FinishReason.TOOL_CALL or not response.tool_calls:
                 break
 
-            results = await _execute_tool_calls_async(
-                response.tool_calls, self._registry
-            )
+            results = await _execute_tool_calls_async(response.tool_calls, self._registry)
             tool_msg = _format_tool_results(response.tool_calls, results)
 
             new_history = [

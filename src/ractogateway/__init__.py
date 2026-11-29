@@ -15,12 +15,14 @@ if TYPE_CHECKING:
     from ractogateway import (
         anthropic_developer_kit,
         batch,
+        bedrock_developer_kit,
         cache,
         celery,
         finetune,
         google_developer_kit,
         huggingface_developer_kit,
         kafka,
+        mail,
         mcp,
         ollama_developer_kit,
         openai_developer_kit,
@@ -73,7 +75,7 @@ if TYPE_CHECKING:
     from ractogateway.mcp.client import RactoMCPClient
     from ractogateway.mcp.multi_client import MCPMultiClient
     from ractogateway.mcp.server import RactoMCPServer
-    from ractogateway.prompts.engine import RactoFile, RactoPrompt
+    from ractogateway.prompts.engine import PromptLockedError, RactoFile, RactoPrompt
     from ractogateway.rag.chunkers.fixed_chunker import FixedChunker
     from ractogateway.rag.chunkers.recursive_chunker import RecursiveChunker
     from ractogateway.rag.chunkers.semantic_chunker import SemanticChunker
@@ -128,12 +130,15 @@ if TYPE_CHECKING:
 _MODULE_EXPORTS: dict[str, str] = {
     "anthropic_developer_kit": "ractogateway.anthropic_developer_kit",
     "batch": "ractogateway.batch",
+    "bedrock_developer_kit": "ractogateway.bedrock_developer_kit",
     "cache": "ractogateway.cache",
     "celery": "ractogateway.celery",
     "finetune": "ractogateway.finetune",
     "google_developer_kit": "ractogateway.google_developer_kit",
     "huggingface_developer_kit": "ractogateway.huggingface_developer_kit",
     "kafka": "ractogateway.kafka",
+    "local": "ractogateway.local",
+    "mail": "ractogateway.mail",
     "mcp": "ractogateway.mcp",
     "ollama_developer_kit": "ractogateway.ollama_developer_kit",
     "openai_developer_kit": "ractogateway.openai_developer_kit",
@@ -172,6 +177,7 @@ _ATTR_EXPORTS: dict[str, tuple[str, str]] = {
     # Core
     "Gateway": ("ractogateway.gateway.runner", "Gateway"),
     "LLMResponse": ("ractogateway.adapters.base", "LLMResponse"),
+    "PromptLockedError": ("ractogateway.prompts.engine", "PromptLockedError"),
     "RactoFile": ("ractogateway.prompts.engine", "RactoFile"),
     "RactoPrompt": ("ractogateway.prompts.engine", "RactoPrompt"),
     "ToolRegistry": ("ractogateway.tools.registry", "ToolRegistry"),
@@ -328,6 +334,7 @@ __all__ = [
     # Core
     "Gateway",
     "LLMResponse",
+    "PromptLockedError",
     "RactoFile",
     "RactoPrompt",
     "ToolRegistry",
@@ -412,12 +419,15 @@ __all__ = [
     # Submodules
     "anthropic_developer_kit",
     "batch",
+    "bedrock_developer_kit",
     "cache",
     "celery",
     "finetune",
     "google_developer_kit",
     "huggingface_developer_kit",
     "kafka",
+    "local",
+    "mail",
     "mcp",
     "ollama_developer_kit",
     "openai_developer_kit",
@@ -427,6 +437,7 @@ __all__ = [
     "routing",
     "truncation",
 ]
+
 
 def __getattr__(name: str) -> Any:
     if name in _MODULE_EXPORTS:

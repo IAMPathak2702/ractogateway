@@ -6,7 +6,10 @@ Install with:  pip install ractogateway[rag-pgvector]
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
+
+_TABLE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}(?:\.[A-Za-z_][A-Za-z0-9_]{0,62})?")
 
 
 def _require_pgvector() -> Any:
@@ -71,6 +74,13 @@ class PGVectorStore(BaseVectorStore):
         distance: str = "cosine",
         batch_size: int = 100,
     ) -> None:
+        if not _TABLE_RE.fullmatch(table):
+            raise ValueError(
+                f"Invalid table name {table!r}: use letters, digits and underscores "
+                "(optionally schema-qualified, e.g. 'rag.chunks')."
+            )
+        if distance not in ("cosine", "l2", "inner"):
+            raise ValueError(f"distance must be 'cosine', 'l2' or 'inner', got {distance!r}.")
         self._dsn = dsn
         self._table = table
         self._dim = dimension
@@ -143,7 +153,10 @@ class PGVectorStore(BaseVectorStore):
         params: list[Any] = [embedding, top_k]
         if filters:
             for k, v in filters.items():
-                where_clauses.append(f"metadata->>{k!r} = %s")
+                # Key AND value are bound parameters: filter keys often come from
+                # API callers, and must never be spliced into SQL.
+                where_clauses.append("metadata->>%s = %s")
+                params.insert(-1, str(k))
                 params.insert(-1, str(v))
 
         where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""

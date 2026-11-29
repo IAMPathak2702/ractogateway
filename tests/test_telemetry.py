@@ -8,6 +8,7 @@ Run with:
     pip install "ractogateway[observability]"
     pytest tests/test_telemetry.py -v
 """
+
 from __future__ import annotations
 
 import pytest
@@ -17,6 +18,7 @@ import pytest
 # ---------------------------------------------------------------------------
 try:
     import prometheus_client  # noqa: F401
+
     HAS_PROMETHEUS = True
 except ImportError:
     HAS_PROMETHEUS = False
@@ -31,11 +33,13 @@ needs_prometheus = pytest.mark.skipif(
 # RactoTracer — in-memory mode (no OTEL SDK required)
 # ===========================================================================
 
+
 class TestRactoTracerInMemory:
     """Tests for RactoTracer using in_memory=True (no external backend)."""
 
     def setup_method(self) -> None:
         from ractogateway.telemetry import RactoTracer
+
         self.tracer = RactoTracer(in_memory=True)
 
     def test_initial_state_empty(self) -> None:
@@ -115,9 +119,12 @@ class TestRactoTracerInMemory:
 
     def test_multiple_spans_accumulate(self) -> None:
         self.tracer.record_chat_span(provider="openai", model="gpt-4o", latency_ms=10.0)
-        self.tracer.record_chat_span(provider="anthropic", model="claude-opus-4-6", latency_ms=20.0)
-        self.tracer.record_embed_span(provider="openai", model="text-embedding-3-small",
-                                      latency_ms=5.0)
+        self.tracer.record_chat_span(
+            provider="anthropic", model="claude-opus-4-6", latency_ms=20.0
+        )
+        self.tracer.record_embed_span(
+            provider="openai", model="text-embedding-3-small", latency_ms=5.0
+        )
         assert len(self.tracer.spans) == 3
 
     def test_clear_spans(self) -> None:
@@ -138,19 +145,23 @@ class TestRactoTracerInMemory:
 # Cost computation
 # ===========================================================================
 
+
 class TestCostComputation:
     def test_known_model_cost(self) -> None:
         from ractogateway.telemetry import compute_cost
+
         # gpt-4o: $2.50/1M input, $10.00/1M output
         cost = compute_cost("gpt-4o", 1_000_000, 0)
         assert cost == pytest.approx(2.50, rel=1e-3)
 
     def test_unknown_model_returns_zero(self) -> None:
         from ractogateway.telemetry import compute_cost
+
         assert compute_cost("unknown-model-xyz", 100, 100) == 0.0
 
     def test_combined_input_output_cost(self) -> None:
         from ractogateway.telemetry import compute_cost
+
         # gpt-4o-mini: $0.15/1M input, $0.60/1M output
         cost = compute_cost("gpt-4o-mini", 500_000, 500_000)
         expected = 0.15 * 0.5 + 0.60 * 0.5
@@ -158,6 +169,7 @@ class TestCostComputation:
 
     def test_cost_stored_on_span(self) -> None:
         from ractogateway.telemetry import RactoTracer
+
         tracer = RactoTracer(in_memory=True)
         tracer.record_chat_span(
             provider="openai",
@@ -170,6 +182,7 @@ class TestCostComputation:
 
     def test_custom_price_table_overrides_default(self) -> None:
         from ractogateway.telemetry import ModelPricing, RactoTracer
+
         custom = {"my-custom-model": ModelPricing(input_per_million=1.0, output_per_million=2.0)}
         tracer = RactoTracer(in_memory=True, price_table=custom)
         tracer.record_chat_span(
@@ -183,6 +196,7 @@ class TestCostComputation:
 
     def test_default_cost_table_contains_all_providers(self) -> None:
         from ractogateway.telemetry import DEFAULT_COST_TABLE
+
         models = set(DEFAULT_COST_TABLE.keys())
         assert any("gpt" in m for m in models), "OpenAI models missing"
         assert any("gemini" in m for m in models), "Google models missing"
@@ -193,9 +207,11 @@ class TestCostComputation:
 # SpanRecord model
 # ===========================================================================
 
+
 class TestSpanRecord:
     def test_defaults(self) -> None:
         from ractogateway.telemetry import SpanRecord
+
         s = SpanRecord(
             name="llm.chat",
             provider="openai",
@@ -215,6 +231,7 @@ class TestSpanRecord:
     def test_pydantic_validation_rejects_negative_latency(self) -> None:
         from pydantic import ValidationError
         from ractogateway.telemetry import SpanRecord
+
         with pytest.raises(ValidationError):
             SpanRecord(
                 name="llm.chat",
@@ -229,6 +246,7 @@ class TestSpanRecord:
 # GatewayMetricsMiddleware (requires prometheus_client)
 # ===========================================================================
 
+
 @needs_prometheus
 class TestGatewayMetricsMiddleware:
     """Prometheus metrics tests — isolated CollectorRegistry per instance."""
@@ -236,14 +254,20 @@ class TestGatewayMetricsMiddleware:
     def _make_middleware(self) -> "GatewayMetricsMiddleware":  # type: ignore[name-defined]
         import prometheus_client
         from ractogateway.telemetry import GatewayMetricsMiddleware
+
         registry = prometheus_client.CollectorRegistry()
         return GatewayMetricsMiddleware(registry=registry)
 
     def test_requests_total_incremented(self) -> None:
         m = self._make_middleware()
         m.record_request(
-            provider="openai", model="gpt-4o", operation="chat",
-            status="ok", latency_s=0.5, input_tokens=100, output_tokens=50,
+            provider="openai",
+            model="gpt-4o",
+            operation="chat",
+            status="ok",
+            latency_s=0.5,
+            input_tokens=100,
+            output_tokens=50,
         )
         text = m.generate_latest()
         assert "ractogateway_requests_total" in text
@@ -251,8 +275,11 @@ class TestGatewayMetricsMiddleware:
     def test_duration_histogram_observed(self) -> None:
         m = self._make_middleware()
         m.record_request(
-            provider="openai", model="gpt-4o", operation="chat",
-            status="ok", latency_s=1.23,
+            provider="openai",
+            model="gpt-4o",
+            operation="chat",
+            status="ok",
+            latency_s=1.23,
         )
         text = m.generate_latest()
         assert "ractogateway_request_duration_seconds" in text
@@ -260,9 +287,13 @@ class TestGatewayMetricsMiddleware:
     def test_tokens_total_incremented(self) -> None:
         m = self._make_middleware()
         m.record_request(
-            provider="anthropic", model="claude-haiku-4-5-20251001",
-            operation="chat", status="ok", latency_s=0.2,
-            input_tokens=200, output_tokens=100,
+            provider="anthropic",
+            model="claude-haiku-4-5-20251001",
+            operation="chat",
+            status="ok",
+            latency_s=0.2,
+            input_tokens=200,
+            output_tokens=100,
         )
         text = m.generate_latest()
         assert "ractogateway_tokens_total" in text
@@ -270,8 +301,13 @@ class TestGatewayMetricsMiddleware:
     def test_cost_counter_updated(self) -> None:
         m = self._make_middleware()
         m.record_request(
-            provider="openai", model="gpt-4o", operation="chat",
-            status="ok", latency_s=0.5, input_tokens=1_000_000, output_tokens=0,
+            provider="openai",
+            model="gpt-4o",
+            operation="chat",
+            status="ok",
+            latency_s=0.5,
+            input_tokens=1_000_000,
+            output_tokens=0,
         )
         text = m.generate_latest()
         assert "ractogateway_cost_usd_total" in text
@@ -292,11 +328,16 @@ class TestGatewayMetricsMiddleware:
 
     def test_tool_calls_counter(self) -> None:
         from ractogateway.adapters.base import ToolCallResult
+
         m = self._make_middleware()
         tc = ToolCallResult(id="call_1", name="search", arguments={})
         m.record_request(
-            provider="openai", model="gpt-4o", operation="chat",
-            status="ok", latency_s=0.5, tool_calls=[tc],
+            provider="openai",
+            model="gpt-4o",
+            operation="chat",
+            status="ok",
+            latency_s=0.5,
+            tool_calls=[tc],
         )
         text = m.generate_latest()
         assert "ractogateway_tool_calls_total" in text
@@ -304,8 +345,11 @@ class TestGatewayMetricsMiddleware:
     def test_error_status_recorded(self) -> None:
         m = self._make_middleware()
         m.record_request(
-            provider="openai", model="gpt-4o", operation="chat",
-            status="error", latency_s=0.1,
+            provider="openai",
+            model="gpt-4o",
+            operation="chat",
+            status="error",
+            latency_s=0.1,
         )
         text = m.generate_latest()
         assert 'status="error"' in text
@@ -319,22 +363,27 @@ class TestGatewayMetricsMiddleware:
         m1 = self._make_middleware()
         m2 = self._make_middleware()
         m1.record_request(
-            provider="openai", model="gpt-4o", operation="chat",
-            status="ok", latency_s=0.5,
+            provider="openai",
+            model="gpt-4o",
+            operation="chat",
+            status="ok",
+            latency_s=0.5,
         )
         # m2 should have zero requests
         text2 = m2.generate_latest()
-        assert "openai" not in text2 or 'ractogateway_requests_total{' not in text2
+        assert "openai" not in text2 or "ractogateway_requests_total{" not in text2
 
 
 # ===========================================================================
 # PrometheusExporter lifecycle (requires prometheus_client)
 # ===========================================================================
 
+
 @needs_prometheus
 class TestPrometheusExporter:
     def test_start_and_stop(self) -> None:
         from ractogateway.telemetry import PrometheusExporter
+
         exp = PrometheusExporter(port=19876)
         exp.start()
         assert exp.is_running
@@ -343,6 +392,7 @@ class TestPrometheusExporter:
 
     def test_double_start_is_idempotent(self) -> None:
         from ractogateway.telemetry import PrometheusExporter
+
         exp = PrometheusExporter(port=19877)
         exp.start()
         exp.start()  # second call is a no-op
@@ -351,6 +401,7 @@ class TestPrometheusExporter:
 
     def test_stop_without_start_is_safe(self) -> None:
         from ractogateway.telemetry import PrometheusExporter
+
         exp = PrometheusExporter(port=19878)
         exp.stop()  # should not raise
         assert not exp.is_running
@@ -359,6 +410,7 @@ class TestPrometheusExporter:
 # ===========================================================================
 # Kit integration — OpenAI (mocked adapter)
 # ===========================================================================
+
 
 class TestOpenAIKitTelemetry:
     """Verify that OpenAIDeveloperKit correctly wires tracer + metrics.
@@ -373,11 +425,15 @@ class TestOpenAIKitTelemetry:
         completion_tokens: int = 5,
     ) -> "LLMResponse":  # type: ignore[name-defined]
         from ractogateway.adapters.base import FinishReason, LLMResponse
+
         return LLMResponse(
             content=content,
             finish_reason=FinishReason.STOP,
-            usage={"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
-                   "total_tokens": prompt_tokens + completion_tokens},
+            usage={
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+            },
         )
 
     def test_chat_records_span(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -465,9 +521,11 @@ class TestOpenAIKitTelemetry:
 # Kit integration — Google (mocked adapter)
 # ===========================================================================
 
+
 class TestGoogleKitTelemetry:
     def _make_response(self) -> "LLMResponse":  # type: ignore[name-defined]
         from ractogateway.adapters.base import FinishReason, LLMResponse
+
         return LLMResponse(
             content="Hi there!",
             finish_reason=FinishReason.STOP,
@@ -486,8 +544,9 @@ class TestGoogleKitTelemetry:
             instructions="Answer clearly.",
             output_format="Return a plain text answer.",
         )
-        kit = god.GoogleDeveloperKit(model="gemini-2.0-flash", default_prompt=prompt,
-                                     tracer=tracer)
+        kit = god.GoogleDeveloperKit(
+            model="gemini-2.0-flash", default_prompt=prompt, tracer=tracer
+        )
 
         mock_resp = self._make_response()
         monkeypatch.setattr(kit._adapter, "run", MagicMock(return_value=mock_resp))
@@ -515,11 +574,10 @@ class TestGoogleKitTelemetry:
             instructions="Answer clearly.",
             output_format="Return a plain text answer.",
         )
-        kit = god.GoogleDeveloperKit(model="gemini-2.0-flash", default_prompt=prompt,
-                                     tracer=tracer)
-        monkeypatch.setattr(
-            kit._adapter, "run", MagicMock(side_effect=ConnectionError("timeout"))
+        kit = god.GoogleDeveloperKit(
+            model="gemini-2.0-flash", default_prompt=prompt, tracer=tracer
         )
+        monkeypatch.setattr(kit._adapter, "run", MagicMock(side_effect=ConnectionError("timeout")))
 
         with pytest.raises(ConnectionError):
             kit.chat(god.ChatConfig(user_message="Hello"))
@@ -532,9 +590,11 @@ class TestGoogleKitTelemetry:
 # Kit integration — Anthropic (mocked adapter)
 # ===========================================================================
 
+
 class TestAnthropicKitTelemetry:
     def _make_response(self) -> "LLMResponse":  # type: ignore[name-defined]
         from ractogateway.adapters.base import FinishReason, LLMResponse
+
         return LLMResponse(
             content="Sure!",
             finish_reason=FinishReason.STOP,
@@ -590,9 +650,7 @@ class TestAnthropicKitTelemetry:
             default_prompt=prompt,
             tracer=tracer,
         )
-        monkeypatch.setattr(
-            kit._adapter, "run", MagicMock(side_effect=ValueError("bad request"))
-        )
+        monkeypatch.setattr(kit._adapter, "run", MagicMock(side_effect=ValueError("bad request")))
 
         with pytest.raises(ValueError):
             kit.chat(anth.ChatConfig(user_message="Hello"))
@@ -632,6 +690,7 @@ class TestAnthropicKitTelemetry:
 # Shared tracer across multiple kits
 # ===========================================================================
 
+
 class TestSharedTracer:
     """One tracer instance aggregating spans from multiple providers."""
 
@@ -656,8 +715,7 @@ class TestSharedTracer:
             usage={"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
         )
 
-        openai_kit = opd.OpenAIDeveloperKit(model="gpt-4o", default_prompt=prompt,
-                                            tracer=tracer)
+        openai_kit = opd.OpenAIDeveloperKit(model="gpt-4o", default_prompt=prompt, tracer=tracer)
         anth_kit = anth.AnthropicDeveloperKit(
             model="claude-haiku-4-5-20251001", default_prompt=prompt, tracer=tracer
         )

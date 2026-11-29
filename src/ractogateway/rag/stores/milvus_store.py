@@ -5,6 +5,9 @@ Install with:  pip install ractogateway[rag-milvus]
 
 from __future__ import annotations
 
+import json
+import math
+import re
 from typing import Any
 
 
@@ -173,10 +176,7 @@ class MilvusStore(BaseVectorStore):
             return []
         expr = None
         if filters:
-            parts = [
-                f'{k} == "{v}"' if isinstance(v, str) else f"{k} == {v}"
-                for k, v in filters.items()
-            ]
+            parts = [f"{_milvus_field(k)} == {_milvus_literal(v)}" for k, v in filters.items()]
             expr = " && ".join(parts)
         search_params = {"metric_type": self._metric_type, "params": {"nprobe": 10}}
         hits = self._collection.search(
@@ -210,7 +210,11 @@ class MilvusStore(BaseVectorStore):
             self._init()
         if self._collection is None:
             return
-        ids_str = ", ".join(f'"{cid}"' for cid in chunk_ids)
+        if not chunk_ids:
+            return
+        # Escaped literals: an id like '" || chunk_id != "' must not turn a
+        # targeted delete into "delete everything".
+        ids_str = ", ".join(_milvus_literal(str(cid)) for cid in chunk_ids)
         self._collection.delete(f"chunk_id in [{ids_str}]")
 
     def clear(self) -> None:
@@ -227,3 +231,31 @@ class MilvusStore(BaseVectorStore):
         if self._collection is None:
             return 0
         return int(self._collection.num_entities)
+
+
+_FIELD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,254}")
+
+
+def _milvus_field(name: object) -> str:
+    """Validate a filter field name (it is spliced into a boolean expression)."""
+    if not isinstance(name, str) or not _FIELD_RE.fullmatch(name):
+        raise ValueError(f"Invalid Milvus filter field name: {name!r}.")
+    return name
+
+
+def _milvus_literal(value: object) -> str:
+    """Render *value* as a safely escaped Milvus expression literal."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("Milvus filter values must be finite numbers.")
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)  # escapes quotes, backslashes and control chars
+    raise TypeError(
+        f"Unsupported Milvus filter value type {type(value).__name__!r}; use str, int, "
+        "float or bool."
+    )

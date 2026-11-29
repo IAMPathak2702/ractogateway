@@ -18,11 +18,11 @@ from ._models import TranscriptSegment, VideoProcessorResult, VideoSection
 def _require_ractorag() -> Any:
     try:
         from ractogateway.rag.pipeline import RactoRAG
+
         return RactoRAG
     except ImportError as exc:
         raise ImportError(
-            "RactoRAG is required for RAG storage. "
-            "Install with: pip install ractogateway[rag]"
+            "RactoRAG is required for RAG storage. Install with: pip install ractogateway[rag]"
         ) from exc
 
 
@@ -47,9 +47,7 @@ def _section_to_text(section: VideoSection, video_path: str) -> str:
 def _transcript_to_text(seg: TranscriptSegment, video_path: str) -> str:
     """Convert a single TranscriptSegment to a plain-text RAG document."""
     return (
-        f"[Video: {video_path}]\n"
-        f"[Time: {seg.start:.1f}s - {seg.end:.1f}s]\n"
-        f"Transcript: {seg.text}"
+        f"[Video: {video_path}]\n[Time: {seg.start:.1f}s - {seg.end:.1f}s]\nTranscript: {seg.text}"
     )
 
 
@@ -124,11 +122,7 @@ def store_result_in_rag(
 
     # Store summary as a single high-level document
     if result.summary:
-        summary_text = (
-            f"[Video: {video_path}]\n"
-            f"[Type: summary]\n\n"
-            f"{result.summary}"
-        )
+        summary_text = f"[Video: {video_path}]\n[Type: summary]\n\n{result.summary}"
         metadata = {
             "source": video_path,
             "type": "video_summary",
@@ -188,9 +182,7 @@ async def store_result_in_rag_async(
             chunks_stored += 1
 
         if result.summary:
-            summary_text = (
-                f"[Video: {video_path}]\n[Type: summary]\n\n{result.summary}"
-            )
+            summary_text = f"[Video: {video_path}]\n[Type: summary]\n\n{result.summary}"
             add_fn = getattr(rag_pipeline, "aadd_text", None) or rag_pipeline.aadd_document
             await add_fn(summary_text, metadata={"source": video_path, "type": "video_summary"})
             chunks_stored += 1

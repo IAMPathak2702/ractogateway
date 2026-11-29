@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from ractogateway._model_caps import lookup_model
+
 # ---------------------------------------------------------------------------
 # Known context-window limits (in tokens) for common models.
 # Users can override via TruncationConfig.context_limit or the model_limits map.
@@ -29,14 +31,31 @@ MODEL_CONTEXT_LIMITS: dict[str, int] = {
     "gemini-1.5-flash": 1_048_576,
     "gemini-1.5-pro": 2_097_152,
     "gemini-2.5-pro": 1_048_576,
-    # Anthropic
-    "claude-opus-4-6": 200_000,
-    "claude-sonnet-4-6": 200_000,
+    "gemini-2.5-flash": 1_048_576,
+    # Anthropic (current generation: 1M context)
+    "claude-fable-5-2": 1_000_000,
+    "claude-fable-5-1": 1_000_000,
+    "claude-fable-5": 1_000_000,
+    "claude-opus-5-5": 1_000_000,
+    "claude-opus-5": 1_000_000,
+    "claude-opus-4-8": 1_000_000,
+    "claude-opus-4-7": 1_000_000,
+    "claude-opus-4-6": 1_000_000,
+    "claude-sonnet-5-5": 1_000_000,
+    "claude-sonnet-5": 1_000_000,
+    "claude-sonnet-4-6": 1_000_000,
+    "claude-haiku-5-5": 1_000_000,
+    "claude-haiku-4-5": 200_000,
     "claude-haiku-4-5-20251001": 200_000,
     "claude-sonnet-4-5-20250929": 200_000,
     "claude-3-5-sonnet-20241022": 200_000,
     "claude-3-5-haiku-20241022": 200_000,
     "claude-3-opus-20240229": 200_000,
+    # Amazon Bedrock (Converse) — Amazon Nova
+    "nova-premier": 1_000_000,
+    "nova-pro": 300_000,
+    "nova-lite": 300_000,
+    "nova-micro": 128_000,
 }
 
 # Token budget reserved for the system prompt + the user message itself.
@@ -125,7 +144,8 @@ class TruncationConfig(BaseModel):
         """
         if self.max_context_tokens is not None:
             return self.max_context_tokens
-        return MODEL_CONTEXT_LIMITS.get(model, _DEFAULT_CONTEXT)
+        found = lookup_model(MODEL_CONTEXT_LIMITS, model)
+        return _DEFAULT_CONTEXT if found is None else found
 
     def model_post_init(self, __context: Any) -> None:
         # Ensure keep_first_n + keep_last_n doesn't trivially exceed a sane value.

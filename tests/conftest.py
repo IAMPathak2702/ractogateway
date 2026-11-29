@@ -9,6 +9,7 @@ Run all RAG tests with:
     pip install "ractogateway[rag-all]"
     pytest tests/test_rag_all.py -v
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -21,30 +22,35 @@ import pytest
 # ---------------------------------------------------------------------------
 try:
     import pypdf  # noqa: F401
+
     HAS_PDF = True
 except ImportError:
     HAS_PDF = False
 
 try:
     import docx  # noqa: F401
+
     HAS_WORD = True
 except ImportError:
     HAS_WORD = False
 
 try:
     import openpyxl  # noqa: F401
+
     HAS_EXCEL = True
 except ImportError:
     HAS_EXCEL = False
 
 try:
     from PIL import Image  # noqa: F401
+
     HAS_IMAGE = True
 except ImportError:
     HAS_IMAGE = False
 
 try:
     import nltk  # noqa: F401
+
     HAS_NLP = True
 except ImportError:
     HAS_NLP = False
@@ -53,11 +59,11 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Reusable skip markers (import these in test files)
 # ---------------------------------------------------------------------------
-needs_pdf   = pytest.mark.skipif(not HAS_PDF,   reason="pip install ractogateway[rag-pdf]")
-needs_word  = pytest.mark.skipif(not HAS_WORD,  reason="pip install ractogateway[rag-word]")
+needs_pdf = pytest.mark.skipif(not HAS_PDF, reason="pip install ractogateway[rag-pdf]")
+needs_word = pytest.mark.skipif(not HAS_WORD, reason="pip install ractogateway[rag-word]")
 needs_excel = pytest.mark.skipif(not HAS_EXCEL, reason="pip install ractogateway[rag-excel]")
 needs_image = pytest.mark.skipif(not HAS_IMAGE, reason="pip install ractogateway[rag-image]")
-needs_nlp   = pytest.mark.skipif(not HAS_NLP,   reason="pip install ractogateway[rag-nlp]")
+needs_nlp = pytest.mark.skipif(not HAS_NLP, reason="pip install ractogateway[rag-nlp]")
 
 
 # ---------------------------------------------------------------------------
@@ -181,8 +187,9 @@ def docx_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "and Anthropic Claude models."
     )
     doc.add_heading("Section 2: RAG Components", level=1)
-    doc.add_paragraph("The RAG pipeline consists of readers, chunkers, processors, "
-                       "embedders, and vector stores.")
+    doc.add_paragraph(
+        "The RAG pipeline consists of readers, chunkers, processors, embedders, and vector stores."
+    )
     for item in ["TextReader", "PdfReader", "WordReader", "SpreadsheetReader"]:
         doc.add_paragraph(item, style="List Bullet")
     doc.add_heading("Section 3: Conclusion", level=1)
@@ -251,13 +258,17 @@ def png_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     img = PILImage.new("RGB", (256, 128), color=(30, 30, 30))
     draw = ImageDraw.Draw(img)
     # Coloured rectangles
-    draw.rectangle([10, 10, 80, 60],  fill=(100, 149, 237))   # cornflower blue
-    draw.rectangle([90, 10, 160, 60], fill=(255, 165, 0))     # orange
-    draw.rectangle([170, 10, 240, 60], fill=(60, 179, 113))   # medium sea green
+    draw.rectangle([10, 10, 80, 60], fill=(100, 149, 237))  # cornflower blue
+    draw.rectangle([90, 10, 160, 60], fill=(255, 165, 0))  # orange
+    draw.rectangle([170, 10, 240, 60], fill=(60, 179, 113))  # medium sea green
     # Try to add text (font may not be available everywhere)
     with contextlib.suppress(Exception):
-        draw.text((10, 75), "RactoGateway Image Test", fill=(255, 255, 255),
-                  font=ImageFont.load_default())
+        draw.text(
+            (10, 75),
+            "RactoGateway Image Test",
+            fill=(255, 255, 255),
+            font=ImageFont.load_default(),
+        )
     img.save(str(path), format="PNG")
     return path
 

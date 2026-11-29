@@ -20,6 +20,7 @@ Prerequisites
       pip install "ractogateway[rag-all]"
       pytest tests/test_rag_all.py -v
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -36,39 +37,44 @@ DATA_DIR = Path(__file__).parent / "data"
 
 try:
     import pypdf  # noqa: F401
+
     HAS_PDF = True
 except ImportError:
     HAS_PDF = False
 
 try:
     import docx  # noqa: F401
+
     HAS_WORD = True
 except ImportError:
     HAS_WORD = False
 
 try:
     import openpyxl  # noqa: F401
+
     HAS_EXCEL = True
 except ImportError:
     HAS_EXCEL = False
 
 try:
     from PIL import Image  # noqa: F401
+
     HAS_IMAGE = True
 except ImportError:
     HAS_IMAGE = False
 
 try:
     import nltk  # noqa: F401
+
     HAS_NLP = True
 except ImportError:
     HAS_NLP = False
 
-needs_pdf   = pytest.mark.skipif(not HAS_PDF,   reason="pip install ractogateway[rag-pdf]")
-needs_word  = pytest.mark.skipif(not HAS_WORD,  reason="pip install ractogateway[rag-word]")
+needs_pdf = pytest.mark.skipif(not HAS_PDF, reason="pip install ractogateway[rag-pdf]")
+needs_word = pytest.mark.skipif(not HAS_WORD, reason="pip install ractogateway[rag-word]")
 needs_excel = pytest.mark.skipif(not HAS_EXCEL, reason="pip install ractogateway[rag-excel]")
 needs_image = pytest.mark.skipif(not HAS_IMAGE, reason="pip install ractogateway[rag-image]")
-needs_nlp   = pytest.mark.skipif(not HAS_NLP,   reason="pip install ractogateway[rag-nlp]")
+needs_nlp = pytest.mark.skipif(not HAS_NLP, reason="pip install ractogateway[rag-nlp]")
 
 # ---------------------------------------------------------------------------
 # Mock embedder — deterministic, no API key, 64-dim
@@ -140,7 +146,7 @@ class TestTextReader:
 
         exts = TextReader().supported_extensions
         assert ".txt" in exts
-        assert ".md"  in exts
+        assert ".md" in exts
         assert ".rst" in exts
         assert ".json" in exts
 
@@ -167,15 +173,14 @@ class TestHtmlReader:
 
         doc = HtmlReader().read(DATA_DIR / "sample.html")
         assert "<html" not in doc.content
-        assert "<h1>"  not in doc.content
-        assert "<p>"   not in doc.content
+        assert "<h1>" not in doc.content
+        assert "<p>" not in doc.content
 
     def test_preserves_text_content(self) -> None:
         from ractogateway.rag.readers import HtmlReader
 
         doc = HtmlReader().read(DATA_DIR / "sample.html")
-        assert "large language model" in doc.content.lower() or \
-               "LLM" in doc.content
+        assert "large language model" in doc.content.lower() or "LLM" in doc.content
 
     def test_source_path_set(self) -> None:
         from ractogateway.rag.readers import HtmlReader
@@ -188,7 +193,7 @@ class TestHtmlReader:
 
         exts = HtmlReader().supported_extensions
         assert ".html" in exts
-        assert ".htm"  in exts
+        assert ".htm" in exts
 
 
 # ===========================================================================
@@ -237,8 +242,8 @@ class TestSpreadsheetReader:
         from ractogateway.rag.readers import SpreadsheetReader
 
         exts = SpreadsheetReader().supported_extensions
-        assert ".csv"  in exts
-        assert ".tsv"  in exts
+        assert ".csv" in exts
+        assert ".tsv" in exts
 
     @needs_excel
     def test_xlsx_in_supported_extensions(self) -> None:
@@ -286,8 +291,7 @@ class TestWordReader:
         from ractogateway.rag.readers import WordReader
 
         doc = WordReader().read(docx_path)
-        assert "unified interface" in doc.content.lower() or \
-               "WordReader" in doc.content
+        assert "unified interface" in doc.content.lower() or "WordReader" in doc.content
 
     def test_supported_extensions(self) -> None:
         from ractogateway.rag.readers import WordReader
@@ -318,7 +322,7 @@ class TestImageReader:
     def test_exif_flag(self, png_path: Path) -> None:
         from ractogateway.rag.readers import ImageReader
 
-        doc_with    = ImageReader(include_exif=True).read(png_path)
+        doc_with = ImageReader(include_exif=True).read(png_path)
         doc_without = ImageReader(include_exif=False).read(png_path)
         # Both should succeed (PNG may have no EXIF)
         assert doc_with.content
@@ -334,8 +338,8 @@ class TestImageReader:
         from ractogateway.rag.readers import ImageReader
 
         exts = ImageReader().supported_extensions
-        assert ".png"  in exts
-        assert ".jpg"  in exts
+        assert ".png" in exts
+        assert ".jpg" in exts
         assert ".jpeg" in exts
 
 
@@ -394,8 +398,8 @@ class TestDocumentModel:
 
         doc = Document(content="Hello world", source="test.txt")
         assert doc.content == "Hello world"
-        assert doc.source  == "test.txt"
-        assert doc.doc_id             # auto-generated UUID
+        assert doc.source == "test.txt"
+        assert doc.doc_id  # auto-generated UUID
         assert isinstance(doc.metadata, dict)
 
     def test_custom_doc_id(self) -> None:
@@ -409,7 +413,7 @@ class TestDocumentModel:
 
         doc = Document(content="x", source="y", metadata={"author": "Alice", "year": 2026})
         assert doc.metadata["author"] == "Alice"
-        assert doc.metadata["year"]   == 2026
+        assert doc.metadata["year"] == 2026
 
 
 class TestChunkModel:
@@ -423,14 +427,14 @@ class TestChunkModel:
         assert len(chunks) >= 3
         for i, chunk in enumerate(chunks):
             assert chunk.doc_id == doc.doc_id
-            assert chunk.chunk_id                   # auto UUID
-            assert chunk.content                    # not empty
-            assert chunk.embedding is None          # not yet embedded
+            assert chunk.chunk_id  # auto UUID
+            assert chunk.content  # not empty
+            assert chunk.embedding is None  # not yet embedded
             assert chunk.metadata.chunk_index == i
             assert chunk.metadata.total_chunks == len(chunks)
             assert chunk.metadata.source == doc.source
             assert chunk.metadata.start_char >= 0
-            assert chunk.metadata.end_char   >  chunk.metadata.start_char
+            assert chunk.metadata.end_char > chunk.metadata.start_char
 
 
 # ===========================================================================
@@ -442,7 +446,7 @@ class TestFixedChunker:
         from ractogateway.rag.chunkers import FixedChunker
 
         text = "x" * 1000
-        doc    = Document(content=text, source="x.txt")
+        doc = Document(content=text, source="x.txt")
         chunks = FixedChunker(chunk_size=300, overlap=0).chunk(doc)
         assert len(chunks) >= 3
 
@@ -493,7 +497,7 @@ class TestRecursiveChunker:
         from ractogateway.rag.chunkers import RecursiveChunker
 
         text = "\n\n".join([f"Paragraph {i}. " * 20 for i in range(5)])
-        doc    = Document(content=text, source="x.txt")
+        doc = Document(content=text, source="x.txt")
         chunks = RecursiveChunker(chunk_size=200, overlap=20).chunk(doc)
         assert len(chunks) >= 2
 
@@ -512,7 +516,7 @@ class TestRecursiveChunker:
         from ractogateway.rag.chunkers import RecursiveChunker
 
         text = "sentence1. sentence2. sentence3. sentence4. sentence5."
-        doc    = Document(content=text, source="x.txt")
+        doc = Document(content=text, source="x.txt")
         chunks = RecursiveChunker(
             chunk_size=30,
             overlap=0,
@@ -532,7 +536,7 @@ class TestRecursiveChunker:
         from ractogateway.rag.chunkers import RecursiveChunker
         from ractogateway.rag.readers import TextReader
 
-        doc    = TextReader().read(DATA_DIR / "sample.txt")
+        doc = TextReader().read(DATA_DIR / "sample.txt")
         chunks = RecursiveChunker(chunk_size=256, overlap=32).chunk(doc)
         assert len(chunks) >= 2
         for chunk in chunks:
@@ -556,7 +560,7 @@ class TestSentenceChunker:
             "Computer vision understands images. "
             "Robotics combines AI with mechanics."
         )
-        doc    = Document(content=text, source="x.txt")
+        doc = Document(content=text, source="x.txt")
         chunks = SentenceChunker(sentences_per_chunk=2, overlap_sentences=0).chunk(doc)
         assert len(chunks) >= 2
 
@@ -565,11 +569,11 @@ class TestSentenceChunker:
         from ractogateway.rag.chunkers import SentenceChunker
 
         sentences = [f"Sentence {i} is here." for i in range(10)]
-        doc    = Document(content=" ".join(sentences), source="x.txt")
+        doc = Document(content=" ".join(sentences), source="x.txt")
         chunks = SentenceChunker(sentences_per_chunk=3, overlap_sentences=1).chunk(doc)
         # With overlap, consecutive chunks share 1 sentence
         if len(chunks) >= 2:
-            last_of_first  = chunks[0].content.split(".")[-2].strip() + "."
+            last_of_first = chunks[0].content.split(".")[-2].strip() + "."
             first_of_second = chunks[1].content.split(".")[0].strip() + "."
             # At least partial overlap check — both non-empty
             assert last_of_first
@@ -579,7 +583,7 @@ class TestSentenceChunker:
         from ractogateway.rag.chunkers import SentenceChunker
         from ractogateway.rag.readers import TextReader
 
-        doc    = TextReader().read(DATA_DIR / "sample.txt")
+        doc = TextReader().read(DATA_DIR / "sample.txt")
         chunks = SentenceChunker(sentences_per_chunk=3).chunk(doc)
         assert len(chunks) >= 1
         for chunk in chunks:
@@ -600,7 +604,7 @@ class TestSemanticChunker:
             "Python is a programming language. Code is written in text files. "
             "Functions are reusable blocks of code."
         )
-        doc    = Document(content=text, source="x.txt")
+        doc = Document(content=text, source="x.txt")
         # Use low threshold to get more splits
         chunks = SemanticChunker(
             embedder=MockEmbedder(),
@@ -617,7 +621,7 @@ class TestSemanticChunker:
         chunks_strict = SemanticChunker(
             embedder=MockEmbedder(), threshold=0.1, min_chunk_size=1
         ).chunk(doc)
-        chunks_loose  = SemanticChunker(
+        chunks_loose = SemanticChunker(
             embedder=MockEmbedder(), threshold=0.99, min_chunk_size=1
         ).chunk(doc)
         # Strict threshold (low) = everything is different = more chunks
@@ -726,24 +730,28 @@ class TestProcessingPipeline:
     def test_sequential_application(self) -> None:
         from ractogateway.rag.processors import ProcessingPipeline, TextCleaner
 
-        pipeline = ProcessingPipeline([
-            TextCleaner(strip_html=True),
-            TextCleaner(collapse_whitespace=True),
-        ])
+        pipeline = ProcessingPipeline(
+            [
+                TextCleaner(strip_html=True),
+                TextCleaner(collapse_whitespace=True),
+            ]
+        )
         raw = "<p>Hello    World</p>"
         result = pipeline.process(raw)
         assert "<p>" not in result
-        assert "  "  not in result
+        assert "  " not in result
         assert "Hello" in result
 
     @needs_nlp
     def test_cleaner_then_lemmatizer(self) -> None:
         from ractogateway.rag.processors import Lemmatizer, ProcessingPipeline, TextCleaner
 
-        pipeline = ProcessingPipeline([
-            TextCleaner(strip_html=True, collapse_whitespace=True),
-            Lemmatizer(),
-        ])
+        pipeline = ProcessingPipeline(
+            [
+                TextCleaner(strip_html=True, collapse_whitespace=True),
+                Lemmatizer(),
+            ]
+        )
         raw = "<p>The  running dogs   chased the flying birds.</p>"
         result = pipeline.process(raw)
         assert "<p>" not in result
@@ -787,10 +795,10 @@ class TestRactoFile:
         from ractogateway.prompts.engine import RactoFile
 
         raw = b"Hello from bytes"
-        rf  = RactoFile.from_bytes(raw, "text/plain", name="hello.txt")
-        assert rf.data      == raw
+        rf = RactoFile.from_bytes(raw, "text/plain", name="hello.txt")
+        assert rf.data == raw
         assert rf.mime_type == "text/plain"
-        assert rf.name      == "hello.txt"
+        assert rf.name == "hello.txt"
 
     def test_base64_data_roundtrip(self) -> None:
         import base64
@@ -798,7 +806,7 @@ class TestRactoFile:
         from ractogateway.prompts.engine import RactoFile
 
         raw = b"Binary content \x00\x01\x02"
-        rf  = RactoFile.from_bytes(raw, "application/octet-stream")
+        rf = RactoFile.from_bytes(raw, "application/octet-stream")
         decoded = base64.b64decode(rf.base64_data)
         assert decoded == raw
 
@@ -913,7 +921,7 @@ class TestRactoRAGPipeline:
         results = rag.retrieve("Python programming", top_k=2)
         assert len(results) <= 2
         assert all(r.score >= 0.0 for r in results)
-        assert all(r.rank  >= 1   for r in results)
+        assert all(r.rank >= 1 for r in results)
 
     def test_retrieve_top_k_limit(self, rag: Any) -> None:
         for i in range(10):
@@ -929,7 +937,7 @@ class TestRactoRAGPipeline:
         assert r.chunk.content
         assert r.chunk.embedding is not None
         assert r.score >= 0.0
-        assert r.rank  == 1
+        assert r.rank == 1
 
     def test_retrieve_result_ranks_ordered(self, rag: Any) -> None:
         for i in range(5):
@@ -984,7 +992,7 @@ class TestInMemoryVectorStore:
         from ractogateway.rag.stores import InMemoryVectorStore
 
         store = InMemoryVectorStore()
-        emb   = MockEmbedder().embed(["hello"])[0]
+        emb = MockEmbedder().embed(["hello"])[0]
         store.add([self._make_chunk("hello", emb)])
         assert store.count() == 1
 
@@ -999,7 +1007,7 @@ class TestInMemoryVectorStore:
             store.add([self._make_chunk(text, emb)])
 
         query_emb = embedder.embed(["fruit"])[0]
-        results   = store.search(query_emb, top_k=2)
+        results = store.search(query_emb, top_k=2)
         assert len(results) <= 2
         assert all(r.score >= -1.0 for r in results)  # cosine in [-1, 1]
 
@@ -1007,7 +1015,7 @@ class TestInMemoryVectorStore:
         from ractogateway.rag.stores import InMemoryVectorStore
 
         store = InMemoryVectorStore()
-        emb   = MockEmbedder().embed(["test"])[0]
+        emb = MockEmbedder().embed(["test"])[0]
         chunk = self._make_chunk("test", emb)
         store.add([chunk])
         assert store.count() == 1
@@ -1028,8 +1036,8 @@ class TestInMemoryVectorStore:
     def test_search_on_empty_store(self) -> None:
         from ractogateway.rag.stores import InMemoryVectorStore
 
-        store  = InMemoryVectorStore()
-        query  = MockEmbedder().embed(["query"])[0]
+        store = InMemoryVectorStore()
+        query = MockEmbedder().embed(["query"])[0]
         result = store.search(query, top_k=5)
         assert result == []
 
@@ -1038,9 +1046,13 @@ class TestInMemoryVectorStore:
         from ractogateway.rag.stores import InMemoryVectorStore
 
         store = InMemoryVectorStore()
-        meta  = ChunkMetadata(
-            source="x.txt", chunk_index=0, total_chunks=1,
-            start_char=0, end_char=5, doc_id="d1",
+        meta = ChunkMetadata(
+            source="x.txt",
+            chunk_index=0,
+            total_chunks=1,
+            start_char=0,
+            end_char=5,
+            doc_id="d1",
         )
         chunk_no_emb = Chunk(doc_id="d1", content="hello", embedding=None, metadata=meta)
         with pytest.raises((ValueError, Exception)):
@@ -1056,7 +1068,7 @@ class TestRactoRAGAsync:
         from ractogateway.rag import RactoRAG
         from ractogateway.rag.stores import InMemoryVectorStore
 
-        rag    = RactoRAG(embedder=MockEmbedder(), store=InMemoryVectorStore())
+        rag = RactoRAG(embedder=MockEmbedder(), store=InMemoryVectorStore())
         chunks = await rag.aingest_text("Async ingestion works great.", source="async_test")
         assert len(chunks) >= 1
         assert all(c.embedding is not None for c in chunks)
@@ -1079,7 +1091,7 @@ class TestRactoRAGAsync:
         from ractogateway.rag import RactoRAG
         from ractogateway.rag.stores import InMemoryVectorStore
 
-        rag    = RactoRAG(embedder=MockEmbedder(), store=InMemoryVectorStore())
+        rag = RactoRAG(embedder=MockEmbedder(), store=InMemoryVectorStore())
         chunks = await rag.aingest(DATA_DIR / "sample.txt")
         assert len(chunks) >= 1
 

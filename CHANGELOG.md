@@ -7,7 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.2.2] - 2026-03-07
+## [0.3.0] - 2026-11-29
+
+### Added
+
+- **Amazon Bedrock kit** (`ractogateway.bedrock_developer_kit`, `pip install ractogateway[bedrock]`): `BedrockDeveloperKit` / `Chat` on the Bedrock **Converse API** — one interface for Nova, Claude, Llama, Mistral, Cohere, DeepSeek and more. `chat`/`achat`/`stream`/`astream`/`embed`/`aembed`, tool use (+ `auto_execute_tools`), images/documents/video, reasoning output, Guardrails (`guardrail_config`), prompt caching (`extra={"prompt_caching": True}`), cross-region inference profiles and ARNs, Titan & Cohere embeddings, and the full middleware stack (caches, router, truncation, tracing, metrics). History is sanitised for Converse's strict turn rules.
+- **Claude on Bedrock / Vertex AI / Foundry**: `AnthropicDeveloperKit(platform="bedrock" | "vertex" | "foundry", client_kwargs={...})`.
+- **Editable `RactoPrompt`**: `add_constraint(s)`, `drop_constraint(s)` (list indexing, negatives, or by text), `pop_constraint`, `replace_constraint`, `set_constraints`, `has_constraint`; `update(**fields)` (atomic, fully validated); `set_role`/`update_role`, `append_role`, `set_aim`, `append_aim`, `set_tone`, `set_context`/`append_context`/`clear_context`, `set_output_format`/`set_output` (format string or Pydantic class), `set_anti_hallucination`, `add_example`/`drop_example`; conditional `when=` on every edit; copy-returning `with_constraint`, `without_constraint`, `with_updates`, `copy_prompt`; `lock()`/`unlock()` with `PromptLockedError`.
+- `ChatConfig.reasoning_effort` (`minimal`…`max`) mapped per provider (Anthropic `output_config.effort`, OpenAI `reasoning_effort`, Gemini 3 `thinking_level`).
+
+### Fixed
+
+- Anthropic: current models (Claude Opus/Sonnet 4.6+, Claude 5, Fable) now get adaptive thinking and no `temperature`/`top_p`/`top_k`, which those models reject with HTTP 400. `budget_tokens` is clamped to the API limits on older models. `refusal` stop reason maps to `CONTENT_FILTER`.
+- Anthropic streaming: `prompt_tokens` was always 0 (input tokens arrive in `message_start`).
+- OpenAI: o-series / GPT-5+ models use `max_completion_tokens` and omit `temperature`; malformed tool-call JSON no longer crashes the response.
+- Gemini: `native_thinking` never returned thoughts (`include_thoughts` was missing); Gemini 3+ uses `thinking_level` instead of `thinking_budget`.
+- Chain-of-thought is idempotent (no duplicated constraint).
+- Pricing/context lookups accept Bedrock/Vertex-decorated model IDs; corrected Claude Opus 4.6 and Haiku 4.5 prices; added current Claude, GPT-5.4/5.5 and Nova entries.
+
+### Security
+
+- **Critical — RCE in SQL analyst pandas/polars step**: LLM-generated code ran under `exec()` with `getattr`/`type` available and no attribute filtering (`().__class__.__base__.__subclasses__()` → `os.system`; `pd.read_pickle(url)`; `df.to_csv(path)`). Code is now AST-validated (no imports, dunder/private names, frame attributes, file/network I/O methods, `eval`/`query`, `.format`, `while`) and the builtins allowlist no longer includes `getattr`/`hasattr`/`type`.
+- **Critical — SQL read-only guard bypasses**: `COPY … TO PROGRAM`, `ATTACH`, `SELECT … INTO OUTFILE`, `DO $$…$$`, stacked statements, dangerous functions (`pg_read_file`, `query_to_xml`, `dblink`, `pg_sleep`, …) and MySQL/Postgres string-escaping differentials. Rewritten guard: single statement, `SELECT`/`WITH`/`VALUES`/`TABLE` only, dual-dialect lexing; plus database-enforced read-only transactions (PostgreSQL, MySQL/MariaDB, SQLite).
+- **High — SQL analyst RBAC bypass**: `allowed_tables` / `blocked_columns` / `mask_columns` were only applied to the schema shown to the LLM. They are now enforced on the generated SQL (`SQLAccessPolicy`), blocked columns are stripped from `SELECT *` results, and masked-column aliasing / whole-row conversions are rejected.
+- **High — SSRF**: agent `http_get` tool and video URL downloads could reach loopback/private/cloud-metadata addresses (incl. via redirects) with unbounded response size. Now validated per redirect hop and size-capped (`RACTOGATEWAY_ALLOW_PRIVATE_URLS=1` to opt in).
+- **High — SQL injection in `PGVectorStore` filters** (keys interpolated via `repr()`); keys are now bound parameters and table/distance are validated.
+- **High — Milvus expression injection** in `search(filters=…)` and `delete(ids)` (an id could turn a delete into delete-all); literals are now escaped and field names validated.
+- **High — unauthenticated MCP SSE server on `0.0.0.0`**: now binds `127.0.0.1` by default, supports bearer-token auth (`auth_token=` / `RACTOGATEWAY_MCP_TOKEN`), validates Host/Origin (DNS rebinding), and refuses non-loopback binds without a token unless `allow_unauthenticated=True`.
+- **Medium — insecure deserialization**: `FAISSStore.load()` unpickled the chunk file; chunks are now stored as JSON and legacy pickles require `allow_pickle=True`.
+- **Medium — symlink escape in `ingest_dir`** (RactoRAG and PageIndexRAG); files resolving outside the root are skipped.
+- **Medium — identifier injection in schema sampling** queries (table/column names from the DB are now dialect-quoted).
+- **Low — Prometheus exporter bound to all interfaces**; now `addr="127.0.0.1"` by default.
+- Red-team round 2 fixes:
+  - `max_rows` bypass: a `LIMIT` inside a subquery, string or comment suppressed the row cap. Only a top-level trailing LIMIT now counts, and rows are capped client-side with `fetchmany`.
+  - Sandbox memory/CPU DoS: huge constants, constant-folded powers/products, and dynamic sequence repetition are rejected.
+  - Numpy escape hatches (`tofile`, `dump`, `tobytes`, `ctypes`, `fromfile`, ...) were added to the forbidden attributes.
+  - `TABLE x` (PostgreSQL) bypassed `allowed_tables`; it is now rejected and also tracked inside UNION.
+  - The video loader routed any URL *containing* `youtube.com` to yt-dlp, skipping the SSRF checks; routing now matches the URL host.
+
+### Changed
+
+- **Breaking (security defaults)**: `RactoMCPServer.run("sse")` defaults to `host="127.0.0.1"`; `PrometheusExporter` defaults to `addr="127.0.0.1"`; `FAISSStore.load()` refuses legacy pickle files without `allow_pickle=True`; the SQL analyst rejects queries that touch tables outside `allowed_tables`.
+- Bedrock: automatic fallbacks for models without system-prompt or tool-streaming support; new `generate_image()` (Nova Canvas, Titan Image, Stability), `rerank()` (Cohere / Amazon Rerank), `list_models()` (foundation models + inference profiles); Titan v1/multimodal and Cohere Embed v4 embedding bodies.
+- Default Anthropic model is now `claude-opus-5-5` (router fallback `claude-haiku-5-5`).
+- Security: raised dependency floors/caps that blocked vulnerability fixes found by `pip-audit` — `pillow>=13.0`, `pypdf>=6.21.4`, `starlette>=1.3.1` (mcp-sse), `mcp>=1.30`, `nltk>=3.10.4`, `pytest>=9.0.3`; `anthropic` range widened to `>=0.80,<2.0`.
+
+## [0.2.2] - 2026-03-07 (not published to PyPI — shipped as part of 0.3.0)
 
 ### Added
 

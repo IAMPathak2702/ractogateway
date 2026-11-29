@@ -78,9 +78,7 @@ class ChartSpec(BaseModel):
     def _validate_chart_type(cls, v: str) -> str:
         normalized = v.lower()
         if normalized not in _VALID_CHART_TYPES:
-            raise ValueError(
-                f"chart_type must be one of {sorted(_VALID_CHART_TYPES)}, got {v!r}"
-            )
+            raise ValueError(f"chart_type must be one of {sorted(_VALID_CHART_TYPES)}, got {v!r}")
         return normalized
 
 
@@ -198,16 +196,16 @@ def _build_funnel(px: Any, df: Any, spec: ChartSpec) -> Any:
 # ---------------------------------------------------------------------------
 
 _CHART_MAP: dict[str, Any] = {
-    "bar":       _build_bar,
-    "line":      _build_line,
-    "scatter":   _build_scatter,
-    "pie":       _build_pie,
+    "bar": _build_bar,
+    "line": _build_line,
+    "scatter": _build_scatter,
+    "pie": _build_pie,
     "histogram": _build_histogram,
-    "box":       _build_box,
-    "area":      _build_area,
-    "heatmap":   _build_heatmap,
-    "violin":    _build_violin,
-    "funnel":    _build_funnel,
+    "box": _build_box,
+    "area": _build_area,
+    "heatmap": _build_heatmap,
+    "violin": _build_violin,
+    "funnel": _build_funnel,
 }
 
 
@@ -241,8 +239,7 @@ def build_figure(df: Any, spec: ChartSpec) -> Any:
     builder = _CHART_MAP.get(spec.chart_type)
     if builder is None:
         raise ValueError(
-            f"Unknown chart_type: {spec.chart_type!r}. "
-            f"Supported: {sorted(_CHART_MAP)}"
+            f"Unknown chart_type: {spec.chart_type!r}. Supported: {sorted(_CHART_MAP)}"
         )
     return builder(px, df, spec)
 
@@ -285,7 +282,8 @@ def infer_spec(df: Any, pd_module: Any) -> ChartSpec | None:
 
     numeric_cols = [c for c in cols if pd.api.types.is_numeric_dtype(dtypes[c])]
     cat_cols = [
-        c for c in cols
+        c
+        for c in cols
         if pd.api.types.is_string_dtype(dtypes[c]) or pd.api.types.is_object_dtype(dtypes[c])
     ]
     date_cols = [c for c in cols if pd.api.types.is_datetime64_any_dtype(dtypes[c])]

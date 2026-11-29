@@ -27,9 +27,7 @@ class _FakeAdapter:
                 content=None,
                 parsed=None,
                 finish_reason=FinishReason.TOOL_CALL,
-                tool_calls=[
-                    ToolCallResult(name="calculate", arguments={"expression": "12 * 8"})
-                ],
+                tool_calls=[ToolCallResult(name="calculate", arguments={"expression": "12 * 8"})],
             )
         return LLMResponse(content="12 * 8 = 96", parsed=None)
 

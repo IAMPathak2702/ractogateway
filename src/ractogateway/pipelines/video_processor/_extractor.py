@@ -24,6 +24,7 @@ from ._models import DeduplicationMethod, FrameEntry
 def _require_cv2():  # type: ignore[return]
     try:
         import cv2
+
         return cv2
     except ImportError as exc:
         raise ImportError(
@@ -35,6 +36,7 @@ def _require_cv2():  # type: ignore[return]
 def _require_imagehash():  # type: ignore[return]
     try:
         import imagehash
+
         return imagehash
     except ImportError as exc:
         raise ImportError(
@@ -46,6 +48,7 @@ def _require_imagehash():  # type: ignore[return]
 def _require_pil():  # type: ignore[return]
     try:
         from PIL import Image
+
         return Image
     except ImportError as exc:
         raise ImportError(
@@ -57,6 +60,7 @@ def _require_pil():  # type: ignore[return]
 def _require_skimage():  # type: ignore[return]
     try:
         from skimage.metrics import structural_similarity
+
         return structural_similarity
     except ImportError as exc:
         raise ImportError(
@@ -68,6 +72,7 @@ def _require_skimage():  # type: ignore[return]
 def _require_numpy():  # type: ignore[return]
     try:
         import numpy as np
+
         return np
     except ImportError as exc:
         raise ImportError(
@@ -118,9 +123,7 @@ def _extract_worker(
     native_fps: float = cap.get(cv2.CAP_PROP_FPS) or 25.0
     step = max(1, round(native_fps / target_fps))
     encode_ext = ".jpg" if frame_format.upper() == "JPEG" else ".png"
-    encode_params: list[int] = (
-        [cv2.IMWRITE_JPEG_QUALITY, 85] if encode_ext == ".jpg" else []
-    )
+    encode_params: list[int] = [cv2.IMWRITE_JPEG_QUALITY, 85] if encode_ext == ".jpg" else []
 
     results: list[tuple[int, float, bytes]] = []
     frame_idx = 0
@@ -222,16 +225,10 @@ def extract_frames_window(
     native_fps: float = cap.get(cv2.CAP_PROP_FPS) or 25.0
     step = max(1, round(native_fps / fps))
     encode_ext = ".jpg" if frame_format.upper() == "JPEG" else ".png"
-    encode_params: list[int] = (
-        [cv2.IMWRITE_JPEG_QUALITY, 85] if encode_ext == ".jpg" else []
-    )
+    encode_params: list[int] = [cv2.IMWRITE_JPEG_QUALITY, 85] if encode_ext == ".jpg" else []
 
     start_frame = max(0, int(start_time_seconds * native_fps))
-    end_frame = (
-        int(end_time_seconds * native_fps)
-        if end_time_seconds is not None
-        else None
-    )
+    end_frame = int(end_time_seconds * native_fps) if end_time_seconds is not None else None
 
     cap.set(cv2.CAP_PROP_POS_FRAMES, float(start_frame))
 
@@ -342,8 +339,8 @@ def _ssim_similarity(img_bytes_a: bytes, img_bytes_b: bytes) -> float:
 
     # Resize to same shape if needed
     if img_a.shape != img_b.shape:
-        pil_b = pil.open(io.BytesIO(img_bytes_b)).convert("L").resize(
-            (img_a.shape[1], img_a.shape[0])
+        pil_b = (
+            pil.open(io.BytesIO(img_bytes_b)).convert("L").resize((img_a.shape[1], img_a.shape[0]))
         )
         img_b = np.array(pil_b)
 

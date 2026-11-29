@@ -160,9 +160,7 @@ class SpreadsheetReader(BaseReader):
 
     def _read_xlsx_bytes(self, data: bytes, source_label: str) -> Document:
         openpyxl = _require_openpyxl()
-        wb = openpyxl.load_workbook(
-            io.BytesIO(data), read_only=True, data_only=True
-        )
+        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         sheet_names = list(wb.sheetnames)
         sections, total_rows = self._parse_xlsx_workbook(wb)
         wb.close()

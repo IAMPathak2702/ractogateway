@@ -210,10 +210,13 @@ class TestOpenAIKitHistory:
         mock_client = MagicMock()
         mock_client.chat.completions.create.side_effect = _fake_create
 
-        with patch(
-            "ractogateway.adapters.openai_kit.OpenAILLMKit._make_client",
-            return_value=mock_client,
-        ), pytest.raises(RuntimeError):
+        with (
+            patch(
+                "ractogateway.adapters.openai_kit.OpenAILLMKit._make_client",
+                return_value=mock_client,
+            ),
+            pytest.raises(RuntimeError),
+        ):
             kit.chat(_alex_config())
 
         assert captured, "API was never called"

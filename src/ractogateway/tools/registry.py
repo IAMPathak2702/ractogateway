@@ -274,9 +274,7 @@ def tool(
     if fn is not None and not callable(fn):
         maybe_registry = fn
         if not isinstance(maybe_registry, ToolRegistry):
-            raise TypeError(
-                "tool() first argument must be a callable or ToolRegistry instance."
-            )
+            raise TypeError("tool() first argument must be a callable or ToolRegistry instance.")
         if bound_registry is not None and maybe_registry is not bound_registry:
             raise TypeError(
                 "tool() received different registries via positional and keyword args."

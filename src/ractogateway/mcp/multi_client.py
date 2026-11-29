@@ -113,9 +113,7 @@ class MCPMultiClient:
 
         # Open all clients in sequence (each is itself a context manager).
         for idx, config in enumerate(self._configs):
-            client = await self._exit_stack.enter_async_context(
-                RactoMCPClient(config)
-            )
+            client = await self._exit_stack.enter_async_context(RactoMCPClient(config))
             self._clients.append(client)
 
             # Fetch and merge tool schemas from this server.
@@ -127,8 +125,7 @@ class MCPMultiClient:
                     merged_schema: ToolSchema = ToolSchema(
                         name=raw_schema.name,
                         description=(
-                            f"{raw_schema.description} "
-                            f"[overrides server#{prev_idx}]"
+                            f"{raw_schema.description} [overrides server#{prev_idx}]"
                         ).strip(),
                         parameters=raw_schema.parameters,
                     )
@@ -200,10 +197,7 @@ class MCPMultiClient:
         """
         self._require_connected()
         if name not in self._tool_server_idx:
-            raise KeyError(
-                f"Unknown tool {name!r}. "
-                f"Available: {sorted(self._tool_server_idx)}"
-            )
+            raise KeyError(f"Unknown tool {name!r}. Available: {sorted(self._tool_server_idx)}")
         idx = self._tool_server_idx[name]
         client = self._clients[idx]
         return await client.call_tool(name, arguments)
@@ -300,7 +294,4 @@ class MCPMultiClient:
         return name in self._schemas
 
     def __repr__(self) -> str:
-        return (
-            f"MCPMultiClient(servers={self.server_count}, "
-            f"tools={len(self)})"
-        )
+        return f"MCPMultiClient(servers={self.server_count}, tools={len(self)})"

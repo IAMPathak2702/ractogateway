@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from ractogateway._model_caps import gemini_thinking_level, gemini_uses_thinking_level
 from ractogateway.adapters.base import (
     BaseLLMAdapter,
     ChatTurn,
@@ -47,9 +48,7 @@ def build_google_contents(
 
     files = attachments or []
     image_parts: list[Any] = [
-        types.Part.from_bytes(data=f.data, mime_type=f.mime_type)
-        for f in files
-        if f.is_image
+        types.Part.from_bytes(data=f.data, mime_type=f.mime_type) for f in files if f.is_image
     ]
 
     if not history and not image_parts:
@@ -288,16 +287,29 @@ class GoogleLLMKit(BaseLLMAdapter):
     ) -> dict[str, Any]:
         native_thinking = bool(kwargs.pop("native_thinking", False))
         thinking_budget = int(kwargs.pop("thinking_budget", 10000))
+        effort = kwargs.pop("reasoning_effort", None)
         config: dict[str, Any] = {
             "temperature": temperature,
             "max_output_tokens": max_tokens,
         }
+        thinking_cfg: dict[str, Any] = {}
+        if gemini_uses_thinking_level(self.model):
+            # Gemini 3+: thinking_level. Sending thinking_budget too is a 400.
+            level = gemini_thinking_level(effort)
+            if level is not None:
+                thinking_cfg["thinking_level"] = level
+        elif native_thinking:
+            thinking_cfg["thinking_budget"] = thinking_budget
         if native_thinking:
+            # Without include_thoughts Gemini never returns thought parts.
+            thinking_cfg["include_thoughts"] = True
+        if thinking_cfg:
             try:
                 from google.genai import types as _gt
-                config["thinking_config"] = _gt.ThinkingConfig(thinking_budget=thinking_budget)
-            except (AttributeError, ImportError):
-                config["thinking_config"] = {"thinking_budget": thinking_budget}
+
+                config["thinking_config"] = _gt.ThinkingConfig(**thinking_cfg)
+            except (AttributeError, ImportError, TypeError):
+                config["thinking_config"] = thinking_cfg
         if tools and len(tools) > 0:
             config["tools"] = self.translate_tools(tools)
         config.update(kwargs)

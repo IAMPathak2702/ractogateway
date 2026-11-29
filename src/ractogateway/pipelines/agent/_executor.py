@@ -108,8 +108,7 @@ class ToolExecutor:
         """
         if tool_name not in self._tools:
             return (
-                f"ERROR: Unknown tool '{tool_name}'. "
-                f"Available: {', '.join(self.names)}",
+                f"ERROR: Unknown tool '{tool_name}'. Available: {', '.join(self.names)}",
                 0.0,
             )
         t0 = time.perf_counter()
@@ -128,9 +127,7 @@ class ToolExecutor:
 
     # ── Async execution ───────────────────────────────────────────────────────
 
-    async def aexecute(
-        self, tool_name: str, tool_input: dict[str, Any]
-    ) -> tuple[str, float]:
+    async def aexecute(self, tool_name: str, tool_input: dict[str, Any]) -> tuple[str, float]:
         """Execute *tool_name* asynchronously, retrying up to *max_retries* times on exception.
 
         Async callables are awaited directly; sync callables run in the
@@ -143,8 +140,7 @@ class ToolExecutor:
         """
         if tool_name not in self._tools:
             return (
-                f"ERROR: Unknown tool '{tool_name}'. "
-                f"Available: {', '.join(self.names)}",
+                f"ERROR: Unknown tool '{tool_name}'. Available: {', '.join(self.names)}",
                 0.0,
             )
         fn = self._tools[tool_name]
@@ -156,9 +152,7 @@ class ToolExecutor:
                     result = await fn(**tool_input)
                 else:
                     loop = asyncio.get_event_loop()
-                    result = await loop.run_in_executor(
-                        None, functools.partial(fn, **tool_input)
-                    )
+                    result = await loop.run_in_executor(None, functools.partial(fn, **tool_input))
                 obs = _truncate(str(result) if result is not None else "OK (no output)")
                 return obs, (time.perf_counter() - t0) * 1000.0
             except Exception as exc:
@@ -214,16 +208,12 @@ def make_rag_tool(rag_pipeline: Any) -> tuple[str, Callable]:  # type: ignore[ty
         """Search the knowledge base for information relevant to the query."""
         result = rag_pipeline.search(query)
         # Support RetrievalResult.chunks or plain list
-        chunks = (
-            getattr(result, "chunks", None) or getattr(result, "results", None) or []
-        )
+        chunks = getattr(result, "chunks", None) or getattr(result, "results", None) or []
         if chunks:
             parts = []
             for i, chunk in enumerate(chunks[:5], 1):
                 text = (
-                    getattr(chunk, "text", None)
-                    or getattr(chunk, "content", None)
-                    or str(chunk)
+                    getattr(chunk, "text", None) or getattr(chunk, "content", None) or str(chunk)
                 )
                 parts.append(f"[Result {i}] {text}")
             return "\n\n".join(parts)
@@ -238,16 +228,12 @@ def make_rag_tool_async(rag_pipeline: Any) -> tuple[str, Callable]:  # type: ign
     async def rag_search(query: str) -> str:
         """Search the knowledge base for information relevant to the query."""
         result = await rag_pipeline.asearch(query)
-        chunks = (
-            getattr(result, "chunks", None) or getattr(result, "results", None) or []
-        )
+        chunks = getattr(result, "chunks", None) or getattr(result, "results", None) or []
         if chunks:
             parts = []
             for i, chunk in enumerate(chunks[:5], 1):
                 text = (
-                    getattr(chunk, "text", None)
-                    or getattr(chunk, "content", None)
-                    or str(chunk)
+                    getattr(chunk, "text", None) or getattr(chunk, "content", None) or str(chunk)
                 )
                 parts.append(f"[Result {i}] {text}")
             return "\n\n".join(parts)
@@ -269,27 +255,43 @@ def make_sql_tool(sql_pipeline: Any) -> tuple[str, Callable]:  # type: ignore[ty
     return "sql_query", sql_query
 
 
-def make_http_tool() -> tuple[str, Callable]:  # type: ignore[type-arg]
+def make_http_tool(
+    *,
+    allow_private: bool | None = None,
+    max_bytes: int = 2_000_000,
+    timeout: float = 15.0,
+) -> tuple[str, Callable]:  # type: ignore[type-arg]
     """Return an ``http_get`` tool that fetches URL content via httpx.
+
+    The URL is chosen by the model — and therefore potentially by a
+    prompt-injection payload — so the tool is SSRF-hardened: only http(s),
+    no private / loopback / link-local (cloud metadata) targets, every
+    redirect hop re-validated, and the body capped at *max_bytes*.
+    Pass ``allow_private=True`` (or set ``RACTOGATEWAY_ALLOW_PRIVATE_URLS=1``)
+    to reach intranet hosts deliberately.
 
     Requires ``httpx``:  ``pip install ractogateway[pipelines-agent-http]``
     """
+    from ractogateway import _security
 
     def http_get(url: str) -> str:
         """Fetch the text content of a URL (returns up to 4000 chars)."""
         try:
-            import httpx
+            import httpx  # noqa: F401
         except ImportError as exc:
             raise ImportError(
                 "httpx is required for http_get tool. "
                 "Install with: pip install ractogateway[pipelines-agent-http]"
             ) from exc
         try:
-            resp = httpx.get(url, timeout=15, follow_redirects=True)
-            resp.raise_for_status()
-            return _truncate(resp.text)
+            text = _security.safe_http_get(
+                url, max_bytes=max_bytes, timeout=timeout, allow_private=allow_private
+            )
+            return _truncate(text)
+        except _security.UnsafeURLError as exc:
+            return f"Blocked URL: {exc}"
         except Exception as exc:
-            return f"HTTP error: {exc}"
+            return f"HTTP error: {type(exc).__name__}: {exc}"
 
     return "http_get", http_get
 

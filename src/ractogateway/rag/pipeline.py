@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from ractogateway._models.chat import ChatConfig
+from ractogateway._security import iter_files_within
 from ractogateway.adapters.base import LLMResponse
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.rag._models.document import Chunk, Document
@@ -106,9 +107,7 @@ class RactoRAG:
         default_prompt: RactoPrompt | None = None,
     ) -> None:
         if vector_store is not None and store is not None:
-            raise TypeError(
-                "Pass only one of 'vector_store' or legacy alias 'store', not both."
-            )
+            raise TypeError("Pass only one of 'vector_store' or legacy alias 'store', not both.")
         resolved_store = vector_store if vector_store is not None else store
         if resolved_store is None:
             raise TypeError(
@@ -177,7 +176,7 @@ class RactoRAG:
         """
         root = Path(directory)
         all_chunks: list[Chunk] = []
-        for file_path in root.glob(pattern):
+        for file_path in iter_files_within(root, pattern):
             if not file_path.is_file():
                 continue
             if file_path.suffix.lower() not in self._reader_registry.supported_extensions:
@@ -228,7 +227,7 @@ class RactoRAG:
         """Async variant of :meth:`ingest_dir`."""
         root = Path(directory)
         tasks = []
-        for file_path in root.glob(pattern):
+        for file_path in iter_files_within(root, pattern):
             if not file_path.is_file():
                 continue
             if file_path.suffix.lower() not in self._reader_registry.supported_extensions:

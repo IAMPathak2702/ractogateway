@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from ractogateway._model_caps import ReasoningEffort
 from ractogateway.prompts.engine import RactoFile, RactoPrompt
 from ractogateway.tools.registry import ToolRegistry
 
@@ -210,9 +211,9 @@ class ChatConfig(BaseModel):
             "base-64 payload; the model sees the raw encoding, not parsed data. "
             "Pre-convert spreadsheets to CSV.\n\n"
             "**Google Gemini** (``inline_data`` parts):\n"
-            "  - Text (CSV, TXT) → ``{\"text\": decoded_content}`` part.\n"
+            '  - Text (CSV, TXT) → ``{"text": decoded_content}`` part.\n'
             "  - All other files (images, PDFs, XLSX, audio, video) → "
-            "``{\"inline_data\": {\"mime_type\": ..., \"data\": base64}}`` part; "
+            '``{"inline_data": {"mime_type": ..., "data": base64}}`` part; '
             "Gemini 2.x supports images, PDFs, audio (MP3/WAV), video (MP4), "
             "and spreadsheets (XLSX) natively.\n\n"
             "**Ollama** (``images`` list on the message):\n"
@@ -250,20 +251,26 @@ class ChatConfig(BaseModel):
             "Enable native model-level extended thinking / reasoning output. "
             "The model's actual reasoning process is returned alongside the answer. "
             "\n\n"
-            "**Anthropic** (``claude-3-7-sonnet-20250219`` and later): "
-            "Adds a ``thinking`` content block before the answer; temperature is "
-            "automatically forced to 1 as required by the API. "
+            "**Anthropic**: Claude Opus/Sonnet 4.6+ and all Claude 5 / Fable models use "
+            "adaptive thinking (``thinking={'type': 'adaptive'}``) — ``thinking_budget`` "
+            "is ignored there and sampling params (``temperature``) are dropped "
+            "automatically because those models reject them. Older models (Haiku 4.5, "
+            "Sonnet 4.5, ...) use ``budget_tokens`` with temperature forced to 1. "
             "Thinking text streams in ``StreamChunk.delta.thinking`` / "
             "``StreamChunk.accumulated_thinking``; non-streaming responses expose "
             "it in ``LLMResponse.thinking``. "
             "\n\n"
-            "**Google** (``gemini-2.5-pro``, ``gemini-2.0-flash-thinking-exp``): "
-            "Thought parts are separated from the answer and returned in the same "
-            "``thinking`` fields. "
+            "**Google**: Gemini 3+ uses ``thinking_level`` (from ``reasoning_effort``); "
+            "Gemini 2.5 uses ``thinking_budget``. Thought summaries are returned in "
+            "the same ``thinking`` fields. "
             "\n\n"
-            "**OpenAI** (``o1``, ``o3``, ``o3-mini``): Reasoning happens internally; "
+            "**OpenAI** (o-series, GPT-5+): Reasoning happens internally; "
             "no reasoning text is exposed but ``LLMResponse.usage[reasoning_tokens]`` "
             "shows how many tokens were consumed. "
+            "\n\n"
+            "**Amazon Bedrock**: Claude models get the Anthropic behaviour via "
+            "``additionalModelRequestFields``; reasoning text is returned when the "
+            "model emits ``reasoningContent`` blocks. "
             "\n\n"
             "Use ``thinking_budget`` to control reasoning token spend."
         ),
@@ -278,6 +285,18 @@ class ChatConfig(BaseModel):
             "Anthropic: 1024-100000 (recommended >= 1024). "
             "Google: set to a positive integer; the model respects it as a soft cap. "
             "Must be greater than 0."
+        ),
+    )
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None,
+        description=(
+            "Provider-neutral reasoning depth: ``'minimal'``, ``'low'``, ``'medium'``, "
+            "``'high'``, ``'xhigh'``, ``'max'``. ``None`` (default) leaves the model's "
+            "own default. Mapped per provider: Anthropic → ``output_config.effort`` "
+            "(4.5+ Opus, 4.6+, Claude 5); OpenAI reasoning models → "
+            "``reasoning_effort`` (``max`` → ``xhigh``); Gemini 3+ → "
+            "``thinking_level``. Ignored by models without an effort control. "
+            "Works independently of ``native_thinking``."
         ),
     )
     extra: dict[str, Any] = Field(
