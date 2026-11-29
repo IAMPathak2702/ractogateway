@@ -10,12 +10,20 @@ Run with:
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+#: pHash dedup needs ``imagehash`` (``pip install ractogateway[pipelines-video]``),
+#: which the lightweight ``[dev]`` extra used by CI does not install.
+requires_imagehash = pytest.mark.skipif(
+    importlib.util.find_spec("imagehash") is None,
+    reason="imagehash not installed (pip install ractogateway[pipelines-video])",
+)
 
 # ---------------------------------------------------------------------------
 # Module-level import helpers
@@ -1375,6 +1383,7 @@ class TestDeduplicateFramesFast:
         assert len(result) == 3
         assert all(hasattr(f, "kept") for f in result)
 
+    @requires_imagehash
     def test_phash_fast_path_keeps_first_always(self) -> None:
         """First frame is always kept regardless of similarity."""
         from ractogateway.pipelines.video_processor._extractor import (
@@ -1397,6 +1406,7 @@ class TestDeduplicateFramesFast:
         assert result[1].kept is False  # identical hash → high sim → discard
         assert result[2].kept is False
 
+    @requires_imagehash
     def test_phash_fast_path_keeps_distinct_frames(self) -> None:
         """Frames with maximally different hashes (XOR=64 bits) are all kept."""
         from ractogateway.pipelines.video_processor._extractor import (
@@ -1530,6 +1540,7 @@ class TestAsyncPipelineConcurrency:
     """Verify that _arun_pipeline runs transcription and analysis concurrently."""
 
     @pytest.mark.asyncio
+    @requires_imagehash
     async def test_arun_concurrent_stages_both_succeed(self, tmp_path: Path) -> None:
         """Both transcription and analysis complete without errors."""
         f = tmp_path / "v.mp4"
@@ -1576,6 +1587,7 @@ class TestAsyncPipelineConcurrency:
         mock_transcribe.assert_called_once()
 
     @pytest.mark.asyncio
+    @requires_imagehash
     async def test_arun_analysis_failure_is_nonfatal_in_safe_mode(self, tmp_path: Path) -> None:
         """Analysis failure in safe_mode yields stage_error but no exception."""
         f = tmp_path / "v.mp4"

@@ -385,7 +385,7 @@ def test_kit_duck_types_chat_config_object() -> None:
 
 
 def test_mail_kit_uses_local_llm_for_answer() -> None:
-    from datetime import UTC, datetime
+    from datetime import datetime, timezone
 
     from ractogateway.mail import (
         GmailConnector,
@@ -402,7 +402,7 @@ def test_mail_kit_uses_local_llm_for_answer() -> None:
             mailbox="INBOX",
             subject="Invoice INV-999 outstanding",
             sender=MailAddress(email="vendor@example.com", name="Vendor"),
-            sent_at=datetime(2024, 3, 1, 9, 0, tzinfo=UTC),
+            sent_at=datetime(2024, 3, 1, 9, 0, tzinfo=timezone.utc),
             body_text="Invoice INV-999 for Rs. 75,000 is still outstanding. Please pay.",
         )
     ]

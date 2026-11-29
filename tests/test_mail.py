@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -58,7 +58,7 @@ def _build_mail() -> RactoMailKit:
             connector_id="gmail",
             subject="Invoice dispute INV-2024-447",
             sender="mehta@example.com",
-            sent_at=datetime(2024, 2, 20, 10, 0, tzinfo=UTC),
+            sent_at=datetime(2024, 2, 20, 10, 0, tzinfo=timezone.utc),
             body_text=(
                 "Mehta raised a GST dispute on invoice INV-2024-447 for Rs. 118,200. "
                 "Please review the 18 percent calculation."
@@ -78,7 +78,7 @@ def _build_mail() -> RactoMailKit:
             connector_id="gmail",
             subject="Weekly vendor complaints",
             sender="ops@example.com",
-            sent_at=datetime(2024, 2, 22, 9, 0, tzinfo=UTC),
+            sent_at=datetime(2024, 2, 22, 9, 0, tzinfo=timezone.utc),
             body_text="Complaint summary: Mehta delivery delay and GST mismatch.",
             labels=["complaint"],
         ),
@@ -90,7 +90,7 @@ def _build_mail() -> RactoMailKit:
             connector_id="imap",
             subject="Diwali pricing promise",
             sender="sales@example.com",
-            sent_at=datetime(2023, 11, 2, 9, 30, tzinfo=UTC),
+            sent_at=datetime(2023, 11, 2, 9, 30, tzinfo=timezone.utc),
             body_text="Vendor promised a seasonal discount before Diwali.",
             labels=["sales"],
         ),
@@ -100,7 +100,7 @@ def _build_mail() -> RactoMailKit:
             connector_id="imap",
             subject="Meeting follow-up",
             sender="ceo@example.com",
-            sent_at=datetime(2024, 2, 24, 11, 0, tzinfo=UTC),
+            sent_at=datetime(2024, 2, 24, 11, 0, tzinfo=timezone.utc),
             body_text="Schedule a meeting next week to resolve the invoice issue.",
             labels=["meeting"],
         ),
@@ -160,7 +160,7 @@ def test_privacy_redaction_and_verbatim_mode() -> None:
         connector_id="mock",
         subject="Vendor KYC",
         sender="finance@example.com",
-        sent_at=datetime(2024, 3, 1, 8, 0, tzinfo=UTC),
+        sent_at=datetime(2024, 3, 1, 8, 0, tzinfo=timezone.utc),
         body_text=("PAN AABCM1234D and email vendor@example.com were shared for onboarding."),
     )
     mail = RactoMailKit(
@@ -242,7 +242,7 @@ async def test_async_sync_and_aask_work() -> None:
                 connector_id="mock",
                 subject="Async invoice",
                 sender="async@example.com",
-                sent_at=datetime(2024, 2, 1, 10, 0, tzinfo=UTC),
+                sent_at=datetime(2024, 2, 1, 10, 0, tzinfo=timezone.utc),
                 body_text="Async invoice reminder for Rs. 50,000.",
             )
         ]
@@ -266,7 +266,7 @@ def test_thread_reconstruction_with_sentiment_arc() -> None:
                 connector_id="mock",
                 subject="Invoice Discussion",
                 sender="alice@example.com",
-                sent_at=datetime(2024, 3, 1, 9, 0, tzinfo=UTC),
+                sent_at=datetime(2024, 3, 1, 9, 0, tzinfo=timezone.utc),
                 body_text=(
                     "Hi, I will send the invoice by end of week. "
                     "Please confirm receipt. Best regards, Alice"
@@ -278,7 +278,7 @@ def test_thread_reconstruction_with_sentiment_arc() -> None:
                 connector_id="mock",
                 subject="Re: Invoice Discussion",
                 sender="bob@example.com",
-                sent_at=datetime(2024, 3, 2, 10, 0, tzinfo=UTC),
+                sent_at=datetime(2024, 3, 2, 10, 0, tzinfo=timezone.utc),
                 body_text=(
                     "Thank you Alice, we agreed to the revised amount. "
                     "Please proceed with the invoice."
@@ -311,7 +311,7 @@ def test_commitment_detection() -> None:
                 connector_id="mock",
                 subject="Delivery Promise",
                 sender="vendor@example.com",
-                sent_at=datetime(2024, 3, 5, 9, 0, tzinfo=UTC),
+                sent_at=datetime(2024, 3, 5, 9, 0, tzinfo=timezone.utc),
                 body_text=(
                     "I will send the goods by Friday. We'll follow up with the tracking number."
                 ),
@@ -336,7 +336,7 @@ def test_unanswered_detection() -> None:
         connector_id="mock",
         subject="Pending query",
         sender="client@example.com",
-        sent_at=datetime(2023, 1, 1, 9, 0, tzinfo=UTC),
+        sent_at=datetime(2023, 1, 1, 9, 0, tzinfo=timezone.utc),
         body_text="Please let me know the status.",
     )
     connector = MockMailConnector(messages=[old_message])
@@ -371,7 +371,7 @@ def test_negotiation_tracking_detects_rounds() -> None:
                 connector_id="mock",
                 subject="Price Negotiation",
                 sender="buyer@example.com",
-                sent_at=datetime(2024, 4, 1, 9, 0, tzinfo=UTC),
+                sent_at=datetime(2024, 4, 1, 9, 0, tzinfo=timezone.utc),
                 body_text="We'd like to offer Rs. 50,000 for the contract.",
             ),
             _message(
@@ -380,7 +380,7 @@ def test_negotiation_tracking_detects_rounds() -> None:
                 connector_id="mock",
                 subject="Re: Price Negotiation",
                 sender="seller@example.com",
-                sent_at=datetime(2024, 4, 2, 10, 0, tzinfo=UTC),
+                sent_at=datetime(2024, 4, 2, 10, 0, tzinfo=timezone.utc),
                 body_text="Counter proposal: Rs. 65,000 is our final price.",
             ),
         ]
@@ -406,7 +406,7 @@ def test_sentiment_timeline_builds_arc() -> None:
                 connector_id="mock",
                 subject="Happy email",
                 sender="contact@example.com",
-                sent_at=datetime(2024, 5, 1, 9, 0, tzinfo=UTC),
+                sent_at=datetime(2024, 5, 1, 9, 0, tzinfo=timezone.utc),
                 body_text="Thank you, this is excellent! We are very satisfied.",
             ),
             _message(
@@ -415,7 +415,7 @@ def test_sentiment_timeline_builds_arc() -> None:
                 connector_id="mock",
                 subject="Complaint email",
                 sender="contact@example.com",
-                sent_at=datetime(2024, 5, 5, 9, 0, tzinfo=UTC),
+                sent_at=datetime(2024, 5, 5, 9, 0, tzinfo=timezone.utc),
                 body_text="There is a serious problem and we are very disappointed.",
             ),
         ]
@@ -452,7 +452,7 @@ def test_spam_filter_blocks_blacklisted_sender() -> None:
         connector_id="mock",
         subject="Buy now!",
         sender="spammer@spam.com",
-        sent_at=datetime(2024, 1, 1, 9, 0, tzinfo=UTC),
+        sent_at=datetime(2024, 1, 1, 9, 0, tzinfo=timezone.utc),
         body_text="Click here to unsubscribe from this promotional newsletter.",
     )
     clean_msg = _message(
@@ -461,7 +461,7 @@ def test_spam_filter_blocks_blacklisted_sender() -> None:
         connector_id="mock",
         subject="Regular email",
         sender="clean@example.com",
-        sent_at=datetime(2024, 1, 1, 10, 0, tzinfo=UTC),
+        sent_at=datetime(2024, 1, 1, 10, 0, tzinfo=timezone.utc),
         body_text="Here is the quarterly report.",
     )
     connector = MockMailConnector(messages=[spam_msg, clean_msg])
@@ -489,7 +489,7 @@ def test_security_audit_log_records_operations() -> None:
                 connector_id="mock",
                 subject="Secure email",
                 sender="user@example.com",
-                sent_at=datetime(2024, 1, 1, 9, 0, tzinfo=UTC),
+                sent_at=datetime(2024, 1, 1, 9, 0, tzinfo=timezone.utc),
                 body_text="Internal confidential content.",
             )
         ]
@@ -516,7 +516,7 @@ def test_right_to_forget_removes_messages() -> None:
                 connector_id="mock",
                 subject="GDPR request",
                 sender="delete_me@example.com",
-                sent_at=datetime(2024, 1, 1, 9, 0, tzinfo=UTC),
+                sent_at=datetime(2024, 1, 1, 9, 0, tzinfo=timezone.utc),
                 body_text="Please delete my data.",
             ),
             _message(
@@ -525,7 +525,7 @@ def test_right_to_forget_removes_messages() -> None:
                 connector_id="mock",
                 subject="Keep this",
                 sender="keep@example.com",
-                sent_at=datetime(2024, 1, 2, 9, 0, tzinfo=UTC),
+                sent_at=datetime(2024, 1, 2, 9, 0, tzinfo=timezone.utc),
                 body_text="This email should remain.",
             ),
         ]
@@ -563,7 +563,7 @@ def test_html_table_extraction() -> None:
                 connector_id="mock",
                 subject="Invoice Table",
                 sender="billing@example.com",
-                sent_at=datetime(2024, 3, 1, 9, 0, tzinfo=UTC),
+                sent_at=datetime(2024, 3, 1, 9, 0, tzinfo=timezone.utc),
                 body_text=(
                     "<table><tr><th>Item</th><th>Amount</th></tr>"
                     "<tr><td>GST</td><td>18,000</td></tr>"
@@ -647,7 +647,7 @@ def test_commitment_and_unanswered_in_daily_briefing() -> None:
         connector_id="mock",
         subject="Old unanswered",
         sender="client@example.com",
-        sent_at=datetime(2023, 6, 1, 9, 0, tzinfo=UTC),
+        sent_at=datetime(2023, 6, 1, 9, 0, tzinfo=timezone.utc),
         body_text="We'll deliver the report by Friday.",
     )
     connector = MockMailConnector(messages=[old])
