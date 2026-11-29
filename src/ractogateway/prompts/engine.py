@@ -12,13 +12,17 @@ The ``RactoPrompt`` model enforces the RACTO principle:
 from __future__ import annotations
 
 import base64
+import difflib
 import json
 import mimetypes
+import operator
 import textwrap
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Union, cast
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from typing_extensions import Self
 
 # ---------------------------------------------------------------------------
 # Sentinel for "no default"
@@ -339,6 +343,29 @@ def _render_output_block(output_format: str | type[BaseModel]) -> str:
 # ---------------------------------------------------------------------------
 
 
+class PromptLockedError(RuntimeError):
+    """Raised when a locked :class:`RactoPrompt` is modified in place."""
+
+
+#: Common wrong field names → the real RactoPrompt field.
+_FIELD_ALIASES: dict[str, str] = {
+    "output": "output_format",
+    "format": "output_format",
+    "response_format": "output_format",
+    "instructions": "aim",
+    "goal": "aim",
+    "task": "aim",
+    "constraint": "constraints",
+    "rules": "constraints",
+    "persona": "role",
+    "style": "tone",
+    "example": "examples",
+}
+
+#: Text fields that must be non-blank strings.
+_REQUIRED_TEXT_FIELDS: frozenset[str] = frozenset({"role", "aim", "tone"})
+
+
 class RactoPrompt(BaseModel):
     """A strictly validated RACTO prompt definition.
 
@@ -420,6 +447,35 @@ class RactoPrompt(BaseModel):
     # Allow arbitrary types so that `type[BaseModel]` passes validation.
     model_config = {"arbitrary_types_allowed": True}
 
+    _locked: bool = PrivateAttr(default=False)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        private = getattr(self, "__pydantic_private__", None) or {}
+        if private.get("_locked") and name in type(self).model_fields:
+            raise PromptLockedError(
+                f"Cannot set {name!r}: this RactoPrompt is locked. Use the "
+                "copy-returning with_*() methods / copy_prompt(), or call unlock()."
+            )
+        super().__setattr__(name, value)
+
+    # ------------------------------------------------------------------
+    # Locking (protect shared prompts from accidental in-place edits)
+    # ------------------------------------------------------------------
+
+    def lock(self) -> Self:
+        """Make this prompt read-only; in-place edits raise :class:`PromptLockedError`."""
+        self._locked = True
+        return self
+
+    def unlock(self) -> Self:
+        """Re-enable in-place edits."""
+        self._locked = False
+        return self
+
+    @property
+    def is_locked(self) -> bool:
+        return self._locked
+
     # ------------------------------------------------------------------
     # Validators
     # ------------------------------------------------------------------
@@ -457,6 +513,481 @@ class RactoPrompt(BaseModel):
                         f"examples[{idx}] must contain both 'input' and "
                         f"'output' keys. Got: {sorted(ex.keys())}"
                     )
+        return self
+
+    # ------------------------------------------------------------------
+    # Dynamic constraint editing
+    # ------------------------------------------------------------------
+    #
+    # Design notes (edge cases handled):
+    #
+    # * Every mutator *rebinds* ``self.constraints`` to a fresh list instead of
+    #   mutating the existing one in place.  ``model_copy()`` is shallow, so two
+    #   prompts produced by it share the same list object — in-place mutation
+    #   would silently leak edits into the "other" prompt.
+    # * Bulk operations validate everything first and apply atomically; a bad
+    #   item leaves the prompt untouched.
+    # * Indices follow Python list semantics (negative indices allowed) but are
+    #   bounds-checked — ``list.insert`` silently clamps, we raise instead.
+    # * ``bool`` is rejected as an index (``True`` is an ``int`` in Python and
+    #   ``drop_constraint(True)`` is almost always a bug).
+    # * A RACTO prompt must always keep at least one constraint.
+    # * Duplicates (case/whitespace-insensitive) are skipped by default so
+    #   conditional code that re-adds the same rule on every call is idempotent.
+    # * ``when=`` accepts a bool or a zero-arg callable for conditional edits.
+
+    @staticmethod
+    def _check_when(when: bool | Callable[[], bool]) -> bool:
+        if callable(when):
+            return bool(when())
+        if not isinstance(when, bool):
+            raise TypeError(
+                f"'when' must be a bool or a zero-argument callable, got {type(when).__name__!r}."
+            )
+        return when
+
+    @staticmethod
+    def _clean_constraint(constraint: object) -> str:
+        if not isinstance(constraint, str):
+            raise TypeError(f"A constraint must be a str, got {type(constraint).__name__!r}.")
+        cleaned = constraint.strip()
+        if not cleaned:
+            raise ValueError("A constraint must be a non-empty, non-whitespace string.")
+        return cleaned
+
+    @staticmethod
+    def _constraint_key(constraint: str) -> str:
+        """Normalised form used for duplicate detection and lookup by text."""
+        return " ".join(constraint.split()).casefold()
+
+    @staticmethod
+    def _normalise_index(index: object, *, size: int, for_insert: bool = False) -> int:
+        # bool is an int subclass — reject it explicitly. operator.index() also
+        # accepts integer-likes such as numpy.int64.
+        try:
+            if isinstance(index, bool):
+                raise TypeError
+            pos = operator.index(index)  # type: ignore[arg-type]
+        except TypeError:
+            raise TypeError(
+                f"Constraint index must be an int, got {type(index).__name__!r}."
+            ) from None
+        upper = size if for_insert else size - 1
+        if not -size <= pos <= upper:
+            raise IndexError(
+                f"Constraint index {pos} is out of range for {size} constraint(s) "
+                f"(valid: {-size}..{upper})."
+            )
+        return pos + size if pos < 0 else pos
+
+    def _locate_constraint(self, target: int | str) -> int:
+        """Return the positive list index of *target* (an index or constraint text)."""
+        if isinstance(target, str):
+            key = self._constraint_key(self._clean_constraint(target))
+            for i, existing in enumerate(self.constraints):
+                if self._constraint_key(existing) == key:
+                    return i
+            raise ValueError(f"Constraint not found: {target!r}.")
+        return self._normalise_index(target, size=len(self.constraints))
+
+    def has_constraint(self, constraint: str) -> bool:
+        """Return ``True`` if *constraint* exists (case/whitespace-insensitive)."""
+        try:
+            self._locate_constraint(self._clean_constraint(constraint))
+        except ValueError:
+            return False
+        return True
+
+    def add_constraint(
+        self,
+        constraint: str,
+        *,
+        index: int | None = None,
+        when: bool | Callable[[], bool] = True,
+        allow_duplicate: bool = False,
+    ) -> Self:
+        """Add a constraint in place and return ``self`` (chainable).
+
+        Parameters
+        ----------
+        constraint:
+            The rule text. Leading/trailing whitespace is stripped.
+        index:
+            Insert position (list semantics, negatives allowed). ``None``
+            appends to the end.
+        when:
+            Condition gate — a bool or zero-arg callable. When falsy the call
+            is a no-op, which keeps conditional prompt building on one line.
+        allow_duplicate:
+            By default an equivalent constraint (case/whitespace-insensitive)
+            is not added twice. Set ``True`` to force it.
+
+        Examples
+        --------
+        >>> prompt.add_constraint("Cite sources.").add_constraint(
+        ...     "Answer in French.", when=user.locale == "fr"
+        ... )
+        """
+        if not self._check_when(when):
+            return self
+        cleaned = self._clean_constraint(constraint)
+        if not allow_duplicate and self.has_constraint(cleaned):
+            return self
+        items = list(self.constraints)
+        if index is None:
+            items.append(cleaned)
+        else:
+            items.insert(self._normalise_index(index, size=len(items), for_insert=True), cleaned)
+        self.constraints = items
+        return self
+
+    def add_constraints(
+        self,
+        constraints: Iterable[str],
+        *,
+        when: bool | Callable[[], bool] = True,
+        allow_duplicate: bool = False,
+    ) -> Self:
+        """Append several constraints atomically (all validated before any is added)."""
+        if isinstance(constraints, str):
+            raise TypeError(
+                "add_constraints() expects an iterable of strings, not a single str. "
+                "Use add_constraint() for one constraint."
+            )
+        if not self._check_when(when):
+            return self
+        cleaned = [self._clean_constraint(c) for c in constraints]
+        items = list(self.constraints)
+        seen = {self._constraint_key(c) for c in items}
+        for c in cleaned:
+            key = self._constraint_key(c)
+            if not allow_duplicate and key in seen:
+                continue
+            seen.add(key)
+            items.append(c)
+        self.constraints = items
+        return self
+
+    def drop_constraint(
+        self,
+        target: int | str,
+        *,
+        when: bool | Callable[[], bool] = True,
+        missing_ok: bool = False,
+    ) -> Self:
+        """Remove one constraint by list index or by its text; returns ``self``.
+
+        Parameters
+        ----------
+        target:
+            An ``int`` index (negatives allowed, like a list) or the
+            constraint text (matched case/whitespace-insensitively).
+        when:
+            Condition gate — a bool or zero-arg callable.
+        missing_ok:
+            When ``True`` an out-of-range index or unknown text is ignored
+            instead of raising.
+
+        Raises
+        ------
+        IndexError
+            Index out of range (unless *missing_ok*).
+        ValueError
+            Text not found (unless *missing_ok*), or the drop would leave the
+            prompt with zero constraints.
+        TypeError
+            *target* is neither ``int`` nor ``str`` (``bool`` is rejected).
+        """
+        if not self._check_when(when):
+            return self
+        try:
+            pos = self._locate_constraint(target)
+        except (IndexError, ValueError):
+            if missing_ok:
+                return self
+            raise
+        self._ensure_can_remove(1)
+        self.constraints = [c for i, c in enumerate(self.constraints) if i != pos]
+        return self
+
+    def drop_constraints(
+        self,
+        *targets: int | str,
+        when: bool | Callable[[], bool] = True,
+        missing_ok: bool = False,
+    ) -> Self:
+        """Remove several constraints atomically.
+
+        All targets are resolved against the *current* list before anything is
+        removed, so ``drop_constraints(0, 1)`` removes the first two original
+        constraints (no index shifting surprises). Targets that resolve to the
+        same item (e.g. ``0`` and ``-len``) are removed once.
+        """
+        if not self._check_when(when):
+            return self
+        positions: set[int] = set()
+        for t in targets:
+            try:
+                positions.add(self._locate_constraint(t))
+            except (IndexError, ValueError):
+                if not missing_ok:
+                    raise
+        if not positions:
+            return self
+        self._ensure_can_remove(len(positions))
+        self.constraints = [c for i, c in enumerate(self.constraints) if i not in positions]
+        return self
+
+    def pop_constraint(self, index: int = -1) -> str:
+        """Remove and return the constraint at *index* (default: last)."""
+        pos = self._normalise_index(index, size=len(self.constraints))
+        self._ensure_can_remove(1)
+        removed = self.constraints[pos]
+        self.constraints = [c for i, c in enumerate(self.constraints) if i != pos]
+        return removed
+
+    def replace_constraint(self, target: int | str, constraint: str) -> Self:
+        """Replace the constraint at *target* (index or text) with *constraint*."""
+        pos = self._locate_constraint(target)
+        cleaned = self._clean_constraint(constraint)
+        items = list(self.constraints)
+        items[pos] = cleaned
+        self.constraints = items
+        return self
+
+    def set_constraints(self, constraints: Iterable[str]) -> Self:
+        """Replace the whole constraint list atomically (must stay non-empty)."""
+        if isinstance(constraints, str):
+            raise TypeError("set_constraints() expects an iterable of strings, not a str.")
+        cleaned = [self._clean_constraint(c) for c in constraints]
+        if not cleaned:
+            raise ValueError("A RactoPrompt requires at least one constraint.")
+        self.constraints = cleaned
+        return self
+
+    def _ensure_can_remove(self, count: int) -> None:
+        if len(self.constraints) - count < 1:
+            raise ValueError(
+                "Cannot drop the last remaining constraint — a RactoPrompt requires at "
+                "least one. Use replace_constraint() or set_constraints() instead."
+            )
+
+    # --- whole-field editing (role / aim / tone / context / output ...) --
+
+    @classmethod
+    def _resolve_field_name(cls, name: str) -> str:
+        fields = cls.model_fields
+        if name in fields:
+            return name
+        hint = _FIELD_ALIASES.get(name) or next(
+            iter(difflib.get_close_matches(name, list(fields), n=1)), None
+        )
+        suggestion = f" Did you mean {hint!r}?" if hint else ""
+        raise AttributeError(
+            f"RactoPrompt has no field {name!r}.{suggestion} "
+            f"Valid fields: {', '.join(fields)}."
+        )
+
+    @staticmethod
+    def _precheck_value(name: str, value: Any) -> Any:
+        """Field-specific checks that give clearer errors than pydantic's."""
+        if name in _REQUIRED_TEXT_FIELDS:
+            if not isinstance(value, str):
+                raise TypeError(f"{name!r} must be a str, got {type(value).__name__!r}.")
+            if not value.strip():
+                raise ValueError(f"{name!r} must be a non-empty string.")
+            return value.strip()
+        if name == "context":
+            if value is None:
+                return None
+            if not isinstance(value, str):
+                raise TypeError(f"'context' must be a str or None, got {type(value).__name__!r}.")
+            return value.strip() or None  # blank context == no context
+        if name == "output_format":
+            if isinstance(value, BaseModel):
+                raise TypeError(
+                    "output_format expects a Pydantic model CLASS, not an instance. "
+                    f"Pass {type(value).__name__} instead of {type(value).__name__}(...)."
+                )
+            if isinstance(value, type):
+                if not issubclass(value, BaseModel):
+                    raise TypeError(
+                        f"output_format class must subclass pydantic.BaseModel, got {value!r}."
+                    )
+                return value
+            if not isinstance(value, str):
+                raise TypeError(
+                    "output_format must be a format keyword/description (str) or a "
+                    f"Pydantic BaseModel subclass, got {type(value).__name__!r}."
+                )
+            if not value.strip():
+                raise ValueError("output_format must be a non-empty string.")
+            return value.strip()
+        if name == "constraints":
+            if isinstance(value, str):
+                raise TypeError("'constraints' must be a list of strings, not a single str.")
+            return [RactoPrompt._clean_constraint(c) for c in value]
+        if name == "anti_hallucination" and not isinstance(value, bool):
+            raise TypeError("'anti_hallucination' must be a bool.")
+        return value
+
+    def update(self, *, when: bool | Callable[[], bool] = True, **changes: Any) -> Self:
+        """Atomically update one or more fields with full validation.
+
+        All model validators re-run on the merged result; if anything is
+        invalid nothing is changed. Unknown field names raise
+        :class:`AttributeError` with a suggestion.
+
+        >>> prompt.update(role="You are a SQL expert.", output_format=QueryPlan)
+        """
+        if not self._check_when(when) or not changes:
+            return self
+        resolved: dict[str, Any] = {}
+        for raw_name, value in changes.items():
+            name = self._resolve_field_name(raw_name)
+            resolved[name] = self._precheck_value(name, value)
+        data = {name: getattr(self, name) for name in type(self).model_fields}
+        data.update(resolved)
+        validated = type(self).model_validate(data)
+        for name in resolved:
+            setattr(self, name, getattr(validated, name))
+        return self
+
+    def with_updates(self, *, when: bool | Callable[[], bool] = True, **changes: Any) -> Self:
+        """Copy-returning variant of :meth:`update`; ``self`` is untouched."""
+        return self.copy_prompt().update(when=when, **changes)
+
+    def set_role(self, role: str, *, when: bool | Callable[[], bool] = True) -> Self:
+        """Replace the ROLE text."""
+        return self.update(role=role, when=when)
+
+    def set_aim(self, aim: str, *, when: bool | Callable[[], bool] = True) -> Self:
+        """Replace the AIM text."""
+        return self.update(aim=aim, when=when)
+
+    def set_tone(self, tone: str, *, when: bool | Callable[[], bool] = True) -> Self:
+        """Replace the TONE text."""
+        return self.update(tone=tone, when=when)
+
+    def set_context(self, context: str | None, *, when: bool | Callable[[], bool] = True) -> Self:
+        """Replace the CONTEXT block (``None`` or blank removes it)."""
+        return self.update(context=context, when=when)
+
+    def clear_context(self, *, when: bool | Callable[[], bool] = True) -> Self:
+        """Remove the CONTEXT block."""
+        return self.update(context=None, when=when)
+
+    def set_output_format(
+        self,
+        output_format: str | type[BaseModel],
+        *,
+        when: bool | Callable[[], bool] = True,
+    ) -> Self:
+        """Set OUTPUT to a keyword (``"json"``/``"text"``/``"markdown"``), a
+        free-form description, or a Pydantic model **class** whose JSON Schema
+        is embedded in the prompt (kits also validate responses against it).
+        """
+        return self.update(output_format=output_format, when=when)
+
+    def set_anti_hallucination(
+        self, enabled: bool, *, when: bool | Callable[[], bool] = True
+    ) -> Self:
+        """Toggle the [GUARDRAILS] footer."""
+        return self.update(anti_hallucination=enabled, when=when)
+
+    def _append_text(
+        self, name: str, text: str, separator: str, when: bool | Callable[[], bool]
+    ) -> Self:
+        if not self._check_when(when):
+            return self
+        if not isinstance(text, str):
+            raise TypeError(f"Text to append must be a str, got {type(text).__name__!r}.")
+        addition = text.strip()
+        if not addition:
+            return self  # appending nothing is a no-op, not an error
+        current = getattr(self, name)
+        change: dict[str, Any] = {name: f"{current}{separator}{addition}" if current else addition}
+        return self.update(**change)
+
+    def append_role(
+        self, text: str, *, separator: str = " ", when: bool | Callable[[], bool] = True
+    ) -> Self:
+        """Append *text* to the ROLE (e.g. add a specialisation)."""
+        return self._append_text("role", text, separator, when)
+
+    def append_aim(
+        self, text: str, *, separator: str = " ", when: bool | Callable[[], bool] = True
+    ) -> Self:
+        """Append *text* to the AIM."""
+        return self._append_text("aim", text, separator, when)
+
+    def append_context(
+        self, text: str, *, separator: str = "\n\n", when: bool | Callable[[], bool] = True
+    ) -> Self:
+        """Append a paragraph to CONTEXT (creates it when absent)."""
+        return self._append_text("context", text, separator, when)
+
+    # Friendly aliases.
+    update_role = set_role
+    update_aim = set_aim
+    update_tone = set_tone
+    update_context = set_context
+    set_output = set_output_format
+    update_output_format = set_output_format
+
+    # --- immutable (copy-returning) variants -----------------------------
+
+    def copy_prompt(self) -> Self:
+        """Return an independent deep copy (safe to edit without side effects)."""
+        clone = self.model_copy(deep=True)
+        clone._locked = False
+        return clone
+
+    def with_constraint(
+        self,
+        constraint: str,
+        *,
+        index: int | None = None,
+        when: bool | Callable[[], bool] = True,
+        allow_duplicate: bool = False,
+    ) -> Self:
+        """Like :meth:`add_constraint` but returns a new prompt; ``self`` is untouched.
+
+        Prefer this for prompts shared across threads / requests (e.g. a kit's
+        ``default_prompt``).
+        """
+        return self.copy_prompt().add_constraint(
+            constraint, index=index, when=when, allow_duplicate=allow_duplicate
+        )
+
+    def without_constraint(
+        self,
+        target: int | str,
+        *,
+        when: bool | Callable[[], bool] = True,
+        missing_ok: bool = False,
+    ) -> Self:
+        """Like :meth:`drop_constraint` but returns a new prompt; ``self`` is untouched."""
+        return self.copy_prompt().drop_constraint(target, when=when, missing_ok=missing_ok)
+
+    # --- few-shot examples ------------------------------------------------
+
+    def add_example(self, input: str, output: str) -> Self:
+        """Append a few-shot example ``{"input": ..., "output": ...}``."""
+        if not isinstance(input, str) or not isinstance(output, str):
+            raise TypeError("Example 'input' and 'output' must both be str.")
+        self.examples = [*(self.examples or []), {"input": input, "output": output}]
+        return self
+
+    def drop_example(self, index: int) -> Self:
+        """Remove the few-shot example at *index*; ``examples`` becomes ``None`` when empty."""
+        current = list(self.examples or [])
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise TypeError(f"Example index must be an int, got {type(index).__name__!r}.")
+        if not -len(current) <= index < len(current):
+            raise IndexError(f"Example index {index} out of range for {len(current)} example(s).")
+        del current[index]
+        self.examples = current or None
         return self
 
     # ------------------------------------------------------------------

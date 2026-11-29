@@ -280,18 +280,16 @@ class TestMakeHttpTool:
     def test_http_get_success(self) -> None:
         name, fn = make_http_tool()
         assert name == "http_get"
-
-        mock_resp = MagicMock()
-        mock_resp.text = "Hello from the web!"
-        mock_resp.raise_for_status = MagicMock()
-
-        with patch("httpx.get", return_value=mock_resp):
+        with patch(
+            "ractogateway._security.safe_http_get", return_value="Hello from the web!"
+        ) as mock_get:
             out = fn(url="https://example.com")
         assert "Hello from the web" in out
+        assert mock_get.call_args.kwargs["max_bytes"] == 2_000_000
 
     def test_http_get_error(self) -> None:
         _, fn = make_http_tool()
-        with patch("httpx.get", side_effect=RuntimeError("timeout")):
+        with patch("ractogateway._security.safe_http_get", side_effect=RuntimeError("timeout")):
             out = fn(url="https://bad.example")
         assert "HTTP error" in out
 

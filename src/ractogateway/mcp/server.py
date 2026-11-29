@@ -42,7 +42,10 @@ Claude Desktop ``claude_desktop_config.json``::
 from __future__ import annotations
 
 import asyncio
+import hmac
 import inspect
+import ipaddress
+import os
 from collections.abc import Callable
 from typing import Any, Literal
 
@@ -235,8 +238,11 @@ class RactoMCPServer:
         self,
         transport: Literal["stdio", "sse"] = "stdio",
         *,
-        host: str = "0.0.0.0",  # noqa: S104
+        host: str = "127.0.0.1",
         port: int = 8000,
+        auth_token: str | None = None,
+        allowed_origins: list[str] | None = None,
+        allow_unauthenticated: bool = False,
     ) -> None:
         """Start the MCP server (blocking).
 
@@ -248,20 +254,48 @@ class RactoMCPServer:
             ``"sse"`` — HTTP Server-Sent Events (requires
             ``pip install ractogateway[mcp-sse]``).
         host:
-            Bind host for SSE transport.
+            Bind host for SSE transport. Defaults to loopback (``127.0.0.1``).
         port:
             Bind port for SSE transport.
+        auth_token:
+            Bearer token clients must send (``Authorization: Bearer <token>``).
+            Falls back to the ``RACTOGATEWAY_MCP_TOKEN`` environment variable.
+            **Required** when binding to a non-loopback host, because every
+            registered tool becomes remotely callable.
+        allowed_origins:
+            Browser ``Origin`` values allowed to connect. By default requests
+            carrying any ``Origin`` header are rejected (DNS-rebinding
+            protection); non-browser MCP clients send no Origin.
+        allow_unauthenticated:
+            Explicitly allow a non-loopback bind without a token (not
+            recommended — only behind your own authenticating proxy).
         """
         if transport == "stdio":
             asyncio.run(self._run_stdio())
         elif transport == "sse":
-            asyncio.run(self._run_sse(host, port))
+            token = auth_token or os.environ.get("RACTOGATEWAY_MCP_TOKEN") or None
+            if not _is_loopback_host(host) and not token and not allow_unauthenticated:
+                raise ValueError(
+                    f"Refusing to expose MCP tools on {host!r} without authentication. "
+                    "Pass auth_token=... (or set RACTOGATEWAY_MCP_TOKEN), bind to "
+                    "127.0.0.1, or set allow_unauthenticated=True if a proxy "
+                    "authenticates requests."
+                )
+            asyncio.run(
+                self._run_sse(host, port, auth_token=token, allowed_origins=allowed_origins)
+            )
         else:
             raise ValueError(
                 f"Unknown transport {transport!r}. Choose 'stdio' or 'sse'."
             )
 
-    def get_asgi_app(self) -> Any:
+    def get_asgi_app(
+        self,
+        *,
+        auth_token: str | None = None,
+        allowed_origins: list[str] | None = None,
+        allowed_hosts: list[str] | None = None,
+    ) -> Any:
         """Return a Starlette ASGI app for SSE transport.
 
         Use this to mount the MCP server into an **existing** web application
@@ -277,8 +311,11 @@ class RactoMCPServer:
             from ractogateway.mcp import RactoMCPServer
 
             server = RactoMCPServer.from_registry(registry, name="tools")
-            app = server.get_asgi_app()
-            uvicorn.run(app, host="0.0.0.0", port=8000)
+            app = server.get_asgi_app(auth_token="change-me")
+            uvicorn.run(app, host="127.0.0.1", port=8000)
+
+        Pass ``auth_token`` whenever the app is reachable by anyone but you;
+        ``allowed_origins`` / ``allowed_hosts`` add DNS-rebinding protection.
         """
         sse_transport_cls, starlette_cls, route_cls, mount_cls, _ = (
             _require_mcp_sse_server()
@@ -296,11 +333,17 @@ class RactoMCPServer:
                     mcp_server.create_initialization_options(),
                 )
 
-        return starlette_cls(
+        app = starlette_cls(
             routes=[
                 route_cls("/sse", endpoint=_handle_sse),
                 mount_cls("/messages/", app=sse.handle_post_message),
             ]
+        )
+        return MCPHTTPGuard(
+            app,
+            auth_token=auth_token or os.environ.get("RACTOGATEWAY_MCP_TOKEN") or None,
+            allowed_origins=allowed_origins,
+            allowed_hosts=allowed_hosts,
         )
 
     # ------------------------------------------------------------------
@@ -319,7 +362,14 @@ class RactoMCPServer:
                 server.create_initialization_options(),
             )
 
-    async def _run_sse(self, host: str, port: int) -> None:
+    async def _run_sse(
+        self,
+        host: str,
+        port: int,
+        *,
+        auth_token: str | None = None,
+        allowed_origins: list[str] | None = None,
+    ) -> None:
         """Run with HTTP SSE transport."""
         sse_transport_cls, starlette_cls, route_cls, mount_cls, uvicorn = (
             _require_mcp_sse_server()
@@ -344,7 +394,15 @@ class RactoMCPServer:
                 mount_cls("/messages/", app=sse.handle_post_message),
             ]
         )
-        uconfig = uvicorn.Config(app, host=host, port=port, log_level="info")
+        guarded = MCPHTTPGuard(
+            app,
+            auth_token=auth_token,
+            allowed_origins=allowed_origins,
+            # A loopback server must only answer to loopback Host headers;
+            # anything else is a DNS-rebinding attempt from a web page.
+            allowed_hosts=["127.0.0.1", "localhost", "::1"] if _is_loopback_host(host) else None,
+        )
+        uconfig = uvicorn.Config(guarded, host=host, port=port, log_level="info")
         userver = uvicorn.Server(uconfig)
         await userver.serve()
 
@@ -433,3 +491,97 @@ class RactoMCPServer:
             f"RactoMCPServer(name={self._name!r}, "
             f"tools={self.tool_names})"
         )
+
+
+# ---------------------------------------------------------------------------
+# HTTP transport security
+# ---------------------------------------------------------------------------
+
+
+_HTTP_UNAUTHORIZED = 401
+_HTTP_FORBIDDEN = 403
+
+
+def _is_loopback_host(host: str) -> bool:
+    h = host.strip().strip("[]").lower()
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def _host_without_port(value: str) -> str:
+    value = value.strip().lower()
+    if value.startswith("["):
+        return value[1 : value.find("]")] if "]" in value else value
+    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+
+
+class MCPHTTPGuard:
+    """ASGI middleware: bearer-token auth + Host/Origin checks for MCP over HTTP.
+
+    * ``auth_token`` — requests must carry ``Authorization: Bearer <token>``
+      (compared in constant time).
+    * ``allowed_hosts`` — permitted ``Host`` header names (DNS-rebinding
+      protection for local servers). ``None`` disables the check.
+    * ``allowed_origins`` — permitted ``Origin`` values; requests with any
+      other Origin header are rejected. ``None`` means "no browser origins".
+    """
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        auth_token: str | None = None,
+        allowed_hosts: list[str] | None = None,
+        allowed_origins: list[str] | None = None,
+    ) -> None:
+        self.app = app
+        self._token = auth_token.encode() if auth_token else None
+        self._hosts = {h.strip("[]").lower() for h in allowed_hosts} if allowed_hosts else None
+        self._origins = {o.rstrip("/").lower() for o in allowed_origins or []}
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1")
+            for k, v in scope.get("headers", [])
+        }
+        host = _host_without_port(headers.get("host", ""))
+        if self._hosts is not None and host not in self._hosts:
+            await _deny(send, _HTTP_FORBIDDEN, "Host not allowed")
+            return
+        origin = headers.get("origin")
+        if origin is not None and origin.rstrip("/").lower() not in self._origins:
+            await _deny(send, _HTTP_FORBIDDEN, "Origin not allowed")
+            return
+        if self._token is not None:
+            supplied = headers.get("authorization", "").encode("latin-1")
+            if not hmac.compare_digest(supplied, b"Bearer " + self._token):
+                await _deny(send, _HTTP_UNAUTHORIZED, "Unauthorized")
+                return
+        await self.app(scope, receive, send)
+
+
+async def _deny(send: Any, status: int, message: str) -> None:
+    body = message.encode()
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"text/plain; charset=utf-8"),
+                (b"content-length", str(len(body)).encode()),
+                (
+                    (b"www-authenticate", b"Bearer")
+                    if status == _HTTP_UNAUTHORIZED
+                    else (b"x-deny", b"1")
+                ),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})

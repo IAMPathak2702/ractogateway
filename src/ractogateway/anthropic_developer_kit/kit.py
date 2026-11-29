@@ -4,7 +4,14 @@ Usage::
 
     from ractogateway import anthropic_developer_kit as anth
 
-    kit = anth.AnthropicDeveloperKit(model="claude-sonnet-4-5-20250929", default_prompt=my_prompt)
+    kit = anth.AnthropicDeveloperKit(model="claude-opus-5-5", default_prompt=my_prompt)
+
+    # Claude on Amazon Bedrock / Vertex AI / Microsoft Foundry:
+    kit = anth.AnthropicDeveloperKit(
+        model="anthropic.claude-opus-5-5",
+        platform="bedrock",
+        client_kwargs={"aws_region": "us-east-1"},
+    )
     response = kit.chat(anth.ChatConfig(user_message="Hello"))
 
     for chunk in kit.stream(anth.ChatConfig(user_message="Hello")):
@@ -17,7 +24,6 @@ Google kits for embeddings.
 from __future__ import annotations
 
 import json as _json
-import os
 import time
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
@@ -35,7 +41,7 @@ from ractogateway._validation import (
     validate_stream_final,
     with_inferred_response_model,
 )
-from ractogateway.adapters.anthropic_kit import AnthropicLLMKit
+from ractogateway.adapters.anthropic_kit import AnthropicLLMKit, make_anthropic_client
 from ractogateway.adapters.base import ChatTurn, FinishReason, LLMResponse, ToolCallResult
 from ractogateway.exceptions import RactoGatewayError, _wrap_provider_error
 from ractogateway.prompts.engine import RactoPrompt
@@ -49,17 +55,6 @@ if TYPE_CHECKING:
     from ractogateway.truncation.truncator import TokenTruncator
 
 
-def _require_anthropic() -> Any:
-    try:
-        import anthropic
-    except ImportError as exc:
-        raise ImportError(
-            "The 'anthropic' package is required for AnthropicDeveloperKit. "
-            "Install it with:  pip install ractogateway[anthropic]"
-        ) from exc
-    return anthropic
-
-
 class AnthropicDeveloperKit:
     """Complete Anthropic Claude developer kit — chat, streaming, and
     optional performance/cost optimisation middleware.
@@ -67,7 +62,7 @@ class AnthropicDeveloperKit:
     Parameters
     ----------
     model:
-        Claude model (e.g. ``"claude-sonnet-4-5-20250929"``, ``"claude-opus-4-6"``).
+        Claude model (e.g. ``"claude-opus-5-5"``, ``"claude-sonnet-5-5"``, ``"claude-haiku-5-5"``).
         Use ``"auto"`` when a :class:`~ractogateway.routing.CostAwareRouter`
         is provided — the router will select the model per-request.
     api_key:
@@ -91,13 +86,21 @@ class AnthropicDeveloperKit:
         Optional :class:`~ractogateway.telemetry.GatewayMetricsMiddleware`.
         Records Prometheus metrics (latency, tokens, cost, cache hit/miss).
         Requires ``pip install ractogateway[prometheus]``.
+    platform:
+        Where Claude is served: ``"anthropic"`` (default, first-party API),
+        ``"bedrock"`` (Amazon Bedrock), ``"vertex"`` (Google Cloud Vertex AI)
+        or ``"foundry"`` (Microsoft Foundry).
+    client_kwargs:
+        Extra SDK client constructor arguments, e.g.
+        ``{"aws_region": "us-east-1"}`` for Bedrock or
+        ``{"project_id": "...", "region": "global"}`` for Vertex.
     """
 
     provider: str = "anthropic"
 
     def __init__(
         self,
-        model: str = "claude-sonnet-4-5-20250929",
+        model: str = "claude-opus-5-5",
         *,
         api_key: str | None = None,
         default_prompt: RactoPrompt | None = None,
@@ -107,6 +110,8 @@ class AnthropicDeveloperKit:
         truncator: TokenTruncator | None = None,
         tracer: RactoTracer | None = None,
         metrics: GatewayMetricsMiddleware | None = None,
+        platform: str = "anthropic",
+        client_kwargs: dict[str, Any] | None = None,
     ) -> None:
         if model == "auto" and router is None:
             raise ValueError(
@@ -122,9 +127,11 @@ class AnthropicDeveloperKit:
         self._truncator = truncator
         self._tracer = tracer
         self._metrics = metrics
+        self._platform = platform
+        self._client_kwargs = dict(client_kwargs or {})
         # Adapter pool for cost-aware routing
         self._adapters: dict[str, AnthropicLLMKit] = {}
-        fallback = "claude-haiku-4-5-20251001"
+        fallback = "claude-haiku-5-5"
         self._adapter = self._get_adapter(model if model != "auto" else fallback)
 
     # ------------------------------------------------------------------
@@ -134,7 +141,12 @@ class AnthropicDeveloperKit:
     def _get_adapter(self, model: str) -> AnthropicLLMKit:
         """Return (or lazily create) an adapter for *model*."""
         if model not in self._adapters:
-            self._adapters[model] = AnthropicLLMKit(model=model, api_key=self._api_key)
+            self._adapters[model] = AnthropicLLMKit(
+                model=model,
+                api_key=self._api_key,
+                platform=self._platform,
+                client_kwargs=self._client_kwargs,
+            )
         return self._adapters[model]
 
     # ------------------------------------------------------------------
@@ -142,16 +154,19 @@ class AnthropicDeveloperKit:
     # ------------------------------------------------------------------
 
     def _sync_client(self) -> Any:
-        anthropic = _require_anthropic()
-        key = self._api_key or os.environ.get("ANTHROPIC_API_KEY")
-        kw: dict[str, Any] = {"api_key": key} if key else {}
-        return anthropic.Anthropic(**kw)
+        return make_anthropic_client(
+            platform=self._platform,
+            api_key=self._api_key,
+            client_kwargs=self._client_kwargs,
+        )
 
     def _async_client(self) -> Any:
-        anthropic = _require_anthropic()
-        key = self._api_key or os.environ.get("ANTHROPIC_API_KEY")
-        kw: dict[str, Any] = {"api_key": key} if key else {}
-        return anthropic.AsyncAnthropic(**kw)
+        return make_anthropic_client(
+            platform=self._platform,
+            api_key=self._api_key,
+            async_=True,
+            client_kwargs=self._client_kwargs,
+        )
 
     def _resolve_prompt(self, config: ChatConfig) -> RactoPrompt:
         if not isinstance(config, ChatConfig):
@@ -266,6 +281,7 @@ class AnthropicDeveloperKit:
                 attachments=config.attachments,
                 native_thinking=config.native_thinking,
                 thinking_budget=config.thinking_budget,
+                reasoning_effort=config.reasoning_effort,
                 **config.extra,
             )
             return validate_and_retry(
@@ -434,6 +450,7 @@ class AnthropicDeveloperKit:
                 attachments=config.attachments,
                 native_thinking=config.native_thinking,
                 thinking_budget=config.thinking_budget,
+                reasoning_effort=config.reasoning_effort,
                 **config.extra,
             )
             return await async_validate_and_retry(
@@ -570,6 +587,7 @@ class AnthropicDeveloperKit:
             attachments=config.attachments,
             native_thinking=config.native_thinking,
             thinking_budget=config.thinking_budget,
+            reasoning_effort=config.reasoning_effort,
             **config.extra,
         )
 
@@ -699,6 +717,7 @@ class AnthropicDeveloperKit:
             attachments=config.attachments,
             native_thinking=config.native_thinking,
             thinking_budget=config.thinking_budget,
+            reasoning_effort=config.reasoning_effort,
             **config.extra,
         )
 
@@ -817,6 +836,19 @@ class AnthropicDeveloperKit:
     ) -> StreamChunk | None:
         etype = event.type
 
+        if etype == "message_start":
+            # Input tokens are reported here; message_delta only carries output.
+            msg_usage = getattr(getattr(event, "message", None), "usage", None)
+            inp = int(getattr(msg_usage, "input_tokens", 0) or 0)
+            if not inp:
+                return None
+            return StreamChunk(
+                accumulated_text=accumulated,
+                accumulated_thinking=accumulated_thinking,
+                usage={"prompt_tokens": inp, "completion_tokens": 0, "total_tokens": inp},
+                raw=event,
+            )
+
         if etype == "content_block_start":
             block = event.content_block
             if block.type == "thinking":
@@ -873,7 +905,7 @@ class AnthropicDeveloperKit:
             fr = AnthropicLLMKit._map_finish_reason(stop_reason)
             u: dict[str, int] = {}
             if hasattr(event, "usage") and event.usage:
-                inp = getattr(event.usage, "input_tokens", 0) or 0
+                inp = getattr(event.usage, "input_tokens", 0) or usage.get("prompt_tokens", 0)
                 out = getattr(event.usage, "output_tokens", 0) or 0
                 u = {
                     "prompt_tokens": inp,

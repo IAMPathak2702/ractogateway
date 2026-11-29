@@ -38,6 +38,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
+from ractogateway._model_caps import lookup_model
 from ractogateway.telemetry._models import ModelPricing
 from ractogateway.telemetry._pricing import DEFAULT_COST_TABLE
 
@@ -148,7 +149,7 @@ class GatewayMetricsMiddleware:
     # ------------------------------------------------------------------
 
     def _compute_cost(self, model: str, input_tokens: int, output_tokens: int) -> float:
-        pricing = self._price_table.get(model)
+        pricing = lookup_model(self._price_table, model)
         if pricing is None:
             return 0.0
         return (

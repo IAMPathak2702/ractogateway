@@ -5,6 +5,6 @@ definition via the RACTO principle (Role, Aim, Constraints, Tone, Output)
 and compiles it into an optimized, anti-hallucination system prompt.
 """
 
-from ractogateway.prompts.engine import RactoPrompt
+from ractogateway.prompts.engine import PromptLockedError, RactoFile, RactoPrompt
 
-__all__ = ["RactoPrompt"]
+__all__ = ["PromptLockedError", "RactoFile", "RactoPrompt"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import builtins
 import csv
 import hashlib
@@ -20,11 +21,19 @@ _SAFE_BUILTINS: dict[str, Any] = {
     for name in (
         "len", "range", "enumerate", "zip", "list", "dict", "set", "tuple",
         "str", "int", "float", "bool", "sum", "min", "max", "round", "sorted",
-        "print", "abs", "any", "all", "isinstance", "type", "hasattr", "getattr",
+        "print", "abs", "any", "all", "isinstance",
         "map", "filter", "reversed", "next", "iter",
+        # NOTE: getattr / hasattr / type / vars / dir are deliberately absent:
+        # string-based attribute access would bypass the AST validator below.
     )
     if hasattr(builtins, name)
 }
+
+
+def _q(engine: Any, name: str) -> str:
+    """Quote an identifier for *engine*'s dialect. Names come from the DB and
+    may contain attacker-chosen characters."""
+    return str(engine.dialect.identifier_preparer.quote(name))
 
 
 def _require_sqlalchemy() -> Any:
@@ -130,6 +139,9 @@ def _extract_code(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 _LIMIT_RE: re.Pattern[str] = re.compile(r"\bLIMIT\s+\d+", re.IGNORECASE)
+_TRAILING_LIMIT_RE: re.Pattern[str] = re.compile(
+    r"\bLIMIT\s+\d+(?:\s*(?:,|OFFSET)\s*\d+)?\s*$", re.IGNORECASE
+)
 
 
 def _inject_limit(sql: str, max_rows: int) -> str:
@@ -147,9 +159,18 @@ def _inject_limit(sql: str, max_rows: int) -> str:
     str
         SQL with LIMIT clause appended if needed.
     """
-    if max_rows <= 0 or _LIMIT_RE.search(sql):
+    if max_rows <= 0:
         return sql
-    return sql.rstrip().rstrip(";") + f" LIMIT {max_rows}"
+    from ractogateway.pipelines.sql_analyst._guard import _strip_literals
+
+    body = sql.rstrip().rstrip(";").rstrip()
+    # Only a LIMIT at the END of the top-level statement counts. A LIMIT inside
+    # a subquery, string literal or comment must not suppress the cap.
+    for lexed in (_strip_literals(body), _strip_literals(body, backslash_escapes=True)):
+        if not _TRAILING_LIMIT_RE.search(lexed):
+            # Newline first: a trailing ``-- comment`` must not swallow the LIMIT.
+            return f"{body}\nLIMIT {int(max_rows)}"
+    return sql
 
 
 # ---------------------------------------------------------------------------
@@ -346,6 +367,174 @@ def _filter_schema(
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# AST validation for LLM-generated dataframe code
+# ---------------------------------------------------------------------------
+#
+# ``exec`` with restricted ``__builtins__`` is NOT a sandbox on its own: e.g.
+# ``().__class__.__base__.__subclasses__()`` reaches ``os.system``, and
+# ``pd.read_pickle(url)`` / ``df.to_csv(path)`` give RCE / arbitrary file
+# writes. Generated code is therefore parsed and rejected unless it only uses
+# a safe subset. This is defence in depth: for untrusted multi-tenant use,
+# also run the analysis step in an isolated process/container (or set
+# ``run_pandas=False``).
+
+class UnsafeCodeError(ValueError):
+    """LLM-generated analysis code used a construct that is not allowed."""
+
+
+_FORBIDDEN_NODES: tuple[type[ast.AST], ...] = (
+    ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.ClassDef,
+    ast.AsyncFunctionDef, ast.Await, ast.Yield, ast.YieldFrom, ast.While,
+    ast.With, ast.AsyncWith, ast.AsyncFor,
+)
+_FORBIDDEN_NAMES = frozenset({
+    "eval", "exec", "compile", "open", "input", "breakpoint", "help", "exit", "quit",
+    "globals", "locals", "vars", "dir", "getattr", "setattr", "delattr", "hasattr",
+    "type", "object", "memoryview", "super", "classmethod", "staticmethod", "property",
+    "__import__", "__builtins__", "__loader__", "__spec__", "builtins", "os", "sys",
+    "subprocess", "importlib", "socket", "shutil", "pathlib", "io", "pickle",
+})
+_FORBIDDEN_ATTRS = frozenset({
+    # Frame / code / function internals (no leading underscore)
+    "gi_frame", "gi_code", "gi_yieldfrom", "cr_frame", "cr_code", "ag_frame", "ag_code",
+    "f_globals", "f_locals", "f_builtins", "f_back", "f_code", "tb_frame", "tb_next",
+    "co_code", "func_globals", "mro",
+    # Dynamic evaluation / formatting-based attribute access
+    "eval", "query", "format", "format_map", "pipe",
+    # pandas / polars namespaces and side-effecting helpers
+    "io", "api", "util", "testing", "compat", "core", "plotting", "options", "errors",
+    "set_option", "reset_option", "option_context", "describe_option", "Config",
+    "plugins", "sql", "SQLContext", "show_versions", "register_dataframe_namespace",
+    "register_expr_namespace", "register_series_namespace", "register_lazyframe_namespace",
+    "style", "plot", "hist", "boxplot", "clipboard", "map_batches",
+    # numpy raw-memory / file / pickle escape hatches (no ``to_`` prefix)
+    "tofile", "tobytes", "tostring", "tolist_file", "dump", "dumps", "getfield",
+    "setfield", "ctypes", "ctypeslib", "view", "setflags", "itemset", "memmap",
+    "lib", "frombuffer", "fromfile", "fromstring", "fromregex", "base",
+})
+#: Largest numeric literal / constant-folded value allowed in generated code.
+_MAX_CONSTANT = 10**8
+#: Largest literal exponent (``x ** 64`` is fine; ``10 ** 10**9`` is not).
+_MAX_EXPONENT = 64
+#: Largest repetition count for sequence literals (``'-' * 20`` is fine).
+_MAX_REPEAT = 10_000
+_SAFE_CONVERSIONS = frozenset({
+    "to_dict", "to_dicts", "to_list", "to_numpy", "to_frame", "to_series", "to_pandas",
+    "to_datetime", "to_numeric", "to_timedelta", "to_period", "to_timestamp",
+    "to_struct", "to_physical", "from_dict", "from_dicts", "from_records",
+})
+_IO_PREFIXES = ("read_", "to_", "write_", "scan_", "sink_", "from", "load", "save")
+
+
+_METHOD_NAME_RE = re.compile(r"^(?:(?:read|to|write|scan|sink)_\w+|eval|query|pipe|format)$")
+
+
+def _attr_allowed(attr: str) -> bool:
+    if attr.startswith("_") or attr in _FORBIDDEN_ATTRS:
+        return False
+    if attr in _SAFE_CONVERSIONS:
+        return True
+    return not attr.startswith(_IO_PREFIXES)
+
+
+def _fold_constant(node: ast.AST) -> int | float | None:
+    """Evaluate a pure numeric-constant expression, refusing huge intermediates."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        if isinstance(node.value, bool):
+            return int(node.value)
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        val = _fold_constant(node.operand)
+        return None if val is None else (-val if isinstance(node.op, ast.USub) else val)
+    if isinstance(node, ast.BinOp):
+        left, right = _fold_constant(node.left), _fold_constant(node.right)
+        if left is None or right is None:
+            return None
+        if isinstance(node.op, ast.Pow):
+            if abs(right) > _MAX_EXPONENT:
+                raise UnsafeCodeError("Generated code uses an oversized exponent.")
+            if abs(left) > _MAX_CONSTANT:
+                raise UnsafeCodeError("Generated code uses an oversized constant.")
+        ops = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
+               ast.Mult: lambda a, b: a * b, ast.Pow: lambda a, b: a ** b}
+        fn = ops.get(type(node.op))
+        if fn is None:
+            return None
+        result = fn(left, right)
+        if isinstance(result, (int, float)) and abs(result) > _MAX_CONSTANT:
+            raise UnsafeCodeError(
+                f"Generated code computes a constant larger than {_MAX_CONSTANT}."
+            )
+        return result
+    return None
+
+
+def _is_sequence_literal(node: ast.AST) -> bool:
+    return isinstance(node, (ast.List, ast.Tuple, ast.ListComp, ast.JoinedStr)) or (
+        isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))
+    )
+
+
+def validate_dataframe_code(code: str) -> None:
+    """Raise :class:`UnsafeCodeError` unless *code* is a safe dataframe snippet."""
+    try:
+        tree = ast.parse(code, mode="exec")
+    except SyntaxError as exc:
+        raise UnsafeCodeError(f"Generated code is not valid Python: {exc}") from exc
+    for node in ast.walk(tree):
+        if isinstance(node, _FORBIDDEN_NODES):
+            raise UnsafeCodeError(
+                f"Generated code uses a forbidden construct: {type(node).__name__}."
+            )
+        if isinstance(node, ast.Name) and (
+            node.id in _FORBIDDEN_NAMES or node.id.startswith("_")
+        ):
+            raise UnsafeCodeError(f"Generated code uses a forbidden name: {node.id!r}.")
+        if isinstance(node, ast.Attribute) and not _attr_allowed(node.attr):
+            raise UnsafeCodeError(
+                f"Generated code accesses a forbidden attribute: {node.attr!r}."
+            )
+        # Resource exhaustion: huge literals, constant-folded products/powers,
+        # and sequence repetition ('a' * n, [0] * n).
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not (
+            isinstance(node.value, bool)
+        ) and abs(node.value) > _MAX_CONSTANT:
+            raise UnsafeCodeError(f"Generated code uses a constant larger than {_MAX_CONSTANT}.")
+        if isinstance(node, ast.BinOp):
+            _fold_constant(node)
+            if isinstance(node.op, ast.Pow):
+                exp = _fold_constant(node.right)
+                if exp is not None and abs(exp) > _MAX_EXPONENT:
+                    raise UnsafeCodeError("Generated code uses an oversized exponent.")
+            if isinstance(node.op, ast.Mult) and (
+                _is_sequence_literal(node.left) or _is_sequence_literal(node.right)
+            ):
+                other = node.right if _is_sequence_literal(node.left) else node.left
+                count = _fold_constant(other)
+                if count is None or abs(count) > _MAX_REPEAT:
+                    raise UnsafeCodeError(
+                        "Generated code repeats a sequence by a large or dynamic count."
+                    )
+        if isinstance(node, (ast.FunctionDef, ast.Lambda)):
+            args = node.args
+            for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]:
+                if a.arg.startswith("_"):
+                    raise UnsafeCodeError("Generated code defines a private argument name.")
+        if isinstance(node, ast.FunctionDef) and node.decorator_list:
+            raise UnsafeCodeError("Generated code uses decorators.")
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if "__" in node.value:
+                raise UnsafeCodeError("Generated code contains a dunder string literal.")
+            # pandas resolves method names from strings: df.agg("to_pickle", path)
+            if _METHOD_NAME_RE.match(node.value) and not _attr_allowed(node.value):
+                raise UnsafeCodeError(
+                    f"Generated code names a forbidden method in a string: {node.value!r}."
+                )
+        if isinstance(node, ast.keyword) and node.arg in ("buf", "path", "path_or_buf", "file"):
+            raise UnsafeCodeError(f"Generated code passes a file argument: {node.arg!r}.")
+
+
 def _execute_pandas(code: str, df: Any, pd_module: Any) -> Any:
     """Execute LLM-generated pandas code in a restricted namespace.
 
@@ -372,6 +561,7 @@ def _execute_pandas(code: str, df: Any, pd_module: Any) -> Any:
         "result": df,
         "__builtins__": _SAFE_BUILTINS,
     }
+    validate_dataframe_code(code)
     exec(compile(code, "<pandas_code>", "exec"), namespace)  # noqa: S102
     return namespace.get("result", df)
 
@@ -402,6 +592,7 @@ def _execute_polars(code: str, df: Any, pl_module: Any) -> Any:
         "result": df,
         "__builtins__": _SAFE_BUILTINS,
     }
+    validate_dataframe_code(code)
     exec(compile(code, "<polars_code>", "exec"), namespace)  # noqa: S102
     return namespace.get("result", df)
 
@@ -540,7 +731,7 @@ class SchemaFetcher:
                 if include_row_counts and extra_conn is not None:
                     try:
                         rc = extra_conn.execute(
-                            sa.text(f"SELECT COUNT(*) FROM {table_name}")
+                            sa.text(f"SELECT COUNT(*) FROM {_q(engine, table_name)}")
                         ).scalar()
                         row_count_hint = f"  (~{rc:,} rows)"
                     except Exception:  # noqa: BLE001
@@ -563,17 +754,17 @@ class SchemaFetcher:
                             # Only fetch samples for low-cardinality columns
                             n_distinct = extra_conn.execute(
                                 sa.text(
-                                    f"SELECT COUNT(DISTINCT {col_name}) "
-                                    f"FROM {table_name}"
+                                    f"SELECT COUNT(DISTINCT {_q(engine, col_name)}) "
+                                    f"FROM {_q(engine, table_name)}"
                                 )
                             ).scalar()
                             if n_distinct is not None and n_distinct <= sample_cardinality_threshold:
                                 rows = extra_conn.execute(
                                     sa.text(
-                                        f"SELECT DISTINCT {col_name} "
-                                        f"FROM {table_name} "
-                                        f"WHERE {col_name} IS NOT NULL "
-                                        f"LIMIT {sample_value_limit}"
+                                        f"SELECT DISTINCT {_q(engine, col_name)} "
+                                        f"FROM {_q(engine, table_name)} "
+                                        f"WHERE {_q(engine, col_name)} IS NOT NULL "
+                                        f"LIMIT {int(sample_value_limit)}"
                                     )
                                 ).fetchall()
                                 samples = [str(r[0]) for r in rows if r[0] is not None]

@@ -42,8 +42,22 @@ def _require_ytdlp() -> None:
 # ---------------------------------------------------------------------------
 
 
+_YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
+
+
 def _is_youtube_url(text: str) -> bool:
-    return "youtube.com" in text or "youtu.be" in text
+    """True only when the URL's *host* is YouTube (not a substring anywhere).
+
+    ``http://169.254.169.254/?v=youtube.com`` must not be routed to yt-dlp,
+    which fetches without RactoGateway's SSRF checks.
+    """
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(text.strip())
+    host = (parts.hostname or "").lower().rstrip(".")
+    return parts.scheme.lower() in ("http", "https") and any(
+        host == h or host.endswith("." + h) for h in _YOUTUBE_HOSTS
+    )
 
 
 def _is_http_url(text: str) -> bool:
@@ -113,23 +127,30 @@ def _bytes_to_tempfile(data: bytes) -> Path:
     return Path(tmp_path)
 
 
+_MAX_SUFFIX_LEN = 6
+
+
+def _max_download_bytes() -> int:
+    """Cap for HTTP video downloads (``RACTOGATEWAY_MAX_VIDEO_BYTES``, default 2 GiB)."""
+    raw = os.environ.get("RACTOGATEWAY_MAX_VIDEO_BYTES", "")
+    return int(raw) if raw.isdigit() else 2 * 1024**3
+
+
 def _download_http(url: str) -> Path:
     """Download a video from an HTTP/HTTPS URL to a temp file."""
     _require_httpx()
-    import httpx
 
-    suffix = Path(url.split("?", maxsplit=1)[0]).suffix or ".mp4"
+    suffix = Path(url.split("?", maxsplit=1)[0]).suffix
+    if not suffix.isascii() or not suffix[1:].isalnum() or len(suffix) > _MAX_SUFFIX_LEN:
+        suffix = ".mp4"  # never let the URL control the temp-file name
     fd, tmp_path = tempfile.mkstemp(suffix=suffix, prefix="ractovideo_http_")
     os.close(fd)
     dest = Path(tmp_path)
 
-    with httpx.stream("GET", url, follow_redirects=True, timeout=300.0) as resp:
-        resp.raise_for_status()
-        with dest.open("wb") as fh:
-            for chunk in resp.iter_bytes(chunk_size=1024 * 64):
-                fh.write(chunk)
+    # SSRF-hardened, size-capped download (every redirect hop re-validated).
+    from ractogateway._security import safe_http_download
 
-    return dest
+    return safe_http_download(url, dest, max_bytes=_max_download_bytes())
 
 
 def _download_youtube(url: str) -> Path:

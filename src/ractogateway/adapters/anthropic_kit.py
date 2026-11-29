@@ -5,6 +5,11 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from ractogateway._model_caps import (
+    anthropic_caps,
+    anthropic_effort,
+    anthropic_thinking_param,
+)
 from ractogateway.adapters.base import (
     BaseLLMAdapter,
     ChatTurn,
@@ -28,41 +33,118 @@ def _require_anthropic() -> Any:
     return anthropic
 
 
+#: Platforms the Anthropic SDK can reach Claude through.
+ANTHROPIC_PLATFORMS: tuple[str, ...] = ("anthropic", "bedrock", "vertex", "foundry")
+
+
+def make_anthropic_client(
+    *,
+    platform: str = "anthropic",
+    api_key: str | None = None,
+    async_: bool = False,
+    client_kwargs: dict[str, Any] | None = None,
+) -> Any:
+    """Build an Anthropic SDK client for the requested *platform*.
+
+    * ``"anthropic"`` — first-party API (``ANTHROPIC_API_KEY``).
+    * ``"bedrock"`` — Claude on Amazon Bedrock. Uses the Messages-API Bedrock
+      client (``AnthropicBedrockMantle``) when the installed SDK has it, else
+      the legacy ``AnthropicBedrock`` client. Pass ``aws_region`` etc. via
+      *client_kwargs*; standard AWS credential resolution applies.
+    * ``"vertex"`` — Google Cloud Vertex AI (``project_id``, ``region``).
+    * ``"foundry"`` — Microsoft Foundry (``api_key``, ``resource``).
+    """
+    anthropic = _require_anthropic()
+    kw: dict[str, Any] = dict(client_kwargs or {})
+    prefix = "Async" if async_ else ""
+
+    if platform == "anthropic":
+        key = api_key or os.environ.get("ANTHROPIC_API_KEY")
+        if key:
+            kw.setdefault("api_key", key)
+        return getattr(anthropic, f"{prefix}Anthropic")(**kw)
+
+    if platform == "bedrock":
+        cls = getattr(anthropic, f"{prefix}AnthropicBedrockMantle", None)
+        if cls is None:  # older SDKs: legacy bedrock-runtime client
+            cls = getattr(anthropic, f"{prefix}AnthropicBedrock", None)
+        if cls is None:
+            raise ImportError(
+                "Your 'anthropic' package has no Bedrock client. Upgrade with:  "
+                "pip install -U 'anthropic[bedrock]'"
+            )
+        region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
+        if region:
+            kw.setdefault("aws_region", region)
+        return cls(**kw)
+
+    if platform == "vertex":
+        cls = getattr(anthropic, f"{prefix}AnthropicVertex", None)
+        if cls is None:
+            raise ImportError("Install Vertex support with:  pip install 'anthropic[vertex]'")
+        return cls(**kw)
+
+    if platform == "foundry":
+        cls = getattr(anthropic, f"{prefix}AnthropicFoundry", None)
+        if cls is None:
+            raise ImportError("Your 'anthropic' package has no Foundry client; upgrade it.")
+        if api_key:
+            kw.setdefault("api_key", api_key)
+        return cls(**kw)
+
+    raise ValueError(
+        f"Unknown Anthropic platform {platform!r}. Expected one of: {ANTHROPIC_PLATFORMS}."
+    )
+
+
 class AnthropicLLMKit(BaseLLMAdapter):
     """Adapter for the Anthropic Messages API.
 
     Parameters
     ----------
     model:
-        Model name (e.g. ``"claude-sonnet-4-5-20250929"``).
+        Model name (e.g. ``"claude-opus-5-5"``). On Bedrock use the Bedrock
+        model ID (e.g. ``"anthropic.claude-opus-5-5"``).
     api_key:
         Anthropic API key.  Falls back to ``ANTHROPIC_API_KEY`` env var.
+    platform:
+        ``"anthropic"`` (default), ``"bedrock"``, ``"vertex"`` or ``"foundry"``.
+    client_kwargs:
+        Extra keyword arguments for the SDK client constructor
+        (e.g. ``{"aws_region": "us-east-1"}`` or ``{"project_id": ..., "region": ...}``).
     """
 
     provider: str = "anthropic"
 
     def __init__(
         self,
-        model: str = "claude-sonnet-4-5-20250929",
+        model: str = "claude-opus-5-5",
         *,
         api_key: str | None = None,
+        platform: str = "anthropic",
+        client_kwargs: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
+        if platform not in ANTHROPIC_PLATFORMS:
+            raise ValueError(
+                f"Unknown Anthropic platform {platform!r}. Expected one of: "
+                f"{ANTHROPIC_PLATFORMS}."
+            )
         super().__init__(model, api_key=api_key, **kwargs)
+        self.platform = platform
+        self.client_kwargs = dict(client_kwargs or {})
 
     # ------------------------------------------------------------------
     # Client helpers
     # ------------------------------------------------------------------
 
     def _make_client(self, *, async_: bool = False) -> Any:
-        anthropic = _require_anthropic()
-        key = self.api_key or os.environ.get("ANTHROPIC_API_KEY")
-        params: dict[str, Any] = {}
-        if key:
-            params["api_key"] = key
-        if async_:
-            return anthropic.AsyncAnthropic(**params)
-        return anthropic.Anthropic(**params)
+        return make_anthropic_client(
+            platform=self.platform,
+            api_key=self.api_key,
+            async_=async_,
+            client_kwargs=self.client_kwargs,
+        )
 
     # ------------------------------------------------------------------
     # Tool translation
@@ -91,6 +173,11 @@ class AnthropicLLMKit(BaseLLMAdapter):
             "end_turn": FinishReason.STOP,
             "tool_use": FinishReason.TOOL_CALL,
             "max_tokens": FinishReason.LENGTH,
+            "model_context_window_exceeded": FinishReason.LENGTH,
+            "stop_sequence": FinishReason.STOP,
+            "pause_turn": FinishReason.STOP,
+            # Safety classifiers declined the request (HTTP 200).
+            "refusal": FinishReason.CONTENT_FILTER,
         }
         return mapping.get(stop_reason, FinishReason.STOP)
 
@@ -213,6 +300,8 @@ class AnthropicLLMKit(BaseLLMAdapter):
     ) -> dict[str, Any]:
         native_thinking = bool(kwargs.pop("native_thinking", False))
         thinking_budget = int(kwargs.pop("thinking_budget", 10000))
+        caps = anthropic_caps(self.model)
+        effort = anthropic_effort(caps, kwargs.pop("reasoning_effort", None))
         system_prompt = prompt.compile()
         _atts = list(kwargs.pop("attachments", None) or [])
         _tmp = prompt.to_messages(user_message, attachments=_atts, provider="anthropic")
@@ -222,17 +311,32 @@ class AnthropicLLMKit(BaseLLMAdapter):
             if history
             else []
         )
-        # Anthropic requires temperature=1 when extended thinking is enabled.
-        effective_temperature = 1 if native_thinking else temperature
         request: dict[str, Any] = {
             "model": self.model,
             "system": system_prompt,
             "messages": [*history_msgs, {"role": "user", "content": user_content}],
-            "temperature": effective_temperature,
             "max_tokens": max_tokens,
         }
-        if native_thinking:
-            request["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
+        thinking = anthropic_thinking_param(
+            caps,
+            native_thinking=native_thinking,
+            thinking_budget=thinking_budget,
+            max_tokens=max_tokens,
+        )
+        if thinking is not None:
+            request["thinking"] = thinking
+        if caps.sampling_params:
+            # Budget-based extended thinking requires temperature=1.
+            budget_mode = thinking is not None and thinking.get("type") == "enabled"
+            request["temperature"] = 1 if budget_mode else temperature
+        else:
+            # Current models reject temperature/top_p/top_k with HTTP 400.
+            for key in ("temperature", "top_p", "top_k"):
+                kwargs.pop(key, None)
+        if effort is not None:
+            output_config = dict(kwargs.pop("output_config", None) or {})
+            output_config.setdefault("effort", effort)
+            request["output_config"] = output_config
         if tools and len(tools) > 0:
             request["tools"] = self.translate_tools(tools)
         request.update(kwargs)

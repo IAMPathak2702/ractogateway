@@ -269,27 +269,43 @@ def make_sql_tool(sql_pipeline: Any) -> tuple[str, Callable]:  # type: ignore[ty
     return "sql_query", sql_query
 
 
-def make_http_tool() -> tuple[str, Callable]:  # type: ignore[type-arg]
+def make_http_tool(
+    *,
+    allow_private: bool | None = None,
+    max_bytes: int = 2_000_000,
+    timeout: float = 15.0,
+) -> tuple[str, Callable]:  # type: ignore[type-arg]
     """Return an ``http_get`` tool that fetches URL content via httpx.
+
+    The URL is chosen by the model — and therefore potentially by a
+    prompt-injection payload — so the tool is SSRF-hardened: only http(s),
+    no private / loopback / link-local (cloud metadata) targets, every
+    redirect hop re-validated, and the body capped at *max_bytes*.
+    Pass ``allow_private=True`` (or set ``RACTOGATEWAY_ALLOW_PRIVATE_URLS=1``)
+    to reach intranet hosts deliberately.
 
     Requires ``httpx``:  ``pip install ractogateway[pipelines-agent-http]``
     """
+    from ractogateway import _security
 
     def http_get(url: str) -> str:
         """Fetch the text content of a URL (returns up to 4000 chars)."""
         try:
-            import httpx
+            import httpx  # noqa: F401
         except ImportError as exc:
             raise ImportError(
                 "httpx is required for http_get tool. "
                 "Install with: pip install ractogateway[pipelines-agent-http]"
             ) from exc
         try:
-            resp = httpx.get(url, timeout=15, follow_redirects=True)
-            resp.raise_for_status()
-            return _truncate(resp.text)
+            text = _security.safe_http_get(
+                url, max_bytes=max_bytes, timeout=timeout, allow_private=allow_private
+            )
+            return _truncate(text)
+        except _security.UnsafeURLError as exc:
+            return f"Blocked URL: {exc}"
         except Exception as exc:
-            return f"HTTP error: {exc}"
+            return f"HTTP error: {type(exc).__name__}: {exc}"
 
     return "http_get", http_get
 

@@ -5,6 +5,7 @@ Install with:  pip install ractogateway[rag-faiss]
 
 from __future__ import annotations
 
+import json as _json
 from pathlib import Path
 from typing import Any
 
@@ -143,21 +144,48 @@ class FAISSStore(BaseVectorStore):
     # ------------------------------------------------------------------
 
     def save(self, path: str) -> None:
-        """Persist the FAISS index to *path*.index and chunks to *path*.chunks."""
-        import pickle
+        """Persist the index to ``<path>.index`` and chunks to ``<path>.chunks.json``.
 
+        Chunks are stored as JSON (not pickle) so that loading an index file
+        can never execute code.
+        """
         faiss = _require_faiss()
         faiss.write_index(self._index, f"{path}.index")
-        chunks_path = Path(f"{path}.chunks")
-        with chunks_path.open("wb") as f:
-            pickle.dump(self._chunks, f)
+        payload = [c.model_dump(mode="json") for c in self._chunks]
+        Path(f"{path}.chunks.json").write_text(_json.dumps(payload), encoding="utf-8")
 
-    def load(self, path: str) -> None:
-        """Load a previously saved index from *path*."""
-        import pickle
+    def load(self, path: str, *, allow_pickle: bool = False) -> None:
+        """Load a previously saved index from *path*.
 
+        Parameters
+        ----------
+        allow_pickle:
+            Legacy indexes (saved before chunks moved to JSON) store chunks as
+            a pickle, and unpickling an untrusted file executes arbitrary
+            code. Such files are refused unless you pass ``allow_pickle=True``
+            for a file you created yourself; re-``save()`` it afterwards to
+            migrate it to JSON.
+        """
         faiss = _require_faiss()
+        json_path = Path(f"{path}.chunks.json")
+        legacy_path = Path(f"{path}.chunks")
+        if json_path.exists():
+            raw = _json.loads(json_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, list):
+                raise ValueError(f"Corrupt chunk file: {json_path}")
+            chunks = [Chunk.model_validate(item) for item in raw]
+        elif legacy_path.exists():
+            if not allow_pickle:
+                raise ValueError(
+                    f"{legacy_path} is a legacy pickle file. Unpickling untrusted data can "
+                    "execute arbitrary code. If you created this file yourself, call "
+                    "load(path, allow_pickle=True) once and then save() to migrate to JSON."
+                )
+            import pickle
+
+            with legacy_path.open("rb") as f:
+                chunks = pickle.load(f)
+        else:
+            raise FileNotFoundError(f"No chunk file found for index {path!r}.")
         self._index = faiss.read_index(f"{path}.index")
-        chunks_path = Path(f"{path}.chunks")
-        with chunks_path.open("rb") as f:
-            self._chunks = pickle.load(f)
+        self._chunks = chunks

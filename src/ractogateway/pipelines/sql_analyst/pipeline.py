@@ -50,11 +50,12 @@ Production features
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from typing import Any
 
 from ractogateway._models.chat import ChatConfig
-from ractogateway.pipelines.sql_analyst._guard import ReadOnlySQLGuard
+from ractogateway.pipelines.sql_analyst._guard import ReadOnlySQLGuard, SQLAccessPolicy
 from ractogateway.pipelines.sql_analyst._models import (
     PipelineUsage,
     RateLimitExceededError,
@@ -168,6 +169,8 @@ _DEFAULT_PANDAS_PROMPT = RactoPrompt(
     constraints=[
         "Use only `df` (the DataFrame) and `pd` (pandas) — no other imports.",
         "Assign the final answer to a variable named `result`.",
+        "Sandboxed: no file/network I/O (read_*/to_csv/write_*), no .query()/.eval(), "
+        "no while-loops, no dunder or underscore-prefixed names.",
         "Return code inside a ```python code block and nothing else outside it.",
         "Keep the code concise and efficient.",
     ],
@@ -210,6 +213,8 @@ _DEFAULT_POLARS_PROMPT = RactoPrompt(
     constraints=[
         "Use only `df` (the Polars DataFrame) and `pl` (the polars module) — no other imports.",
         "Assign the final answer to a variable named `result`.",
+        "Sandboxed: no file/network I/O (read_*/to_csv/write_*), no .query()/.eval(), "
+        "no while-loops, no dunder or underscore-prefixed names.",
         "Return code inside a ```python code block and nothing else outside it.",
         "Use Polars-native operations — do NOT use pandas syntax or methods.",
         "Keep the code concise and efficient.",
@@ -935,16 +940,23 @@ class SQLAnalystPipeline:
             usage.sql_input_tokens += sql_usg.get("prompt_tokens", 0)
             usage.sql_output_tokens += sql_usg.get("completion_tokens", 0)
 
-            if cfg["force_ro"]:
-                ReadOnlySQLGuard.check(sql)
+            self._check_generated_sql(sql, cfg)
 
             final_sql = _inject_limit(sql, cfg["max_rows"])
 
             try:
                 with db_engine.connect() as conn:
-                    rp = conn.execute(sa.text(final_sql))
-                    columns = list(rp.keys())
-                    rows = [dict(zip(columns, row)) for row in rp.fetchall()]
+                    restore = _enter_read_only(conn, cfg["force_ro"])
+                    try:
+                        rp = conn.execute(sa.text(final_sql))
+                        columns = list(rp.keys())
+                        rows = [
+                            dict(zip(columns, row))
+                            for row in _fetch_capped(rp, cfg["max_rows"])
+                        ]
+                    finally:
+                        restore()
+                columns, rows = self._drop_blocked_columns(columns, rows)
                 return final_sql, columns, rows
             except Exception as exc:
                 last_error = str(exc)
@@ -977,8 +989,7 @@ class SQLAnalystPipeline:
             usage.sql_input_tokens += sql_usg.get("prompt_tokens", 0)
             usage.sql_output_tokens += sql_usg.get("completion_tokens", 0)
 
-            if cfg["force_ro"]:
-                ReadOnlySQLGuard.check(sql)
+            self._check_generated_sql(sql, cfg)
 
             final_sql = _inject_limit(sql, cfg["max_rows"])
 
@@ -987,12 +998,20 @@ class SQLAnalystPipeline:
                     tuple[list[str], list[dict[str, Any]]]
                 ):
                     with engine.connect() as conn:
-                        rp = conn.execute(sa.text(fsql))
-                        cols = list(rp.keys())
-                        rws = [dict(zip(cols, row)) for row in rp.fetchall()]
+                        restore = _enter_read_only(conn, cfg["force_ro"])
+                        try:
+                            rp = conn.execute(sa.text(fsql))
+                            cols = list(rp.keys())
+                            rws = [
+                                dict(zip(cols, row))
+                                for row in _fetch_capped(rp, cfg["max_rows"])
+                            ]
+                        finally:
+                            restore()
                     return cols, rws
 
                 columns, rows = await loop.run_in_executor(None, _exec)
+                columns, rows = self._drop_blocked_columns(columns, rows)
                 return final_sql, columns, rows
             except Exception as exc:
                 last_error = str(exc)
@@ -1144,6 +1163,35 @@ class SQLAnalystPipeline:
     # ------------------------------------------------------------------
     # Internal: memory helpers
     # ------------------------------------------------------------------
+
+    def _check_generated_sql(self, sql: str, cfg: dict[str, Any]) -> None:
+        """Validate LLM-generated SQL before it reaches the database.
+
+        The read-only guard runs when ``force_read_only`` is on; the table /
+        column policy always runs when ``allowed_tables`` /
+        ``blocked_columns`` / ``mask_columns`` are configured. Hiding a table
+        from the schema alone does not stop a prompt-injected model from
+        querying it.
+        """
+        if cfg["force_ro"]:
+            ReadOnlySQLGuard.check(sql)
+        SQLAccessPolicy(
+            allowed_tables=self._allowed_tables,
+            blocked_columns=self._blocked_columns,
+            mask_columns=self._mask_columns,
+        ).check(sql)
+
+    def _drop_blocked_columns(
+        self, columns: list[str], rows: list[dict[str, Any]]
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        """Remove blocked columns from results (covers ``SELECT *``)."""
+        blocked = {c.lower() for c in self._blocked_columns or []}
+        if not blocked:
+            return columns, rows
+        keep = [c for c in columns if c.lower() not in blocked]
+        if len(keep) == len(columns):
+            return columns, rows
+        return keep, [{k: v for k, v in r.items() if k.lower() not in blocked} for r in rows]
 
     def _get_memory_context(self, session_id: str | None) -> str:
         """Return a formatted string of prior conversation turns, or empty string."""
@@ -1610,3 +1658,45 @@ class AsyncSQLAnalystPipeline(SQLAnalystPipeline):
     ) -> SQLAnalystResult:
         """Async ``run()`` — delegates to :meth:`SQLAnalystPipeline.arun`."""
         return await self.arun(user_query, **kwargs)
+
+
+def _enter_read_only(conn: Any, enabled: bool) -> Any:
+    """Put *conn* into a database-enforced read-only mode (defence in depth).
+
+    PostgreSQL / MySQL / MariaDB: a read-only transaction (rolled back when
+    the connection is released). SQLite: ``PRAGMA query_only`` (connection
+    level, reset afterwards to keep pooled connections clean). Other
+    dialects: no-op; the lexical guard still applies. Returns a callable
+    that undoes the change.
+    """
+
+    def _noop() -> None:
+        return None
+
+    if not enabled:
+        return _noop
+    name = getattr(getattr(conn, "dialect", None), "name", "") or ""
+    try:
+        if name == "postgresql":
+            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        elif name in ("mysql", "mariadb"):
+            conn.exec_driver_sql("START TRANSACTION READ ONLY")
+        elif name == "sqlite":
+            conn.exec_driver_sql("PRAGMA query_only = ON")
+
+            def _reset() -> None:
+                # The connection may already be closed.
+                with contextlib.suppress(Exception):
+                    conn.exec_driver_sql("PRAGMA query_only = OFF")
+
+            return _reset
+    except Exception:  # noqa: BLE001 - unsupported variant; lexical guard still applies
+        return _noop
+    return _noop
+
+
+def _fetch_capped(result: Any, max_rows: int) -> list[Any]:
+    """Fetch at most *max_rows* rows: a client-side cap independent of the SQL LIMIT."""
+    if max_rows and max_rows > 0:
+        return list(result.fetchmany(max_rows))
+    return list(result.fetchall())

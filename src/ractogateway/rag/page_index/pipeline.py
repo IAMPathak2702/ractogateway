@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, TypeAlias, cast
 
 from ractogateway._models.chat import ChatConfig
+from ractogateway._security import iter_files_within
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.rag._models.document import Document
 from ractogateway.rag.page_index._bm25 import (
@@ -520,7 +521,7 @@ class PageIndexRAG:
             Forwarded to every :meth:`ingest` call.
         """
         root = Path(directory)
-        files = [p for p in root.glob(pattern) if p.is_file()]
+        files = iter_files_within(root, pattern)
         total = len(files)
         all_entries: list[PageEntry] = []
         for done, file_path in enumerate(files, start=1):
@@ -560,7 +561,7 @@ class PageIndexRAG:
             Forwarded to every :meth:`aingest` call.
         """
         root = Path(directory)
-        files = [p for p in root.glob(pattern) if p.is_file()]
+        files = iter_files_within(root, pattern)
         total = len(files)
         all_entries: list[PageEntry] = []
         sem = asyncio.Semaphore(max_concurrent)

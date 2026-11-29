@@ -33,6 +33,6 @@ def apply_chain_of_thought(prompt: RactoPrompt) -> RactoPrompt:
     RactoPrompt
         A new instance with the CoT constraint added.
     """
-    return prompt.model_copy(
-        update={"constraints": [*list(prompt.constraints), _COT_CONSTRAINT]}
-    )
+    # with_constraint() deep-copies, so the caller's prompt is never touched,
+    # and skips the rule if it is already present (idempotent).
+    return prompt.with_constraint(_COT_CONSTRAINT)

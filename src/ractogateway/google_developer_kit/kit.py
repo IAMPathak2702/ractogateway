@@ -259,6 +259,7 @@ class GoogleDeveloperKit:
                 attachments=config.attachments,
                 native_thinking=config.native_thinking,
                 thinking_budget=config.thinking_budget,
+                reasoning_effort=config.reasoning_effort,
                 **config.extra,
             )
             return validate_and_retry(
@@ -427,6 +428,7 @@ class GoogleDeveloperKit:
                 attachments=config.attachments,
                 native_thinking=config.native_thinking,
                 thinking_budget=config.thinking_budget,
+                reasoning_effort=config.reasoning_effort,
                 **config.extra,
             )
             return await async_validate_and_retry(
@@ -555,6 +557,7 @@ class GoogleDeveloperKit:
             max_tokens=config.max_tokens,
             native_thinking=config.native_thinking,
             thinking_budget=config.thinking_budget,
+            reasoning_effort=config.reasoning_effort,
             **config.extra,
         )
         history_turns: list[ChatTurn] | None = (
@@ -682,6 +685,7 @@ class GoogleDeveloperKit:
             max_tokens=config.max_tokens,
             native_thinking=config.native_thinking,
             thinking_budget=config.thinking_budget,
+            reasoning_effort=config.reasoning_effort,
             **config.extra,
         )
         history_turns: list[ChatTurn] | None = (

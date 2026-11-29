@@ -298,6 +298,7 @@ class OpenAIDeveloperKit:
                 attachments=config.attachments,
                 native_thinking=config.native_thinking,
                 thinking_budget=config.thinking_budget,
+                reasoning_effort=config.reasoning_effort,
                 **config.extra,
             )
             return validate_and_retry(
@@ -466,6 +467,7 @@ class OpenAIDeveloperKit:
                 attachments=config.attachments,
                 native_thinking=config.native_thinking,
                 thinking_budget=config.thinking_budget,
+                reasoning_effort=config.reasoning_effort,
                 **config.extra,
             )
             return await async_validate_and_retry(
@@ -602,6 +604,7 @@ class OpenAIDeveloperKit:
             attachments=config.attachments,
             native_thinking=config.native_thinking,
             thinking_budget=config.thinking_budget,
+            reasoning_effort=config.reasoning_effort,
             **config.extra,
         )
         request["stream"] = True
@@ -716,6 +719,7 @@ class OpenAIDeveloperKit:
             attachments=config.attachments,
             native_thinking=config.native_thinking,
             thinking_budget=config.thinking_budget,
+            reasoning_effort=config.reasoning_effort,
             **config.extra,
         )
         request["stream"] = True

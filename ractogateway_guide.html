@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RactoGateway — Complete Interview Guide</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; color: #1a1a2e; background: #fff; line-height: 1.6; }
+  .cover { background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%); color: #fff; padding: 80px 60px; min-height: 100vh; display: flex; flex-direction: column; justify-content: center; page-break-after: always; }
+  .cover h1 { font-size: 42px; font-weight: 800; letter-spacing: -1px; margin-bottom: 12px; }
+  .cover .sub { font-size: 20px; color: #a8c8f8; margin-bottom: 40px; }
+  .cover .badge { display: inline-block; background: #e94560; color: #fff; padding: 6px 18px; border-radius: 20px; font-size: 12px; font-weight: 700; letter-spacing: 1px; margin-bottom: 30px; }
+  .cover .toc { margin-top: 40px; }
+  .cover .toc h3 { font-size: 14px; text-transform: uppercase; letter-spacing: 2px; color: #a8c8f8; margin-bottom: 16px; }
+  .cover .toc ol { padding-left: 20px; }
+  .cover .toc li { color: #d0e4f8; margin-bottom: 6px; font-size: 13px; }
+  .page { padding: 40px 50px; max-width: 900px; margin: 0 auto; }
+  h1.section-title { font-size: 28px; font-weight: 800; color: #0f3460; border-bottom: 3px solid #e94560; padding-bottom: 10px; margin-bottom: 30px; margin-top: 40px; }
+  h2.mod-title { font-size: 18px; font-weight: 700; color: #0f3460; background: #f0f5ff; border-left: 4px solid #0f3460; padding: 10px 16px; margin: 30px 0 14px; border-radius: 0 6px 6px 0; }
+  h3.sub-title { font-size: 14px; font-weight: 700; color: #e94560; text-transform: uppercase; letter-spacing: 1px; margin: 20px 0 8px; }
+  p { margin-bottom: 10px; }
+  ul, ol { padding-left: 20px; margin-bottom: 10px; }
+  li { margin-bottom: 4px; }
+  code { background: #f4f6ff; border: 1px solid #d0d8f0; border-radius: 3px; padding: 1px 5px; font-family: 'Consolas', monospace; font-size: 12px; color: #c0392b; }
+  pre { background: #1a1a2e; color: #a8d8a8; padding: 14px 18px; border-radius: 8px; font-family: 'Consolas', monospace; font-size: 12px; overflow-x: auto; margin: 12px 0; line-height: 1.5; }
+  pre code { background: none; border: none; color: inherit; padding: 0; }
+  .tag { display: inline-block; background: #0f3460; color: #fff; padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 700; margin-right: 4px; }
+  .tag.green { background: #27ae60; }
+  .tag.red { background: #e94560; }
+  .tag.orange { background: #e67e22; }
+  table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 12px; }
+  th { background: #0f3460; color: #fff; padding: 8px 12px; text-align: left; }
+  td { padding: 8px 12px; border-bottom: 1px solid #e8ecf4; vertical-align: top; }
+  tr:nth-child(even) td { background: #f8f9ff; }
+  .qa-block { margin: 20px 0; border: 1px solid #e0e6f0; border-radius: 8px; overflow: hidden; }
+  .qa-q { background: #0f3460; color: #fff; padding: 12px 16px; font-weight: 700; font-size: 13px; }
+  .qa-q .qnum { color: #a8c8f8; margin-right: 8px; }
+  .qa-a { padding: 14px 16px; background: #fff; }
+  .qa-a strong { color: #0f3460; }
+  .vs-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 16px 0; }
+  .vs-traditional { background: #fff5f5; border: 1px solid #f5c6cb; border-radius: 8px; padding: 14px; }
+  .vs-racto { background: #f0fff4; border: 1px solid #c3e6cb; border-radius: 8px; padding: 14px; }
+  .vs-traditional h4 { color: #c0392b; margin-bottom: 8px; font-size: 12px; text-transform: uppercase; }
+  .vs-racto h4 { color: #27ae60; margin-bottom: 8px; font-size: 12px; text-transform: uppercase; }
+  .pill { display: inline-block; background: #e8f0fe; color: #0f3460; padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; margin: 2px; }
+  .page-break { page-break-after: always; }
+  .info-box { background: #f0f5ff; border-left: 4px solid #0f3460; padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 14px 0; }
+  .warn-box { background: #fff8e1; border-left: 4px solid #f39c12; padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 14px 0; }
+  .arch-flow { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+  .arch-box { background: #0f3460; color: #fff; padding: 8px 14px; border-radius: 6px; font-size: 12px; font-weight: 600; }
+  .arch-arrow { color: #0f3460; font-size: 18px; font-weight: 700; }
+  @media print {
+    body { font-size: 12px; }
+    .cover { min-height: auto; padding: 60px 40px; }
+    .page { padding: 30px 40px; }
+    .vs-grid { break-inside: avoid; }
+    .qa-block { break-inside: avoid; }
+    h2.mod-title { break-after: avoid; }
+  }
+</style>
+</head>
+<body>
+
+<!-- COVER PAGE -->
+<div class="cover">
+  <div class="badge">INTERVIEW PREPARATION GUIDE</div>
+  <h1>RactoGateway</h1>
+  <div class="sub">Complete Module Reference · Traditional vs RactoGateway · 30 Interview Q&amp;A</div>
+  <p style="color:#a8c8f8; margin-top:10px;">Author: Avi · avi@intelliteam.ai · May 2026</p>
+  <div class="toc">
+    <h3>Contents</h3>
+    <ol>
+      <li>Architecture Overview &amp; Design Philosophy</li>
+      <li>Core Engine — Prompts, Tools, Chain of Thought</li>
+      <li>Developer Kits — OpenAI, Google, Anthropic, Ollama, HuggingFace</li>
+      <li>Middleware Layer — Cache, Routing, Truncation, Batch</li>
+      <li>Redis Infrastructure Module</li>
+      <li>Telemetry &amp; Observability</li>
+      <li>RAG System — Full Vector Pipeline</li>
+      <li>PageIndexRAG — Vectorless BM25 RAG</li>
+      <li>Pipelines — SQL Analyst, Agent, Video Processor, Classifier</li>
+      <li>Fine-Tuning Module</li>
+      <li>Traditional Methods vs RactoGateway — Side-by-Side</li>
+      <li>30 Interview Questions &amp; Model Answers</li>
+    </ol>
+  </div>
+</div>
+
+<!-- SECTION 1: ARCHITECTURE -->
+<div class="page page-break">
+  <h1 class="section-title">1. Architecture Overview &amp; Design Philosophy</h1>
+
+  <p>RactoGateway is a <strong>production-grade LLM gateway SDK</strong> that provides a unified API across all major LLM providers (OpenAI, Google Gemini, Anthropic Claude, Ollama, HuggingFace) plus a full ecosystem of middleware, RAG, pipelines, observability, and fine-tuning — all through a consistent, Pydantic-first interface.</p>
+
+  <h3 class="sub-title">Layered Architecture</h3>
+  <div class="arch-flow">
+    <div class="arch-box">RactoPrompt / ChatConfig</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Developer Kit</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Middleware Pipeline</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">LLM Adapter</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Provider API</div>
+  </div>
+
+  <h3 class="sub-title">Five Core Design Principles</h3>
+  <table>
+    <tr><th>Principle</th><th>What it means</th><th>Where it shows up</th></tr>
+    <tr><td><strong>Lazy imports</strong></td><td>Optional dependencies imported only when needed</td><td>Every provider/extra wraps its import in <code>_require_xxx()</code></td></tr>
+    <tr><td><strong>Pydantic everywhere</strong></td><td>All public inputs/outputs are Pydantic BaseModel</td><td>ChatConfig, LLMResponse, all pipeline results</td></tr>
+    <tr><td><strong>Sync + async parity</strong></td><td>Every method has <code>sync()</code> and <code>async()</code> variants</td><td><code>chat()</code>/<code>achat()</code>, <code>ingest()</code>/<code>aingest()</code></td></tr>
+    <tr><td><strong>Adapter pattern</strong></td><td>Provider differences normalized behind a common interface</td><td>BaseLLMAdapter → OpenAI/Google/Anthropic/Ollama/HF</td></tr>
+    <tr><td><strong>Composition over inheritance</strong></td><td>Kits compose adapters; middleware injected at construction</td><td>OpenAIDeveloperKit holds adapter pool, not inherits it</td></tr>
+  </table>
+
+  <h3 class="sub-title">Middleware Pipeline (order matters)</h3>
+  <div class="arch-flow">
+    <div class="arch-box" style="background:#e67e22">Truncate</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box" style="background:#27ae60">Exact Cache</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box" style="background:#27ae60">Semantic Cache</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box" style="background:#8e44ad">Route Model</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box" style="background:#0f3460">API Call</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box" style="background:#27ae60">Write Caches</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box" style="background:#c0392b">Telemetry</div>
+  </div>
+
+  <div class="info-box">
+    <strong>Key insight for interviews:</strong> Every component is optional and injected via constructor. A bare kit with no middleware still works perfectly. You add only what you need — no configuration files, no framework lock-in.
+  </div>
+</div>
+
+<!-- SECTION 2: CORE ENGINE -->
+<div class="page page-break">
+  <h1 class="section-title">2. Core Engine — Prompts, Tools, Chain of Thought</h1>
+
+  <h2 class="mod-title">RactoPrompt — Structured Prompt Compiler</h2>
+  <p>Located at <code>prompts/engine.py</code>. Implements the <strong>RACTO principle</strong>: Role, Aim, Constraints, Tone, Output. Instead of building ad-hoc strings, you define a structured prompt object that compiles to a consistent system message.</p>
+
+  <pre><code>from ractogateway import RactoPrompt
+
+prompt = RactoPrompt(
+    role="You are a senior SQL analyst.",
+    aim="Answer database questions accurately.",
+    constraints=["Never guess table names", "Always use aliases"],
+    tone="professional",
+    output_format="Return valid SQL only, no explanation."
+)
+# .compile() → system prompt string
+# .to_messages(user_message) → [{role: system, ...}, {role: user, ...}]</code></pre>
+
+  <div class="warn-box"><strong>Common mistake:</strong> The field is <code>output_format</code> — NOT <code>output</code>. This trips people up in interviews.</div>
+
+  <h2 class="mod-title">RactoFile — Multimodal Attachment</h2>
+  <p>Represents file attachments (images, PDFs, text) for vision/multimodal calls. Handles base64 encoding and MIME detection automatically.</p>
+
+  <pre><code>file = RactoFile.from_path("chart.png")   # auto-detects MIME type
+# Properties: .base64_data, .is_image, .is_pdf, .is_text
+# Used via: ChatConfig(attachments=[file])</code></pre>
+
+  <h2 class="mod-title">ToolRegistry — Function-to-Schema Compiler</h2>
+  <p>Converts plain Python functions into provider-agnostic JSON Schema tool definitions. Uses introspection on type hints and docstrings.</p>
+
+  <pre><code>from ractogateway.tools.registry import ToolRegistry, tool
+
+@tool
+def get_weather(city: str, unit: str = "celsius") -> str:
+    """Get weather for a city. Args: city: City name. unit: celsius or fahrenheit."""
+    ...
+
+registry = ToolRegistry([get_weather])
+# registry translates to OpenAI / Gemini / Anthropic tool schema automatically</code></pre>
+
+  <h3 class="sub-title">Canonical Schema Flow</h3>
+  <div class="arch-flow">
+    <div class="arch-box">Python function</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">ToolSchema (canonical)</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Provider-specific JSON</div>
+  </div>
+
+  <h2 class="mod-title">Chain of Thought — _cot.py</h2>
+  <p>When <code>ChatConfig(chain_of_thought=True)</code> is set, the kit calls <code>apply_chain_of_thought(prompt)</code> which returns an <strong>immutable copy</strong> of the prompt with a step-by-step reasoning constraint appended. No extra API call, no cost — just prompt augmentation.</p>
+
+  <pre><code>config = ChatConfig(
+    user_message="Solve this logic puzzle...",
+    chain_of_thought=True  # adds reasoning constraint to system prompt
+)</code></pre>
+
+  <h2 class="mod-title">Native Thinking / Extended Reasoning</h2>
+  <p>Provider-level thinking (not prompt-level). Each provider handles it differently:</p>
+  <table>
+    <tr><th>Provider</th><th>Implementation</th><th>Where thinking appears</th></tr>
+    <tr><td>Anthropic</td><td>Injects <code>thinking={"type":"enabled","budget_tokens":N}</code>, forces <code>temperature=1</code></td><td><code>LLMResponse.thinking</code>, <code>StreamChunk.accumulated_thinking</code></td></tr>
+    <tr><td>Google</td><td>Injects <code>ThinkingConfig(thinking_budget=N)</code></td><td>Parts where <code>part.thought == True</code></td></tr>
+    <tr><td>OpenAI</td><td>Pops params (no visible reasoning)</td><td><code>usage["reasoning_tokens"]</code></td></tr>
+  </table>
+</div>
+
+<!-- SECTION 3: DEVELOPER KITS -->
+<div class="page page-break">
+  <h1 class="section-title">3. Developer Kits</h1>
+  <p>All five kits expose an <strong>identical public API</strong>. You swap providers by changing one import and one constructor call. Everything else stays the same.</p>
+
+  <h3 class="sub-title">Universal Kit Interface</h3>
+  <pre><code>kit.chat(config: ChatConfig) -> LLMResponse
+kit.achat(config: ChatConfig) -> LLMResponse          # async
+kit.stream(config: ChatConfig) -> Iterator[StreamChunk]
+kit.astream(config: ChatConfig) -> AsyncIterator[StreamChunk]
+kit.embed(texts: list[str]) -> list[list[float]]
+kit.aembed(texts: list[str]) -> list[list[float]]     # async (OpenAI, Google, HF, Ollama)</code></pre>
+
+  <div class="warn-box"><strong>Key field:</strong> <code>LLMResponse.content</code> — NOT <code>.text</code>. Always <code>response.content</code>.</div>
+
+  <table>
+    <tr><th>Kit</th><th>Class</th><th>Key unique params</th><th>Extras</th></tr>
+    <tr><td><strong>OpenAI</strong></td><td><code>OpenAIDeveloperKit</code></td><td><code>api_key</code>, <code>base_url</code>, <code>embedding_model</code></td><td>BatchProcessor, embeddings</td></tr>
+    <tr><td><strong>Google</strong></td><td><code>GoogleDeveloperKit</code></td><td><code>api_key</code>, <code>project_id</code></td><td>Vertex AI embeddings</td></tr>
+    <tr><td><strong>Anthropic</strong></td><td><code>AnthropicDeveloperKit</code></td><td><code>api_key</code></td><td>Message Batches API, extended thinking</td></tr>
+    <tr><td><strong>Ollama</strong></td><td><code>OllamaDeveloperKit</code></td><td><code>base_url</code> (no API key)</td><td>OllamaServerManager, vision (llava)</td></tr>
+    <tr><td><strong>HuggingFace</strong></td><td><code>HuggingFaceDeveloperKit</code></td><td><code>api_key</code> (HF_TOKEN), <code>base_url</code></td><td>Local TGI/vLLM support</td></tr>
+  </table>
+
+  <h2 class="mod-title">OllamaServerManager — Local Model Lifecycle</h2>
+  <p>Manages the Ollama subprocess so your code can start/stop the local server programmatically — useful for CI, tests, or edge deployments.</p>
+
+  <pre><code>from ractogateway.ollama_developer_kit import OllamaServerManager, Chat
+
+with OllamaServerManager(port=11500) as srv:
+    kit = Chat(base_url=srv.base_url, model="llama3.2")
+    response = kit.chat(ChatConfig(user_message="Hello"))
+    print(response.content)
+# Server automatically stopped on context exit (atexit cleanup too)</code></pre>
+
+  <h3 class="sub-title">OllamaServerManager methods</h3>
+  <table>
+    <tr><th>Method</th><th>What it does</th></tr>
+    <tr><td><code>start()</code></td><td>Launches ollama subprocess, sets <code>OLLAMA_HOST</code> env var, polls <code>/api/tags</code> until ready</td></tr>
+    <tr><td><code>stop()</code></td><td>SIGTERM → SIGKILL if needed; atexit handler as safety net</td></tr>
+    <tr><td><code>pull(model)</code></td><td>Downloads a model (calls <code>ollama pull</code>)</td></tr>
+    <tr><td><code>list_models()</code></td><td>Returns available local models</td></tr>
+    <tr><td><code>base_url</code></td><td>Property: <code>http://host:port</code></td></tr>
+  </table>
+</div>
+
+<!-- SECTION 4: MIDDLEWARE -->
+<div class="page page-break">
+  <h1 class="section-title">4. Middleware Layer</h1>
+
+  <h2 class="mod-title">ExactMatchCache — In-Process LRU</h2>
+  <p>SHA-256 keyed LRU cache with optional TTL. Thread-safe via <code>threading.Lock</code>. Cache key is a hash of <strong>(user_message, system_prompt, model, temperature, max_tokens)</strong>.</p>
+
+  <pre><code>from ractogateway.cache import ExactMatchCache
+from ractogateway.openai_developer_kit import Chat
+
+cache = ExactMatchCache(max_size=1024, ttl_seconds=3600)
+kit = Chat(model="gpt-4o-mini", api_key="...", exact_cache=cache)
+
+r1 = kit.chat(ChatConfig(user_message="What is Python?"))   # API call
+r2 = kit.chat(ChatConfig(user_message="What is Python?"))   # cache hit, ~0ms</code></pre>
+
+  <h2 class="mod-title">SemanticCache — Similarity-Based Cache</h2>
+  <p>Caches responses by semantic similarity. Uses cosine similarity on embeddings. Hit threshold configurable. Catches paraphrases that exact cache misses.</p>
+
+  <pre><code>from ractogateway.cache import SemanticCache
+
+def my_embed(text: str) -> list[float]:
+    return kit.embed([text])[0]   # any embedder works
+
+semantic = SemanticCache(embed_fn=my_embed, similarity_threshold=0.95)
+kit = Chat(model="gpt-4o-mini", api_key="...", semantic_cache=semantic)</code></pre>
+
+  <div class="info-box">When both caches are configured, <strong>exact cache is checked first</strong> (O(1)). Only on miss does semantic cache run (O(n) over stored embeddings).</div>
+
+  <h2 class="mod-title">CostAwareRouter — Zero-Cost Model Routing</h2>
+  <p>Routes requests to the cheapest capable model using <strong>pure heuristics — no extra API call</strong>. Scoring algorithm:</p>
+
+  <pre><code>score = token_pts (0-50) + keyword_pts (0-50)   # clamped to [0, 100]
+
+token_pts  = min(len(text)//4, 400) * 50/400   # long prompt → higher score
+keyword_pts = min(keyword_matches * 8, 50)      # "analyze","implement","debug"...
+
+# 26+ complexity keywords: analyze, compare, evaluate, implement, refactor,
+# architect, algorithm, debug, "step by step", "trade-offs", "pros and cons"...</code></pre>
+
+  <pre><code>from ractogateway.routing import CostAwareRouter, RoutingTier
+
+router = CostAwareRouter([
+    RoutingTier(model="gpt-4o-mini", max_score=30),
+    RoutingTier(model="gpt-4o",       max_score=70),
+    RoutingTier(model="o3-mini",      max_score=100),
+])
+kit = Chat(model="auto", router=router, api_key="...")</code></pre>
+
+  <h2 class="mod-title">TokenTruncator — Context Window Protection</h2>
+  <p>Trims conversation history before it exceeds the model's context window. Preserves first N + last N messages and always keeps the current user message.</p>
+
+  <pre><code>from ractogateway.truncation import TokenTruncator, TruncationConfig
+
+truncator = TokenTruncator(TruncationConfig(
+    keep_first_n=1,     # keep system message
+    keep_last_n=10,     # keep recent context
+    safety_margin=512   # headroom for response
+))
+kit = Chat(model="gpt-4o-mini", truncator=truncator, api_key="...")</code></pre>
+
+  <h2 class="mod-title">Batch Processors — 50% Cost Reduction</h2>
+  <p>Use provider Batch APIs for non-real-time workloads. Up to 50% cheaper than synchronous calls.</p>
+  <table>
+    <tr><th>Processor</th><th>Mechanism</th><th>Typical wait</th></tr>
+    <tr><td><code>OpenAIBatchProcessor</code></td><td>JSONL → Files API → Batch API → polling</td><td>Minutes to hours</td></tr>
+    <tr><td><code>AnthropicBatchProcessor</code></td><td>Message Batches API</td><td>Minutes to hours</td></tr>
+  </table>
+</div>
+
+<!-- SECTION 5: REDIS -->
+<div class="page page-break">
+  <h1 class="section-title">5. Redis Infrastructure Module</h1>
+  <p>Distributed versions of the in-process infrastructure. Drop-in for multi-server deployments. Install: <code>pip install ractogateway[redis]</code></p>
+
+  <h2 class="mod-title">RedisExactCache — Distributed Cache</h2>
+  <p>Same 5-param <code>.get()/.put()</code> API as <code>ExactMatchCache</code>. Backed by Redis. Shares cache across multiple server instances.</p>
+  <pre><code>from ractogateway.redis import RedisExactCache
+cache = RedisExactCache(url="redis://localhost:6379", ttl_seconds=3600)
+kit = Chat(model="gpt-4o", exact_cache=cache, api_key="...")</code></pre>
+
+  <h2 class="mod-title">RedisRateLimiter — Sliding Window Rate Limiting</h2>
+  <p>Sliding 1-minute window. Uses Redis <code>INCRBY</code> + <code>EXPIRE</code> pipeline. Prevents token abuse per user.</p>
+  <pre><code>from ractogateway.redis import RedisRateLimiter, RateLimitConfig
+limiter = RedisRateLimiter(
+    url="redis://localhost:6379",
+    config=RateLimitConfig(max_tokens_per_minute=10000, key_prefix="myapp")
+)
+ok = limiter.check_and_consume(user_id="user_123", tokens=500)
+if not ok:
+    raise Exception("Rate limit exceeded")</code></pre>
+
+  <h2 class="mod-title">RedisChatMemory — Distributed Conversation History</h2>
+  <p>Bounded sliding-window conversation history in Redis Lists. Each conversation identified by <code>conv_id</code>. Auto-TTL for stale sessions.</p>
+  <pre><code>from ractogateway.redis import RedisChatMemory, ChatMemoryConfig
+memory = RedisChatMemory(
+    url="redis://localhost:6379",
+    config=ChatMemoryConfig(max_turns=50, ttl_seconds=86400)
+)
+memory.append(conv_id="sess_abc", role="user", content="Hello!")
+history = memory.get_history(conv_id="sess_abc")
+# → [{"role": "user", "content": "Hello!"}]</code></pre>
+
+  <table>
+    <tr><th>Class</th><th>In-process equivalent</th><th>Extra capability</th></tr>
+    <tr><td>RedisExactCache</td><td>ExactMatchCache</td><td>Shared across processes/servers</td></tr>
+    <tr><td>RedisRateLimiter</td><td>None</td><td>Per-user token quota enforcement</td></tr>
+    <tr><td>RedisChatMemory</td><td>None</td><td>Persistent cross-session history</td></tr>
+  </table>
+</div>
+
+<!-- SECTION 6: TELEMETRY -->
+<div class="page page-break">
+  <h1 class="section-title">6. Telemetry &amp; Observability</h1>
+
+  <h2 class="mod-title">RactoTracer — OpenTelemetry Tracing</h2>
+  <p>Every LLM call becomes an OTEL span with metadata: latency, token counts, cost estimate, cache hit status, tool calls, errors. Export to Jaeger, Grafana Tempo, or any OTLP backend.</p>
+  <pre><code>from ractogateway.telemetry import RactoTracer
+tracer = RactoTracer(
+    otlp_endpoint="http://localhost:4317",   # gRPC
+    # otlp_http_endpoint="http://...4318"    # or HTTP
+    # console=True                           # log to stdout
+    # in_memory=True                         # for testing
+)
+kit = Chat(model="gpt-4o-mini", tracer=tracer, api_key="...")</code></pre>
+
+  <p>Each span records: <code>latency_ms</code>, <code>input_tokens</code>, <code>output_tokens</code>, <code>tool_calls</code>, <code>cache_hit</code> (<code>"exact"/"semantic"</code>), <code>error_type</code>, <code>estimated_cost_usd</code></p>
+
+  <h2 class="mod-title">GatewayMetricsMiddleware — Prometheus Metrics</h2>
+  <p>7 Prometheus metrics exposed as a <code>/metrics</code> endpoint. Compatible with Grafana dashboards (included at <code>dashboards/grafana_dashboard.json</code>).</p>
+  <pre><code>from ractogateway.telemetry import GatewayMetricsMiddleware, PrometheusExporter
+
+metrics = GatewayMetricsMiddleware()
+exporter = PrometheusExporter(port=8000, registry=metrics.registry)
+exporter.start()   # HTTP server on :8000/metrics
+
+kit = Chat(model="gpt-4o-mini", metrics=metrics, api_key="...")</code></pre>
+
+  <table>
+    <tr><th>Metric</th><th>Type</th><th>Labels</th></tr>
+    <tr><td>request_latency_seconds</td><td>Histogram</td><td>model, provider, status</td></tr>
+    <tr><td>input_tokens_total</td><td>Counter</td><td>model, provider</td></tr>
+    <tr><td>output_tokens_total</td><td>Counter</td><td>model, provider</td></tr>
+    <tr><td>estimated_cost_usd_total</td><td>Counter</td><td>model, provider</td></tr>
+    <tr><td>cache_hits_total</td><td>Counter</td><td>cache_type (exact/semantic)</td></tr>
+    <tr><td>cache_misses_total</td><td>Counter</td><td>cache_type</td></tr>
+    <tr><td>tool_calls_total</td><td>Counter</td><td>tool_name, model</td></tr>
+  </table>
+</div>
+
+<!-- SECTION 7: RAG -->
+<div class="page page-break">
+  <h1 class="section-title">7. RAG System — Full Vector Pipeline</h1>
+  <p>A composable RAG pipeline where every component (reader, chunker, processor, embedder, store) is swappable via strategy pattern.</p>
+
+  <h3 class="sub-title">Pipeline Flow</h3>
+  <div class="arch-flow">
+    <div class="arch-box">File (PDF/Word/HTML...)</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Reader</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Chunker</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Processor</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Embedder</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">VectorStore</div>
+  </div>
+  <div class="arch-flow">
+    <div class="arch-box" style="background:#e94560">User Query</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Embed Query</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">ANN Search</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Top-K Chunks</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">LLM Generate</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box" style="background:#27ae60">RAGResponse</div>
+  </div>
+
+  <h2 class="mod-title">Readers</h2>
+  <table>
+    <tr><th>Reader</th><th>Backend</th><th>Extra</th></tr>
+    <tr><td>PdfReader</td><td>PyPDF2 / pdfplumber</td><td><code>[rag-pdf]</code></td></tr>
+    <tr><td>WordReader</td><td>python-docx</td><td><code>[rag-word]</code></td></tr>
+    <tr><td>HtmlReader</td><td>BeautifulSoup4</td><td><code>[rag]</code></td></tr>
+    <tr><td>ImageReader</td><td>PIL + Tesseract OCR</td><td><code>[rag-image]</code></td></tr>
+    <tr><td>SpreadsheetReader</td><td>openpyxl</td><td><code>[rag-excel]</code></td></tr>
+    <tr><td>TextReader</td><td>built-in</td><td>core</td></tr>
+  </table>
+  <p><code>FileReaderRegistry</code> auto-detects file type by extension and routes to the right reader.</p>
+
+  <h2 class="mod-title">Chunkers</h2>
+  <table>
+    <tr><th>Chunker</th><th>Strategy</th><th>Best for</th></tr>
+    <tr><td>FixedChunker</td><td>Fixed character windows</td><td>Simple, uniform content</td></tr>
+    <tr><td>RecursiveChunker</td><td>Tries separators: <code>\n\n</code> → <code>\n</code> → <code>. </code> → <code> </code> → char</td><td>Most documents (default)</td></tr>
+    <tr><td>SentenceChunker</td><td>NLTK sentence boundary</td><td>Narrative/prose content</td></tr>
+    <tr><td>SemanticChunker</td><td>Embedding similarity splits</td><td>Topic-dense documents</td></tr>
+  </table>
+
+  <h2 class="mod-title">Vector Stores</h2>
+  <table>
+    <tr><th>Store</th><th>Type</th><th>Best for</th></tr>
+    <tr><td>InMemoryVectorStore</td><td>Python list, O(n) search</td><td>Dev, small datasets (&lt;10K chunks)</td></tr>
+    <tr><td>ChromaStore</td><td>Embedded vector DB</td><td>Local production</td></tr>
+    <tr><td>FAISSStore</td><td>Meta ANN index</td><td>High-speed large datasets</td></tr>
+    <tr><td>PineconeStore</td><td>Serverless managed</td><td>SaaS / fully managed</td></tr>
+    <tr><td>QdrantStore</td><td>Rust-based vector DB</td><td>Self-hosted + filtering</td></tr>
+    <tr><td>PGVectorStore</td><td>PostgreSQL extension</td><td>Existing Postgres infra</td></tr>
+    <tr><td>MilvusStore</td><td>Distributed vector DB</td><td>Billion-scale enterprise</td></tr>
+    <tr><td>WeaviateStore</td><td>Graph+vector hybrid</td><td>Semantic + symbolic search</td></tr>
+  </table>
+
+  <h2 class="mod-title">Usage Example</h2>
+  <pre><code>from ractogateway.rag import RactoRAG
+from ractogateway.rag.embedders import OpenAIEmbedder
+from ractogateway.rag.stores import ChromaStore
+from ractogateway.rag.chunkers import RecursiveChunker
+
+rag = RactoRAG(
+    vector_store=ChromaStore(collection="docs"),
+    embedder=OpenAIEmbedder(api_key="..."),
+    chunker=RecursiveChunker(chunk_size=512, overlap=50),
+    llm_kit=kit
+)
+rag.ingest("manual.pdf", source="user_guide")
+response = rag.query("How do I reset my password?")
+print(response.answer.content)</code></pre>
+</div>
+
+<!-- SECTION 8: PAGE INDEX RAG -->
+<div class="page page-break">
+  <h1 class="section-title">8. PageIndexRAG — Vectorless BM25 RAG</h1>
+  <p>A second RAG system that uses <strong>no embeddings and no vector store</strong>. Uses keyword-based BM25 (Okapi BM25) retrieval — the same algorithm that powers Elasticsearch and Lucene. Ideal for legal, technical, and financial documents where exact keywords matter more than semantic proximity.</p>
+
+  <h3 class="sub-title">Two-Stage Retrieval</h3>
+  <div class="arch-flow">
+    <div class="arch-box">Query</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Stage 1: DecisionIndex<br><small>(inverted keyword index)</small></div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Candidate Pages</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Stage 2: BM25<br><small>(Okapi scoring)</small></div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Ranked Pages</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">LLM Generate</div>
+  </div>
+
+  <h2 class="mod-title">Key Features</h2>
+  <table>
+    <tr><th>Feature</th><th>Detail</th></tr>
+    <tr><td>Deduplication</td><td>SHA-256 of raw file bytes — re-ingesting same file is a no-op</td></tr>
+    <tr><td>Persistence</td><td><code>rag.save("index.json")</code> / <code>PageIndexRAG.load("index.json")</code> — full JSON round-trip</td></tr>
+    <tr><td>Remove document</td><td><code>rag.remove_document(doc_id) → int</code> (returns pages removed)</td></tr>
+    <tr><td>Parallel ingest</td><td><code>aingest_dir(max_concurrent=4)</code> + <code>ingest_dir(on_progress=fn)</code></td></tr>
+    <tr><td>OCR fallback</td><td><code>PageIndexRAG(ocr_backend=TesseractOcrBackend(), ocr_fallback=True)</code></td></tr>
+  </table>
+
+  <h2 class="mod-title">OCR Backends</h2>
+  <table>
+    <tr><th>Backend</th><th>Type</th><th>Extra</th></tr>
+    <tr><td>TesseractOcrBackend</td><td>Local CPU</td><td><code>[rag-ocr-tesseract]</code></td></tr>
+    <tr><td>EasyOcrBackend</td><td>Local GPU/CPU</td><td><code>[rag-ocr-easy]</code></td></tr>
+    <tr><td>GoogleVisionBackend</td><td>Cloud</td><td><code>[rag-ocr-google]</code></td></tr>
+    <tr><td>GoogleDocumentAIBackend</td><td>Cloud (layout-aware)</td><td><code>[rag-ocr-google]</code></td></tr>
+    <tr><td>AWSTextractBackend</td><td>Cloud</td><td><code>[rag-ocr-aws]</code></td></tr>
+    <tr><td>AzureDocumentIntelligenceBackend</td><td>Cloud</td><td><code>[rag-ocr-azure]</code></td></tr>
+  </table>
+
+  <h2 class="mod-title">Usage Example</h2>
+  <pre><code>from ractogateway.rag.page_index import PageIndexRAG, TesseractOcrBackend
+
+rag = PageIndexRAG(
+    llm_kit=kit,
+    ocr_backend=TesseractOcrBackend(),
+    ocr_fallback=True   # OCR only if page has no extractable text
+)
+rag.ingest("legal_contract.pdf")
+rag.save("contract_index.json")
+
+# Later session:
+rag2 = PageIndexRAG.load("contract_index.json", llm_kit=kit)
+result = rag2.query("What is the termination clause?")
+print(result.answer.content)</code></pre>
+
+  <div class="info-box"><strong>RactoRAG vs PageIndexRAG:</strong> Use <code>RactoRAG</code> for semantic similarity ("find content about authentication") and <code>PageIndexRAG</code> for keyword precision ("find pages containing 'Section 4.2 indemnification'").</div>
+</div>
+
+<!-- SECTION 9: PIPELINES -->
+<div class="page page-break">
+  <h1 class="section-title">9. Pipelines</h1>
+
+  <h2 class="mod-title">SQL Analyst Pipeline</h2>
+  <p>Natural language → SQL → pandas DataFrame → Markdown answer + optional Plotly chart. 4-step pipeline with retry logic, RBAC, schema caching, and memory.</p>
+  <pre><code>from ractogateway.pipelines.sql_analyst import SQLAnalystPipeline
+
+pipeline = SQLAnalystPipeline(
+    kit=kit,
+    connection_string="postgresql://user:pass@localhost/db",
+    max_sql_retries=2,       # retry SQL gen on DB error
+    max_rows=10_000,         # auto-inject LIMIT
+    force_read_only=True,    # block DROP/DELETE/TRUNCATE
+    allowed_tables=["orders", "customers"],  # RBAC
+    blocked_columns={"users": ["password_hash"]},
+    mask_columns={"orders": ["credit_card"]},
+)
+result = pipeline.run("What were total sales last month?")
+print(result.answer)        # Markdown answer
+result.plotly_figure        # Plotly Figure object
+result.to_csv()             # export data</code></pre>
+
+  <h2 class="mod-title">Agent Pipeline — ReAct Loop</h2>
+  <p>Autonomous agent that reasons, calls tools, observes results, and loops until it reaches a final answer or max_steps. Supports parallel tool execution.</p>
+  <pre><code>from ractogateway.pipelines.agent import AgentPipeline, make_finish_tool, make_sql_tool
+
+agent = AgentPipeline(
+    kit=kit,
+    tools=[make_finish_tool(), make_sql_tool(engine=db_engine)],
+    max_steps=8,
+    max_parallel_tools=4   # LLM can request parallel tool calls
+)
+result = agent.run("Find the top 3 customers by revenue this year")
+print(result.final_answer)
+print(result.to_markdown())  # formatted step-by-step trace</code></pre>
+
+  <h3 class="sub-title">ReAct Loop Logic</h3>
+  <div class="arch-flow">
+    <div class="arch-box">User Query</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">LLM: {thought, tool_name, tool_input}</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Execute Tool</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Observation appended</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Repeat until finish()</div>
+  </div>
+
+  <h2 class="mod-title">Video Processor Pipeline</h2>
+  <p>End-to-end video analysis: frame extraction → deduplication → transcription → vision LLM analysis → structured summary + optional RAG storage.</p>
+  <table>
+    <tr><th>Step</th><th>Options</th></tr>
+    <tr><td>Input</td><td>Local path, HTTP URL, YouTube URL (yt-dlp), bytes, pre-extracted frames</td></tr>
+    <tr><td>Frame dedup</td><td>pHash (fast, default) or SSIM — configurable <code>similarity_threshold</code>%</td></tr>
+    <tr><td>Transcription</td><td>9 backends: faster-whisper, openai-whisper, OpenAI API, Google API, Groq, Deepgram, Ollama...</td></tr>
+    <tr><td>Vision analysis</td><td>INDIVIDUAL (one call/frame) or GRID (collage → one call)</td></tr>
+    <tr><td>Summary</td><td>7-section Markdown: overview, topics, whiteboard equations, screen content, timeline, key concepts, takeaways</td></tr>
+  </table>
+
+  <pre><code>result = pipeline.run("https://youtube.com/watch?v=...")
+answer = pipeline.answer_question(
+    "lecture.mp4",
+    question="What algorithm was demonstrated at 5:30?",
+    focus_time="5:30"        # accepts "MM:SS", "HH:MM:SS", "2 mins 10 sec", "90s"
+)
+print(answer.answer)</code></pre>
+
+  <h2 class="mod-title">List Classifier Pipeline</h2>
+  <p>Routes free-text input to best-matching item(s) from a predefined list. Uses dynamic Pydantic enum validation — so the LLM can only return valid options.</p>
+  <pre><code>from ractogateway.pipelines.list_classifier import ListClassifierPipeline
+
+clf = ListClassifierPipeline(
+    kit=kit,
+    options=["billing", "technical_support", "sales", "returns"],
+    selection_mode="single",
+    include_confidence=True,
+    include_reasoning=True
+)
+result = clf.run("My invoice has a wrong charge")
+print(result.selected)       # "billing"
+print(result.confidence)     # 0.96
+print(result.reasoning)      # "The user mentions an invoice issue..."</code></pre>
+</div>
+
+<!-- SECTION 10: FINETUNE -->
+<div class="page page-break">
+  <h1 class="section-title">10. Fine-Tuning Module</h1>
+  <p>Production-grade multimodal training pipeline for OpenAI, Google Gemini, and Anthropic Claude. Provider-agnostic dataset format with per-provider serialization.</p>
+
+  <pre><code>from ractogateway.finetune import RactoDataset, RactoTrainingExample, RactoTrainingMessage
+
+example = RactoTrainingExample(messages=[
+    RactoTrainingMessage(role="system", content="You are a SQL expert."),
+    RactoTrainingMessage(role="user", content="Count all users"),
+    RactoTrainingMessage(role="assistant", content="SELECT COUNT(*) FROM users;"),
+])
+
+dataset = RactoDataset(examples=[example, ...])
+train_ds, test_ds = dataset.train_test_split(test_size=0.2)
+train_ds.to_jsonl("train.jsonl")   # OpenAI-compatible format
+
+# Submit fine-tuning job
+from ractogateway.finetune import OpenAIFineTuner
+tuner = OpenAIFineTuner(api_key="...")
+job = tuner.submit(dataset=train_ds, model="gpt-4o-mini-2024-07-18")
+status = tuner.status(job.id)
+fine_tuned_model = tuner.download(job.id)</code></pre>
+
+  <table>
+    <tr><th>Method</th><th>What it does</th></tr>
+    <tr><td><code>dataset.filter(fn)</code></td><td>Filter examples by predicate</td></tr>
+    <tr><td><code>dataset.map(fn)</code></td><td>Transform examples</td></tr>
+    <tr><td><code>dataset.to_jsonl(path)</code></td><td>Serialize to JSONL (OpenAI format)</td></tr>
+    <tr><td><code>example.to_openai()</code></td><td>Provider-specific serialization</td></tr>
+    <tr><td><code>example.to_anthropic()</code></td><td>Provider-specific serialization</td></tr>
+    <tr><td><code>example.to_gemini()</code></td><td>Provider-specific serialization</td></tr>
+  </table>
+</div>
+
+<!-- SECTION 11: TRADITIONAL VS RACTOGATEWAY -->
+<div class="page page-break">
+  <h1 class="section-title">11. Traditional Methods vs RactoGateway</h1>
+
+  <h2 class="mod-title">Provider Integration</h2>
+  <div class="vs-grid">
+    <div class="vs-traditional">
+      <h4>❌ Traditional (raw SDKs)</h4>
+      <pre style="font-size:10px; margin:0;"><code>import openai, anthropic, google.generativeai
+
+# Different API per provider
+oai = openai.OpenAI()
+oai.chat.completions.create(
+    model="gpt-4o",
+    messages=[{"role":"user","content":"Hi"}]
+)
+
+ant = anthropic.Anthropic()
+ant.messages.create(
+    model="claude-opus-4-6",
+    max_tokens=1024,
+    messages=[{"role":"user","content":"Hi"}]
+)
+# Different response shapes:
+# oai: .choices[0].message.content
+# ant: .content[0].text</code></pre>
+    </div>
+    <div class="vs-racto">
+      <h4>✅ RactoGateway</h4>
+      <pre style="font-size:10px; margin:0;"><code>from ractogateway.openai_developer_kit import Chat
+# from ractogateway.anthropic_developer_kit import Chat
+# from ractogateway.google_developer_kit import Chat
+# ↑ swap one line, everything else unchanged
+
+kit = Chat(model="gpt-4o", api_key="...")
+response = kit.chat(ChatConfig(
+    user_message="Hi"
+))
+# Always: response.content
+# All providers return LLMResponse</code></pre>
+    </div>
+  </div>
+
+  <h2 class="mod-title">Caching</h2>
+  <div class="vs-grid">
+    <div class="vs-traditional">
+      <h4>❌ Traditional</h4>
+      <p>Custom dict + manual SHA-256 hashing, no TTL, not thread-safe, per-developer implementation, no stats tracking.</p>
+      <pre style="font-size:10px; margin:0;"><code>cache = {}
+def call_llm(prompt):
+    key = hashlib.sha256(prompt.encode()).hexdigest()
+    if key in cache:
+        return cache[key]
+    resp = openai.chat.completions.create(...)
+    cache[key] = resp.choices[0].message.content
+    return cache[key]
+# No TTL, no size limit, not thread-safe</code></pre>
+    </div>
+    <div class="vs-racto">
+      <h4>✅ RactoGateway</h4>
+      <pre style="font-size:10px; margin:0;"><code>cache = ExactMatchCache(max_size=1024, ttl_seconds=3600)
+# Thread-safe, LRU eviction, TTL, stats
+# Key = hash(message + model + temp + max_tokens)
+kit = Chat(model="gpt-4o-mini",
+           exact_cache=cache,
+           semantic_cache=sem_cache)  # paraphrase hits too</code></pre>
+    </div>
+  </div>
+
+  <h2 class="mod-title">Model Routing</h2>
+  <div class="vs-grid">
+    <div class="vs-traditional">
+      <h4>❌ Traditional</h4>
+      <p>Manual if-else on keyword detection. Not standardized. Requires separate classifier call or static rules. Brittle.</p>
+      <pre style="font-size:10px; margin:0;"><code>def pick_model(prompt):
+    if len(prompt) > 500 or "analyze" in prompt:
+        return "gpt-4o"
+    return "gpt-4o-mini"
+# No scoring, no validation, not composable</code></pre>
+    </div>
+    <div class="vs-racto">
+      <h4>✅ RactoGateway</h4>
+      <pre style="font-size:10px; margin:0;"><code>router = CostAwareRouter([
+    RoutingTier(model="gpt-4o-mini", max_score=30),
+    RoutingTier(model="gpt-4o",       max_score=70),
+    RoutingTier(model="o3-mini",      max_score=100),
+])
+kit = Chat(model="auto", router=router)
+# O(1) heuristic, no extra API call
+# Validated ascending order at construction</code></pre>
+    </div>
+  </div>
+
+  <h2 class="mod-title">RAG</h2>
+  <div class="vs-grid">
+    <div class="vs-traditional">
+      <h4>❌ Traditional (LangChain/LlamaIndex)</h4>
+      <p>Heavy framework dependency. Opaque abstractions. Hard to debug. Tightly coupled components. Configuration over code.</p>
+    </div>
+    <div class="vs-racto">
+      <h4>✅ RactoGateway</h4>
+      <p>Each component (reader, chunker, processor, embedder, store) is a separate class you compose. Swap any layer independently. Zero hidden magic. 8 vector stores, pure Python BM25 alternative.</p>
+    </div>
+  </div>
+
+  <h2 class="mod-title">Observability</h2>
+  <div class="vs-grid">
+    <div class="vs-traditional">
+      <h4>❌ Traditional</h4>
+      <p>Manual logging with <code>print()</code> or custom middleware. No token counting. No cost tracking. No standardized spans. Each team reinvents.</p>
+    </div>
+    <div class="vs-racto">
+      <h4>✅ RactoGateway</h4>
+      <p>Pass <code>tracer=RactoTracer()</code> and <code>metrics=GatewayMetricsMiddleware()</code>. Automatic OTEL spans, Prometheus metrics, cost estimation, cache hit tracking — zero code changes in business logic.</p>
+    </div>
+  </div>
+
+  <h2 class="mod-title">Prompt Engineering</h2>
+  <div class="vs-grid">
+    <div class="vs-traditional">
+      <h4>❌ Traditional</h4>
+      <pre style="font-size:10px; margin:0;"><code>system = f"""You are a {role}.
+Your job is to {task}.
+Always {constraint1}.
+Never {constraint2}.
+Return: {output_format}"""
+# String concatenation, no structure,
+# hard to test, easy to break formatting</code></pre>
+    </div>
+    <div class="vs-racto">
+      <h4>✅ RactoGateway</h4>
+      <pre style="font-size:10px; margin:0;"><code>prompt = RactoPrompt(
+    role="You are a senior analyst.",
+    aim="Answer questions accurately.",
+    constraints=["Never guess", "Cite sources"],
+    tone="professional",
+    output_format="Markdown table"
+)
+# .compile() → structured system string
+# Testable, consistent, reusable</code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- SECTION 12: INTERVIEW Q&A -->
+<div class="page page-break">
+  <h1 class="section-title">12. Interview Questions &amp; Model Answers</h1>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q1.</span> What is RactoGateway and why would you use it over calling OpenAI directly?</div>
+    <div class="qa-a">
+      RactoGateway is a unified LLM gateway SDK that abstracts over 5 providers (OpenAI, Google, Anthropic, Ollama, HuggingFace) behind an identical API. Instead of learning 5 different SDKs with different request/response shapes, you write one <code>kit.chat(ChatConfig(...))</code> call and swap providers by changing one import line. Beyond unification, it adds production infrastructure that you'd otherwise build yourself: caching (exact + semantic), cost-aware routing, context truncation, batching, Redis infrastructure, OTEL tracing, Prometheus metrics, full RAG pipelines, and prebuilt agent/video/SQL pipelines — all composable and optional.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q2.</span> Explain the middleware pipeline. In what order does it execute?</div>
+    <div class="qa-a">
+      The middleware pipeline executes in this order: <strong>Truncate → Exact Cache check → Semantic Cache check → Route (pick model) → API call → Write both caches → Emit telemetry</strong>. Truncation happens first because we need to know the final message list before hashing for the cache. Cache checks come next so we never make an API call for a known response. Routing happens after cache because we need the actual model name to query the provider. Cache writes and telemetry happen last, after we have a real response.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q3.</span> How does CostAwareRouter decide which model to use?</div>
+    <div class="qa-a">
+      It computes a complexity score 0–100 using two heuristics, both capped at 50 points each. <strong>Token estimate</strong>: <code>len(text)//4</code> tokens, scaled linearly up to a saturation point of 400 tokens (0–50 pts). <strong>Keyword density</strong>: checks 26+ reasoning-heavy keywords like "analyze", "implement", "step by step" — 8 points per unique match, capped at 50. It then walks tiers cheapest-first and returns the first tier whose <code>max_score ≥ score</code>. Zero extra API calls, O(1) computation, thread-safe (no mutable state).
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q4.</span> What's the difference between ExactMatchCache and SemanticCache?</div>
+    <div class="qa-a">
+      <strong>ExactMatchCache</strong> uses SHA-256 hashing of the full request signature (message + model + temperature + max_tokens). It's O(1) lookup via OrderedDict. Cache key must match exactly — "What is Python?" and "what is python?" are different keys. <strong>SemanticCache</strong> embeds the user message and computes cosine similarity against stored embeddings. Hits on paraphrases ("What's Python?" = "Explain Python to me"). It's O(n) per lookup over stored entries. In practice: exact cache is checked first (fast), semantic cache on miss (slower but catches paraphrases). Both support TTL and max_size.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q5.</span> What is the RACTO principle in RactoPrompt?</div>
+    <div class="qa-a">
+      RACTO stands for <strong>Role, Aim, Constraints, Tone, Output</strong>. Instead of building prompt strings with f-strings (error-prone, hard to test), you declare a structured <code>RactoPrompt</code> object with typed fields. <code>.compile()</code> produces a consistent system message. <code>.to_messages(user_message)</code> produces the full message list. Benefits: prompts are testable (just assert on the compiled string), reusable across kits, and force the developer to think through all dimensions of the prompt. Common mistake: the field is <code>output_format</code>, not <code>output</code>.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q6.</span> Why does RactoGateway use lazy imports everywhere?</div>
+    <div class="qa-a">
+      Optional dependencies (openai, anthropic, redis, faiss, etc.) are imported inside <code>_require_xxx()</code> helper functions that raise <code>ImportError</code> with a helpful pip install hint if the package isn't installed. This means: (1) installing <code>ractogateway</code> doesn't force you to install all provider SDKs — only what you use; (2) the core package stays lightweight; (3) users get clear error messages ("pip install ractogateway[redis]") rather than cryptic ImportError traces at module load time.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q7.</span> How does the Agent Pipeline implement the ReAct pattern?</div>
+    <div class="qa-a">
+      ReAct = Reason + Act. The LLM is prompted to output structured JSON: <code>{"thought": "...", "tool_name": "...", "tool_input": {...}}</code>. The pipeline extracts this, executes the named tool, and appends the result as an observation to the conversation transcript. This loops up to <code>max_steps</code> times. When the LLM calls <code>finish(answer="...")</code>, the loop terminates and the answer is returned. The agent can also emit <code>{"tool_calls": [...]}</code> for parallel tool execution — sync uses <code>ThreadPoolExecutor</code>, async uses <code>asyncio.gather</code>.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q8.</span> What is the difference between RactoRAG and PageIndexRAG?</div>
+    <div class="qa-a">
+      <strong>RactoRAG</strong> is a full vector pipeline: documents are embedded into dense vectors, stored in a vector database (Chroma, FAISS, Pinecone...), and queries are answered via approximate nearest-neighbor search by cosine similarity. Best for semantic similarity ("find content about authentication flows"). <strong>PageIndexRAG</strong> is vectorless — it uses BM25 (Okapi BM25) keyword scoring with a two-stage retrieval: an inverted index narrows candidates, BM25 ranks them. Zero embeddings, zero vector store. Best for keyword-precise documents (legal contracts, technical specs) where exact terms matter. Also supports OCR for scanned PDFs.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q9.</span> How does the SQL Analyst Pipeline protect against malicious queries?</div>
+    <div class="qa-a">
+      Multiple layers of protection: (1) <strong>ReadOnlySQLGuard</strong> — regex-blocks DDL/DML (DROP, DELETE, TRUNCATE, CREATE, ALTER) before SQL is executed; (2) <strong>allowed_tables</strong> — the schema sent to the LLM only includes whitelisted tables, so the LLM can't even generate SQL against unauthorized tables; (3) <strong>blocked_columns</strong> — excluded from schema entirely; (4) <strong>mask_columns</strong> — values replaced with <code>"***MASKED***"</code> in result rows (PII protection); (5) <strong>max_sql_retries</strong> — DB errors are fed back to LLM for self-correction, not swallowed. Combined: the LLM can't see what it shouldn't, and can't write what it shouldn't.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q10.</span> How does native thinking differ from chain-of-thought in RactoGateway?</div>
+    <div class="qa-a">
+      <strong>Chain of Thought</strong> (<code>chain_of_thought=True</code>) is prompt-level — it appends a constraint like "think step by step before answering" to the system prompt via <code>apply_chain_of_thought()</code>. The reasoning appears inline in the response content. Cost: zero extra tokens beyond what the model generates. <strong>Native Thinking</strong> (<code>native_thinking=True</code>) is model-level — it activates the model's internal reasoning mechanism (Anthropic's thinking blocks, Google's thought parts). The thinking is separate from the final answer, accessible via <code>response.thinking</code>. Anthropic forces <code>temperature=1</code>. More powerful but costs more tokens (<code>thinking_budget</code> param controls how many).
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q11.</span> What design pattern does the adapter layer implement and why?</div>
+    <div class="qa-a">
+      The <strong>Adapter pattern</strong>. <code>BaseLLMAdapter</code> defines the interface: <code>run()</code>, <code>arun()</code>, <code>translate_tools()</code>. Each provider adapter (OpenAI, Google, Anthropic, Ollama, HF) implements this interface, handling provider-specific request building, response parsing, tool schema translation, and error wrapping. The developer kits don't know which provider they're talking to — they call <code>adapter.run()</code> and get back <code>LLMResponse</code>. Adding a new provider means writing one new adapter class, not touching any kit code.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q12.</span> How does RedisRateLimiter implement a sliding window?</div>
+    <div class="qa-a">
+      It uses a Redis <strong>INCRBY + EXPIRE pipeline</strong>. For each request, it atomically increments a per-user key by the token count and sets an expiry of 60 seconds if the key is new. The key is namespaced as <code>{key_prefix}:{user_id}</code>. If the current value after increment exceeds <code>max_tokens_per_minute</code>, the call returns <code>False</code>. This is a simplified sliding window — technically a "fixed window with rolling expiry" — but it's atomic, O(1), and works across distributed servers sharing the same Redis instance.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q13.</span> How does the Video Processor deduplicate frames?</div>
+    <div class="qa-a">
+      Default method: <strong>pHash (perceptual hash)</strong>. Each frame is converted to an integer hash via <code>_phash_as_int()</code>. Similarity between two frames is computed as <code>1 - hamming_distance(a, b) / 64</code> using XOR + popcount — O(1) per comparison. The async path uses <code>ThreadPoolExecutor</code> to hash frames in parallel, then compares sequentially. If similarity ≥ <code>similarity_threshold</code> (default 85%), the frame is discarded as a duplicate. Alternative: SSIM (structural similarity) for more perceptually accurate dedup at higher CPU cost.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q14.</span> Why does PageIndexRAG use SHA-256 for deduplication?</div>
+    <div class="qa-a">
+      SHA-256 is computed over the <strong>raw file bytes</strong> before any parsing. This means the dedup check happens before any expensive PDF parsing, OCR, or indexing — so re-ingesting a file you've already processed is a no-op that returns the cached entries immediately. It also handles edge cases: two files with identical content but different names are correctly identified as duplicates. The hash is stored in <code>_file_hashes: dict[str, list[PageEntry]]</code> mapping <code>sha256 → entries</code>.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q15.</span> How does token truncation work and what does it preserve?</div>
+    <div class="qa-a">
+      <code>TokenTruncator</code> uses a sliding-window strategy. When the estimated token count (sum of <code>len(msg.content)//4</code> for all messages, or tiktoken if installed) exceeds the model's context limit minus <code>safety_margin</code>, it trims the history. It <strong>always preserves</strong>: the first <code>keep_first_n</code> messages (system prompt), the last <code>keep_last_n</code> messages (recent context), and the current user message. Messages in the middle are dropped. This keeps instructions and recent context while sacrificing old conversation turns. The model's context limit comes from a built-in table covering 50+ models.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q16.</span> What is the OllamaServerManager and when would you use it?</div>
+    <div class="qa-a">
+      <code>OllamaServerManager</code> manages the Ollama subprocess lifecycle programmatically. It starts Ollama on a custom port (via <code>OLLAMA_HOST</code> env var), polls <code>/api/tags</code> until ready, and cleans up on context exit (or via atexit handler as safety net). You'd use it in: (1) CI/CD pipelines where you need a local LLM for integration tests without a persistent Ollama daemon; (2) edge deployments where your app manages the model server lifecycle; (3) testing where you need to control startup/shutdown programmatically. The context manager pattern ensures the server is always stopped even if an exception occurs.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q17.</span> How does the ToolRegistry translate Python functions to provider tool schemas?</div>
+    <div class="qa-a">
+      <code>ToolRegistry</code> uses Python <strong>introspection</strong>: it reads the function's <code>__annotations__</code> for parameter types, maps them to JSON Schema types (str→"string", int→"integer", bool→"boolean", list→"array", etc.), and parses the docstring (numpy or Google style) for parameter descriptions. This produces a canonical <code>ToolSchema</code> object. When an adapter needs to call a tool, it calls <code>registry.translate_tools(adapter)</code> which converts the canonical schema to the provider's specific format (OpenAI uses "function" wrapper, Anthropic uses "input_schema", Google uses "function_declarations").
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q18.</span> What is the SQL retry mechanism in SQLAnalystPipeline?</div>
+    <div class="qa-a">
+      <code>_sql_with_retry()</code> / <code>_asql_with_retry()</code> loop up to <code>max_sql_retries + 1</code> times. On each iteration, the LLM generates SQL, it's executed against the database, and if a DB error occurs (invalid column name, syntax error, etc.), the error message is appended to the prompt and sent back to the LLM: "You generated this SQL: [sql]. It produced this error: [error]. Please fix it." The LLM sees its mistake and self-corrects. This is particularly valuable for complex schemas where the LLM might hallucinate a column name — the database error grounds it back to reality.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q19.</span> How does RactoGateway handle streaming responses?</div>
+    <div class="qa-a">
+      Each kit's <code>stream()</code> / <code>astream()</code> returns an iterator/async-iterator of <code>StreamChunk</code> objects. Each chunk contains a <code>StreamDelta</code> with the incremental text token. For native thinking, the delta also has a <code>thinking</code> field and the chunk accumulates <code>accumulated_thinking</code>. Provider-specific streaming events are normalized: Anthropic's <code>content_block_delta</code>/<code>thinking_delta</code>, OpenAI's <code>choices[0].delta.content</code>, Google's streamed candidates — all mapped to the same <code>StreamChunk</code> shape. The <code>is_thinking</code> boolean on the chunk indicates whether the current token is part of the reasoning trace.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q20.</span> How would you add a new LLM provider to RactoGateway?</div>
+    <div class="qa-a">
+      Three steps: (1) Create a new adapter class in <code>adapters/</code> inheriting from <code>BaseLLMAdapter</code> — implement <code>_build_request()</code>, <code>_normalise()</code>, <code>run()</code>, <code>arun()</code>, and <code>translate_tools()</code>. (2) Create a new developer kit in <code>new_provider_developer_kit/</code> that composes the adapter, implements the middleware pipeline, and exposes <code>chat()</code>, <code>achat()</code>, <code>stream()</code>, <code>astream()</code>. (3) Wrap the provider SDK import in a <code>_require_new_provider()</code> lazy loader and add the extra to <code>pyproject.toml</code>. The pipelines, RAG, and other modules work with any kit — no changes needed.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q21.</span> What is the adapter pool and why does it matter for routing?</div>
+    <div class="qa-a">
+      The adapter pool is a <code>dict[str, Adapter]</code> in each developer kit, mapping model names to pre-initialized adapters. When <code>CostAwareRouter</code> selects a model like <code>"gpt-4o"</code>, the kit does <code>adapter = self._adapter_pool[model]</code> — O(1) lookup, no re-initialization. Without the pool, every routed request would need to instantiate a new adapter (creating HTTP clients, loading configs). With the pool, adapters are created once at kit construction time for each configured model tier, making model switching essentially free at runtime.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q22.</span> How does the ListClassifierPipeline prevent the LLM from hallucinating options?</div>
+    <div class="qa-a">
+      It uses <strong>dynamic Pydantic enum validation</strong>. At runtime, it programmatically creates a Pydantic model with an enum field whose allowed values are exactly the provided <code>options</code> list. The LLM is instructed to return structured JSON matching this schema. When the response is parsed, Pydantic validation enforces that the selected value must be one of the valid options — if the LLM returns something outside the list, it fails validation and triggers a retry. This is more reliable than asking the LLM to "only pick from the list" in the prompt, because validation happens at the code level.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q23.</span> What extras/install options does RactoGateway offer?</div>
+    <div class="qa-a">
+      Core extras: <code>[openai]</code>, <code>[google]</code>, <code>[anthropic]</code>, <code>[all]</code>. RAG: <code>[rag]</code>, <code>[rag-pdf]</code>, <code>[rag-word]</code>, <code>[rag-excel]</code>, <code>[rag-image]</code>, <code>[rag-nlp]</code>, <code>[rag-all]</code>. Stores: <code>[rag-chroma]</code>, <code>[rag-faiss]</code>, <code>[rag-pinecone]</code>, <code>[rag-qdrant]</code>, <code>[rag-pgvector]</code>, <code>[rag-milvus]</code>, <code>[rag-weaviate]</code>. OCR: <code>[rag-ocr-tesseract]</code>, <code>[rag-ocr-easy]</code>, <code>[rag-ocr-google]</code>, <code>[rag-ocr-aws]</code>, <code>[rag-ocr-azure]</code>. Infrastructure: <code>[redis]</code>, <code>[cache]</code>. Observability: <code>[telemetry]</code>, <code>[prometheus]</code>, <code>[observability]</code>. Pipelines: <code>[pipelines-sql]</code>, <code>[pipelines-sql-viz]</code>, <code>[pipelines-agent]</code>, <code>[pipelines-video]</code>, <code>[pipelines-video-full]</code>. This granularity means you only install what you use.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q24.</span> How does the telemetry module estimate LLM cost?</div>
+    <div class="qa-a">
+      <code>RactoTracer</code> holds a <code>price_table: dict[str, ModelPricing]</code> where each <code>ModelPricing</code> has <code>input_price_per_million</code> and <code>output_price_per_million</code> (USD). After every API call, it reads <code>response.usage["input_tokens"]</code> and <code>response.usage["output_tokens"]</code> from <code>LLMResponse</code> and computes: <code>cost = (input_tokens * input_price + output_tokens * output_price) / 1_000_000</code>. This is emitted as the <code>estimated_cost_usd</code> span attribute. The default price table (<code>_pricing.py</code>) covers all major models. Users can override with custom pricing for enterprise agreements.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q25.</span> What is the VideoProcessorPipeline's passive mode?</div>
+    <div class="qa-a">
+      Passive mode (<code>VideoProcessingMode.PASSIVE</code>) is for analyzing a specific time window rather than the full video. You provide a <code>focus_time_seconds</code> (e.g., "2:30" = 150s) and <code>window_seconds</code> (default 5.0). The pipeline calls <code>extract_frames_window()</code> with <code>start = focus - window</code> and <code>end = focus + window</code>, extracting only frames in that range. Timestamps in the result are absolute (seconds from video start). Use case: a student says "explain what happened at the 5:30 mark" — the pipeline extracts only those frames and answers the question. The <code>answer_question()</code> method uses this under the hood when <code>focus_time</code> is provided.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q26.</span> How does the fine-tuning module handle multi-provider dataset serialization?</div>
+    <div class="qa-a">
+      <code>RactoTrainingExample</code> stores messages as <code>RactoTrainingMessage</code> objects in a provider-neutral format. Each message has <code>to_openai()</code>, <code>to_anthropic()</code>, and <code>to_gemini()</code> methods that serialize to the provider's expected format. <code>RactoDataset.to_jsonl()</code> defaults to OpenAI format (JSONL with <code>{"messages": [...]}</code>). Multimodal attachments (<code>RactoFile</code> objects) are handled per-provider — base64-encoded images in OpenAI format, Vertex AI inline data in Google format, etc. This means you define your dataset once and can submit to any supported fine-tuning API without reformatting.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q27.</span> What happens when you set model="auto" and no router is provided?</div>
+    <div class="qa-a">
+      The kit raises a <code>ValueError</code> immediately: <code>"model='auto' requires a CostAwareRouter to be provided."</code> This is a fail-fast design — rather than silently picking a default model or falling back, the error surfaces at the point of use (the first <code>chat()</code> call, or at kit construction depending on implementation). This follows the principle of making misconfiguration loud and early rather than producing silent incorrect behavior.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q28.</span> How does RactoGateway's architecture make it easy to test without API keys?</div>
+    <div class="qa-a">
+      Three mechanisms: (1) <strong>In-memory telemetry</strong>: <code>RactoTracer(in_memory=True)</code> records spans in memory — no OTLP server needed. Tests assert on <code>tracer.spans</code>. (2) <strong>Monkeypatching adapters</strong>: since every kit composes a <code>BaseLLMAdapter</code>, tests can replace <code>adapter.run</code> with a mock that returns a fake <code>LLMResponse</code>. (3) <strong>OllamaServerManager</strong>: integration tests can use a real local model without any API key. The lazy import pattern also helps — you can test modules that don't need a specific provider without installing that provider's SDK.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q29.</span> What is the difference between AsyncSQLAnalystPipeline and SQLAnalystPipeline?</div>
+    <div class="qa-a">
+      <code>SQLAnalystPipeline</code> has both <code>run()</code> (sync) and <code>arun()</code> (async) — the sync version blocks the thread, suitable for scripts and CLIs. <code>AsyncSQLAnalystPipeline</code> exposes only <code>run()</code> but it is async — designed for FastAPI/Starlette/async frameworks where you can't have blocking calls in the event loop. Internally, async versions use <code>asyncio.to_thread()</code> for blocking I/O (DB queries, file reads) to avoid blocking the event loop. The same pattern applies to VideoProcessorPipeline and AgentPipeline.
+    </div>
+  </div>
+
+  <div class="qa-block">
+    <div class="qa-q"><span class="qnum">Q30.</span> If you had to add persistent memory to the AgentPipeline, how would you do it using existing RactoGateway components?</div>
+    <div class="qa-a">
+      Use <code>make_memory_tools()</code> which returns a pair of tools: <code>remember(key, value)</code> and <code>recall(key)</code>. For in-process memory, these operate on a dict. For persistent cross-session memory, back it with <code>RedisChatMemory</code>: implement a custom storage backend using <code>memory.append(conv_id, "memory", f"{key}={value}")</code> and <code>memory.get_history(conv_id)</code> filtered for memory entries. The agent can then explicitly choose to remember facts between sessions. Alternatively, use the <code>memory=</code> constructor param on <code>SQLAnalystPipeline</code> as a reference — it accepts any duck-typed object with <code>get_history(session_id)</code> and <code>append(session_id, role, content)</code>, which <code>RedisChatMemory</code> already implements.
+    </div>
+  </div>
+
+</div>
+
+<!-- FOOTER -->
+<div class="page" style="text-align:center; padding-top:60px; color:#999; font-size:11px;">
+  <p>RactoGateway Interview Guide · avi@intelliteam.ai · May 2026</p>
+  <p style="margin-top:6px;">Generated from source code — all code references verified against actual implementation.</p>
+</div>
+
+</body>
+</html>
