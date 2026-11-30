@@ -98,6 +98,9 @@ class GoldenSample(BaseModel):
     """One evaluation example.  Every field except the ones a metric needs is optional."""
 
     model_config = ConfigDict(extra="allow")
+    # Declared explicitly (pydantic's documented pattern) so the extra-field
+    # annotation resolves in this module; inheriting it fails under Sphinx autodoc.
+    __pydantic_extra__: dict[str, Any] = Field(init=False)
 
     id: str | None = None
     user_input: str | None = None

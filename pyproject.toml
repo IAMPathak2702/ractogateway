@@ -382,6 +382,8 @@ include = [
 target-version = "py310"
 line-length = 99
 src = ["src", "tests"]
+# Markdown code samples (AGENTS.md, docs) use hand-aligned comments; don't reformat them.
+extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = [
@@ -579,6 +581,8 @@ module = [
     "google.*",
     "anthropic.*",
     # RAG optional deps
+    "pyroaring",
+    "pyroaring.*",
     "pypdf.*",
     "pdf2image",
     "pdf2image.*",

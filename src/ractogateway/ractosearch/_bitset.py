@@ -156,7 +156,8 @@ def resolve_backend(backend: BitsetBackend) -> type[Any]:
                 "The 'roaring' bitset backend requires pyroaring. "
                 "Install it with:  pip install ractogateway[search]"
             ) from exc
-        return BitMap
+        roaring_cls: type[Any] = BitMap
+        return roaring_cls
     return IntDocSet
 
 
@@ -189,12 +190,12 @@ def to_numpy(docset: Any, np_module: Any) -> NDArray[np.intp]:
     if isinstance(docset, IntDocSet):
         data = docset.to_bytes()
         if not data:
-            return np_module.empty(0, dtype=np_module.intp)  # type: ignore[no-any-return]
+            return np_module.empty(0, dtype=np_module.intp)  # type: ignore[no-any-return,unused-ignore]
         unpacked = np_module.unpackbits(
             np_module.frombuffer(data, dtype=np_module.uint8), bitorder="little"
         )
-        return np_module.flatnonzero(unpacked)  # type: ignore[no-any-return]
+        return np_module.flatnonzero(unpacked)  # type: ignore[no-any-return,unused-ignore]
     if hasattr(docset, "to_array"):
         arr = np_module.frombuffer(docset.to_array(), dtype=np_module.uint32)
-        return arr.astype(np_module.intp)  # type: ignore[no-any-return]
-    return np_module.fromiter(iter(docset), dtype=np_module.intp, count=len(docset))  # type: ignore[no-any-return]
+        return arr.astype(np_module.intp)  # type: ignore[no-any-return,unused-ignore]
+    return np_module.fromiter(iter(docset), dtype=np_module.intp, count=len(docset))  # type: ignore[no-any-return,unused-ignore]

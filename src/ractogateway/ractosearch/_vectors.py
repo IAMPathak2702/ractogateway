@@ -60,7 +60,7 @@ class VectorStore:
         norm = float(np_.linalg.norm(arr))
         if norm == 0.0:
             raise EmbedderError("Zero vector cannot be indexed for cosine similarity")
-        return arr / norm  # type: ignore[no-any-return]
+        return arr / norm  # type: ignore[no-any-return,unused-ignore]
 
     def set(self, doc: int, vector: Any) -> NDArray[np.float32]:
         arr = self.normalise(vector)

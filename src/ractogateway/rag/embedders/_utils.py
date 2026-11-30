@@ -46,7 +46,7 @@ _INSTRUCT_MODEL_MARKERS = (
 
 
 def is_instruct_model(model: str) -> bool:
-    """Return ``True`` for models whose queries use ``Instruct: ...\nQuery: ``."""
+    """Return ``True`` for models whose queries use ``Instruct: ...\\nQuery: ``."""
     name = model_basename(model)
     return any(marker in name for marker in _INSTRUCT_MODEL_MARKERS)
 
@@ -78,7 +78,7 @@ def resolve_prefixes(
     """Resolve query/document prefixes; ``None`` means auto-detect from *model*.
 
     E5 models get ``"query: "`` / ``"passage: "``; instruct-style models
-    (Qwen3-Embedding, E5-instruct, ...) get an ``Instruct: ...\nQuery: ``
+    (Qwen3-Embedding, E5-instruct, ...) get an ``Instruct: ...\\nQuery: ``
     query prefix and no document prefix; everything else gets no prefix.
     """
     e5 = is_e5_model(model)
