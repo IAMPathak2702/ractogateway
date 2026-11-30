@@ -102,11 +102,24 @@ jobs:
       - name: Install build tools
         run: pip install --upgrade build hatch
 
+      # Start from an empty dist/: anything left there (old builds committed to
+      # the repo, earlier versions) would be uploaded too and PyPI rejects
+      # re-uploads with "400 File already exists", aborting the publish.
       - name: Build sdist and wheel
-        run: python -m build
+        run: |
+          rm -rf dist/
+          python -m build
 
-      - name: List build artifacts
-        run: ls -lh dist/
+      - name: Verify only this version is in dist/
+        run: |
+          ls -lh dist/
+          VERSION="${{ steps.meta.outputs.version }}"
+          for f in dist/*; do
+            case "$(basename "$f")" in
+              *-"$VERSION"-*|*-"$VERSION".tar.gz) ;;
+              *) echo "ERROR: unexpected file in dist/: $f"; exit 1 ;;
+            esac
+          done
 
       # ── 6. Publish to PyPI (OIDC trusted publishing — no token required) ─────
       - name: Publish to PyPI
