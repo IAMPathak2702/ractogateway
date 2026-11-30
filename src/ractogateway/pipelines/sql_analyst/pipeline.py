@@ -827,7 +827,7 @@ class SQLAnalystPipeline:
         else:
             pd_module = _require_pandas()
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         # ── Rate limiting ──────────────────────────────────────────────
         self._check_rate_limit(cfg["user_id"])

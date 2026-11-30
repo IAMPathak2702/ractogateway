@@ -1,8 +1,22 @@
 # Changelog
 
-## [Unreleased]
+The full history is in [CHANGELOG.md](https://github.com/IAMPathak2702/RactoGateway/blob/main/CHANGELOG.md).
 
-### Added
+## [0.4.0] - 2026-11-30
+
+```{include} ../../CHANGELOG.md
+:start-after: "## [0.4.0] - 2026-11-30"
+:end-before: "## [0.3.0] - 2026-11-29"
+```
+
+## [0.3.0] - 2026-11-29
+
+```{include} ../../CHANGELOG.md
+:start-after: "## [0.3.0] - 2026-11-29"
+:end-before: "## [0.2.2]"
+```
+
+### Also in 0.3.0 (docs and PageIndexRAG)
 
 - **PageIndexRAG**: Added `add_document`, `add_texts`, and `search` aliases to `PageIndexRAG` for compatibility with documentation examples and `AgentPipeline`.
 - **PageIndexRAG**: Added `text` and `content` property aliases to `PageIndexResult` and `PageEntry`.

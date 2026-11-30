@@ -360,6 +360,69 @@ Each step emits a span named `agent_step` with attributes:
 
 ---
 
+## Multi-agent handoffs
+
+`make_agent_tool` turns an agent into a tool, so a supervisor agent can
+delegate to specialists. Each specialist runs its own loop with its own tools
+and model; its final answer comes back as the tool observation. Handoffs nest
+to any depth.
+
+```python
+from ractogateway.pipelines.agent import AgentPipeline, make_agent_tool
+
+researcher = AgentPipeline(cheap_kit, rag_pipeline=rag)
+analyst = AgentPipeline(strong_kit, sql_pipeline=sql)
+
+supervisor = AgentPipeline(
+    strong_kit,
+    tools=[
+        make_agent_tool(researcher, "ask_researcher", "Find facts in the company documents."),
+        make_agent_tool(analyst, "ask_analyst", "Answer questions that need database numbers."),
+    ],
+)
+result = supervisor.run("Compare Q3 revenue with what the board deck promised.")
+```
+
+| Parameter | Meaning |
+|-----------|---------|
+| `name` | Tool name the supervisor calls (letters, digits, `_`) |
+| `description` | One line telling the supervisor what the specialist is for |
+| `max_steps` | Step cap for each delegated task |
+| `include_trace` | Append the specialist's tool calls to the observation |
+
+When a specialist does not finish, the observation says so and gives the stop
+reason, so the supervisor can try another route.
+
+---
+
+## Durable runs: checkpoint and resume
+
+With a checkpoint store and a `run_id`, the loop state (steps, tool results,
+usage) is saved before every LLM call. If the process dies, `resume()`
+continues from the last completed step without re-running tools that already
+ran.
+
+```python
+from ractogateway.pipelines.agent import AgentPipeline, FileCheckpointStore
+
+agent = AgentPipeline(kit, tools=[...], checkpoint_store=FileCheckpointStore(".agent-runs"))
+result = agent.run("Research and summarise X", run_id="job-42")
+
+# Later, in a new process:
+result = agent.resume("job-42")          # or: await agent.aresume("job-42")
+```
+
+- A run that finishes (any stop reason except `ERROR`) deletes its checkpoint.
+- A run that raised, or stopped with `StopReason.ERROR` in `safe_mode`, keeps
+  it.
+- Reusing a `run_id` for a different goal raises `ValueError`.
+- `run_id` may use letters, digits, `_`, `.` and `-` (up to 128 characters).
+- Stores: `InMemoryCheckpointStore`, `FileCheckpointStore` (atomic JSON
+  files), or any object with `save(run_id, state)`, `load(run_id)` and
+  `delete(run_id)`, such as one backed by Redis.
+
+---
+
 ## Error handling
 
 | Scenario | `safe_mode=False` | `safe_mode=True` |

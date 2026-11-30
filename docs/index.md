@@ -2,8 +2,17 @@
 
 **One Python package for production-grade AI development.**
 
+> **New in 0.4.0:** the [gateway layer](guide/gateway.md): one-string model selection,
+> retries, cross-provider fallback, `cost_usd` on every response, prompt caching,
+> guardrails, spend budgets, an OpenAI-compatible HTTP proxy (`ractogateway serve`) and a
+> CLI; plus multi-agent handoffs and resumable agent runs.
+>
+> **New in 0.3.0:** the [Amazon Bedrock kit](guide/bedrock.md), Claude on Bedrock / Vertex AI / Foundry,
+> [editable prompts](guide/prompt_engine.md), a unified `reasoning_effort` setting, and
+> [security hardening](guide/security.md) (some defaults changed).
+
 RactoGateway is a unified AI SDK that gives you one clean interface for OpenAI,
-Google Gemini, Anthropic Claude, Ollama (local), and HuggingFace. It combines
+Google Gemini, Anthropic Claude, Amazon Bedrock, Ollama (local), and HuggingFace. It combines
 prompt engineering, strict Pydantic validation, tool calling, streaming,
 embeddings, fine-tuning, RAG, and production infrastructure in one library.
 
@@ -16,7 +25,9 @@ parsers.
 RactoGateway solves this by providing:
 
 - `RactoPrompt` (RACTO) for structured prompting with anti-hallucination guardrails.
-- Five unified developer kits: OpenAI (`gpt`), Google (`gemini`), Anthropic (`claude`), Ollama (`local`), HuggingFace (`hf`).
+- Six unified developer kits: OpenAI (`gpt`), Google (`gemini`), Anthropic (`claude`), Amazon Bedrock (`bedrock`), Ollama (`local`), HuggingFace (`hf`).
+- Editable, lockable prompts: `add_constraint`, `drop_constraint`, `set_role`, `set_output_format`, conditional `when=`.
+- One `reasoning_effort` setting mapped to every provider's reasoning controls.
 - Strict typed models for input/output and robust response validation.
 - Unified tool calling via `ToolRegistry`.
 - Typed streaming chunks and async support across providers.
@@ -24,6 +35,7 @@ RactoGateway solves this by providing:
 - Turn-key workflows: `SQLAnalystPipeline`, `ListClassifierPipeline`, `VideoProcessorPipeline`, `AgentPipeline`.
 - Email intelligence with `RactoMailKit` for grounded mailbox search, memory, and DAG orchestration.
 - Production controls: exact cache, semantic cache, routing, truncation, batch.
+- Gateway layer (0.4.0): `"provider/model"` strings, retries, cross-provider fallback, `cost_usd` on every response, prompt caching, guardrails, spend budgets, an OpenAI-compatible HTTP proxy and a CLI.
 - Ops modules for Redis, Celery, Kafka, MCP, and telemetry.
 
 ### Use-Case Map
@@ -57,7 +69,7 @@ RactoGateway is designed as one composable stack rather than disconnected helper
 | Layer | Core modules | What you get |
 | --- | --- | --- |
 | Prompt and output control | `RactoPrompt`, `RactoFile` | Structured prompts (RACTO), anti-hallucination guardrails, deterministic output shape |
-| Multi-provider chat | `openai_developer_kit`, `google_developer_kit`, `anthropic_developer_kit`, `ollama_developer_kit`, `huggingface_developer_kit` | One mental model across cloud and local LLM providers |
+| Multi-provider chat | `openai_developer_kit`, `google_developer_kit`, `anthropic_developer_kit`, `bedrock_developer_kit`, `ollama_developer_kit`, `huggingface_developer_kit` | One mental model across cloud and local LLM providers |
 | Tool execution | `ToolRegistry`, `tool` decorator | Define Python tools once and execute them through a provider-agnostic interface |
 | Structured response safety | `response_model` support + strict validation | Typed results instead of brittle raw JSON parsing |
 | Retrieval pipeline | `RactoRAG`, `PageIndexRAG`, readers/chunkers/embedders/stores | Ingest -> retrieve -> generate for document-grounded answers |
@@ -71,7 +83,7 @@ RactoGateway is designed as one composable stack rather than disconnected helper
 Use the library as a composable delivery pipeline instead of isolated API calls:
 
 1. Define behavior with `RactoPrompt` (role, aim, constraints, tone, output).
-2. Choose any provider kit (`gpt`, `gemini`, `claude`, `local`, or `hf`).
+2. Choose any provider kit (`gpt`, `gemini`, `claude`, `bedrock`, `local`, or `hf`).
 3. Call `chat()` / `stream()` / `embed()` with typed config models.
 4. Optionally attach tools via `ToolRegistry` for function execution.
 5. Optionally add retrieval with `RactoRAG` or `PageIndexRAG`.
@@ -212,7 +224,7 @@ rag = RactoRAG(
 )
 rag.ingest_dir("./knowledge_base", pattern="**/*")
 response = rag.query("What is our production incident escalation policy?", top_k=5)
-print(response.answer)
+print(response.answer.content)
 ```
 
 ```text
@@ -300,6 +312,9 @@ Result: one codebase, provider flexibility, and predictable cost envelopes as us
 - New to the library: start with [Installation](installation.md) and [Quick Start](quickstart.md).
 - Building assistants and APIs: see [Developer Kits](guide/developer_kits.md), [Prompt Engine](guide/prompt_engine.md), and [Tools](guide/tools.md).
 - Building retrieval systems: see [RAG](guide/rag.md), [Embeddings](guide/embeddings.md), [Mail](guide/mail.md), and [Pipelines](guide/pipelines.md).
+- Running on AWS: see [Amazon Bedrock](guide/bedrock.md).
+- Before going to production: read [Security](guide/security.md).
+- Reliability, cost control and one URL for every provider: see [Gateway](guide/gateway.md).
 - Running in production: see [Cache](guide/cache.md), [Routing](guide/routing.md), [Redis](guide/redis.md), [Celery](guide/celery.md), [Kafka](guide/kafka.md), and [MCP](guide/mcp.md).
 - Improving LLM discoverability: see [LLM Discovery Guide](guide/llm_discovery.md) and root files `llms.txt`, `llms-full.txt`, and `robots.txt`.
 
@@ -319,6 +334,8 @@ guide/userguide
 guide/llm_discovery
 guide/prompt_engine
 guide/developer_kits
+guide/gateway
+guide/bedrock
 guide/ollama
 guide/huggingface
 guide/streaming
@@ -328,6 +345,8 @@ guide/chain_of_thought
 guide/native_thinking
 guide/finetune
 guide/rag
+guide/ractosearch
+guide/evaluation
 guide/pipelines
 guide/batch
 guide/cache
@@ -337,6 +356,9 @@ guide/mcp
 guide/redis
 guide/celery
 guide/kafka
+guide/telemetry
+guide/security
+guide/changelogs
 ```
 
 ```{toctree}

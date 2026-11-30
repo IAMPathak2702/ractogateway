@@ -69,12 +69,30 @@ The same `tracer=` / `metrics=` parameters work on **all three provider kits**.
 | `custom_exporter` | `SpanExporter \| None` | `None` | Any OTEL `SpanExporter` |
 | `price_table` | `dict[str, ModelPricing] \| None` | `None` | Override / extend built-in pricing |
 
-### Span attributes
+### Span names and attributes
 
-Every span carries these OTEL attributes:
+Since 0.4.0 spans follow the OpenTelemetry GenAI semantic conventions. They
+are named `"{operation} {model}"` (for example `chat gpt-4o` or
+`embeddings text-embedding-3-small`; before 0.4.0 they were `llm.chat` /
+`llm.embed`) and carry the standard attributes, so Langfuse, Arize Phoenix,
+Datadog and other GenAI-aware backends recognise them:
 
 | Attribute | Type | Description |
 |---|---|---|
+| `gen_ai.operation.name` | `string` | `"chat"` or `"embeddings"` |
+| `gen_ai.provider.name` | `string` | `"openai"`, `"anthropic"`, `"gcp.gemini"`, `"aws.bedrock"`, `"ollama"`, `"huggingface"` |
+| `gen_ai.system` | `string` | Same value as `gen_ai.provider.name`, for older backends |
+| `gen_ai.request.model` | `string` | Model identifier |
+| `gen_ai.usage.input_tokens` | `int` | Prompt tokens consumed |
+| `gen_ai.usage.output_tokens` | `int` | Completion tokens produced |
+| `error.type` | `string` | Exception class name on error |
+
+The RactoGateway attributes below are still set, so existing dashboards keep
+working:
+
+| Attribute | Type | Description |
+|---|---|---|
+| `llm.span_name` | `string` | The pre-0.4.0 span name: `"llm.chat"` or `"llm.embed"` |
 | `llm.provider` | `string` | `"openai"` / `"google"` / `"anthropic"` |
 | `llm.model` | `string` | Model identifier (e.g. `"gpt-4o"`) |
 | `llm.operation` | `string` | `"chat"` / `"stream"` / `"embed"` |
@@ -173,6 +191,14 @@ tracer = RactoTracer(in_memory=True, price_table=custom_prices)
 
 The default table is available as `ractogateway.telemetry.DEFAULT_COST_TABLE` and you can
 compute one-off costs with `compute_cost(model, input_tokens, output_tokens)`.
+
+Since 0.4.0 the table lives in `ractogateway.pricing` (the telemetry names are
+re-exports), and every `LLMResponse` carries `cost_usd` computed from it, so
+you get per-call cost without a tracer. `ModelPricing` gained optional
+`cache_read_per_million` and `cache_write_per_million`; `compute_cost` takes
+`cache_read_tokens=` / `cache_write_tokens=` and bills them at those rates
+(or at the provider's usual multiplier when they are not set). See
+{doc}`gateway`.
 
 ---
 

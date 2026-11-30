@@ -45,7 +45,7 @@ pip install "ractogateway[pipelines-agent-http]"      # + http_get tool
 | List Classifier | `ListClassifierPipeline`, `AsyncListClassifierPipeline` | NL query to best matching option(s) from `list[str]` | Ticket routing, intent detection, queue triage |
 | Video Processor | `VideoProcessorPipeline`, `AsyncVideoProcessorPipeline` | Video to frames, transcript, vision analysis, summary, and optional RAG | Lecture indexing, whiteboard extraction, video Q&A |
 | Mail Intelligence | `RactoMailKit` | Email sync, grounded search, references, saved searches, and DAG orchestration | Mailbox intelligence, vendor follow-up, audit search |
-| Agent | `AgentPipeline`, `AsyncAgentPipeline` | ReAct loop: reason, call tool, observe, repeat until done | Multi-step automation, research, data retrieval, agentic workflows |
+| Agent | `AgentPipeline`, `AsyncAgentPipeline` | ReAct loop: reason, call tool, observe, repeat until done. Since 0.4.0: multi-agent handoffs (`make_agent_tool`) and resumable runs (`checkpoint_store=`, `resume()`) | Multi-step automation, research, data retrieval, agentic workflows |
 
 ## Common Import Pattern
 

@@ -9,7 +9,8 @@ class BaseEmbedder(ABC):
     """Embed a list of texts into dense float vectors.
 
     All embedders implement both sync :meth:`embed` and async :meth:`aembed`
-    variants.  The dimension of returned vectors is declared via the
+    variants (document side), plus :meth:`embed_query` / :meth:`aembed_query`
+    (query side).  The dimension of returned vectors is declared via the
     :attr:`dimension` property (``-1`` if unknown until the first call).
     """
 
@@ -39,3 +40,21 @@ class BaseEmbedder(ABC):
     @abstractmethod
     async def aembed(self, texts: list[str]) -> list[list[float]]:
         """Async variant of :meth:`embed`."""
+
+    def embed_query(self, text: str) -> list[float]:
+        """Embed a single search *query*.
+
+        Retrieval models are often asymmetric: queries and documents are
+        encoded differently (prefixes such as ``"query: "`` for E5 models, or
+        an ``input_type`` / ``task_type`` flag for cloud APIs).  :meth:`embed`
+        is the document / passage side; this method is the query side.
+
+        The default implementation simply delegates to :meth:`embed`, so
+        existing subclasses keep working unchanged.  Providers that support
+        query/document asymmetry override it.
+        """
+        return self.embed([text])[0]
+
+    async def aembed_query(self, text: str) -> list[float]:
+        """Async variant of :meth:`embed_query`."""
+        return (await self.aembed([text]))[0]

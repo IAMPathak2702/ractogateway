@@ -97,6 +97,12 @@ def make_anthropic_client(
     )
 
 
+def _int_attr(obj: Any, name: str) -> int:
+    """Read an optional integer usage field (``None`` / missing / non-int → 0)."""
+    value = getattr(obj, name, 0)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 class AnthropicLLMKit(BaseLLMAdapter):
     """Adapter for the Anthropic Messages API.
 
@@ -205,11 +211,20 @@ class AnthropicLLMKit(BaseLLMAdapter):
         # Usage
         usage: dict[str, int] = {}
         if response.usage:
+            # Anthropic's input_tokens excludes cached tokens; prompt_tokens is
+            # normalised to ALL input so it means the same for every provider.
+            cache_read = _int_attr(response.usage, "cache_read_input_tokens")
+            cache_write = _int_attr(response.usage, "cache_creation_input_tokens")
+            prompt_tokens = response.usage.input_tokens + cache_read + cache_write
             usage = {
-                "prompt_tokens": response.usage.input_tokens,
+                "prompt_tokens": prompt_tokens,
                 "completion_tokens": response.usage.output_tokens,
-                "total_tokens": response.usage.input_tokens + response.usage.output_tokens,
+                "total_tokens": prompt_tokens + response.usage.output_tokens,
             }
+            if cache_read:
+                usage["cache_read_tokens"] = cache_read
+            if cache_write:
+                usage["cache_write_tokens"] = cache_write
 
         return self._build_response(
             content=content,
@@ -301,6 +316,7 @@ class AnthropicLLMKit(BaseLLMAdapter):
         thinking_budget = int(kwargs.pop("thinking_budget", 10000))
         caps = anthropic_caps(self.model)
         effort = anthropic_effort(caps, kwargs.pop("reasoning_effort", None))
+        prompt_caching = bool(kwargs.pop("prompt_caching", False))
         system_prompt = prompt.compile()
         _atts = list(kwargs.pop("attachments", None) or [])
         _tmp = prompt.to_messages(user_message, attachments=_atts, provider="anthropic")
@@ -336,5 +352,16 @@ class AnthropicLLMKit(BaseLLMAdapter):
             request["output_config"] = output_config
         if tools and len(tools) > 0:
             request["tools"] = self.translate_tools(tools)
+        if prompt_caching:
+            # Cache breakpoint after the system prompt (and after the tool
+            # list, which is rendered before it) — repeated calls with the
+            # same prefix are billed at the cache-read rate.
+            request["system"] = [
+                {"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}
+            ]
+            if request.get("tools"):
+                last_tool = dict(request["tools"][-1])
+                last_tool["cache_control"] = {"type": "ephemeral"}
+                request["tools"] = [*request["tools"][:-1], last_tool]
         request.update(kwargs)
         return request

@@ -144,6 +144,10 @@ class OpenAILLMKit(BaseLLMAdapter):
                 rt = getattr(details, "reasoning_tokens", 0) or 0
                 if rt:
                     usage["reasoning_tokens"] = rt
+            prompt_details = getattr(response.usage, "prompt_tokens_details", None)
+            cached = getattr(prompt_details, "cached_tokens", 0) if prompt_details else 0
+            if isinstance(cached, int) and cached:
+                usage["cache_read_tokens"] = cached
 
         return self._build_response(
             content=content,

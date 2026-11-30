@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         bedrock_developer_kit,
         cache,
         celery,
+        evaluation,
         finetune,
         google_developer_kit,
         huggingface_developer_kit,
@@ -28,11 +29,21 @@ if TYPE_CHECKING:
         openai_developer_kit,
         pipelines,
         rag,
+        ractosearch,
         redis,
         routing,
         truncation,
     )
+    from ractogateway._models.chat import ChatConfig, Message, MessageRole
+    from ractogateway._models.embedding import EmbeddingConfig
     from ractogateway.adapters.base import LLMResponse
+    from ractogateway.budget import BudgetExceededError, SpendBudget
+    from ractogateway.exceptions import RactoGatewayConnectionError, RactoGatewayRateLimitError
+    from ractogateway.factory import achat, chat, get_kit, parse_model_string
+    from ractogateway.fallback import AllProvidersFailedError, FallbackKit
+    from ractogateway.guardrails import GuardedKit, GuardrailViolation
+    from ractogateway.pricing import ModelPricing, compute_cost
+    from ractogateway.resilience import RetryPolicy
     from ractogateway.batch._models import BatchItem, BatchJobInfo, BatchResult, BatchStatus
     from ractogateway.batch.anthropic_batch import AnthropicBatchProcessor
     from ractogateway.batch.openai_batch import OpenAIBatchProcessor
@@ -133,6 +144,7 @@ _MODULE_EXPORTS: dict[str, str] = {
     "bedrock_developer_kit": "ractogateway.bedrock_developer_kit",
     "cache": "ractogateway.cache",
     "celery": "ractogateway.celery",
+    "evaluation": "ractogateway.evaluation",
     "finetune": "ractogateway.finetune",
     "google_developer_kit": "ractogateway.google_developer_kit",
     "huggingface_developer_kit": "ractogateway.huggingface_developer_kit",
@@ -144,9 +156,12 @@ _MODULE_EXPORTS: dict[str, str] = {
     "openai_developer_kit": "ractogateway.openai_developer_kit",
     "pipelines": "ractogateway.pipelines",
     "rag": "ractogateway.rag",
+    "ractosearch": "ractogateway.ractosearch",
     "redis": "ractogateway.redis",
     "routing": "ractogateway.routing",
     "truncation": "ractogateway.truncation",
+    "guardrails": "ractogateway.guardrails",
+    "server": "ractogateway.server",
 }
 
 _ATTR_EXPORTS: dict[str, tuple[str, str]] = {
@@ -155,6 +170,26 @@ _ATTR_EXPORTS: dict[str, tuple[str, str]] = {
     "RactoGatewayTimeoutError": ("ractogateway.exceptions", "RactoGatewayTimeoutError"),
     "RactoGatewayAPIError": ("ractogateway.exceptions", "RactoGatewayAPIError"),
     "RactoGatewayAuthError": ("ractogateway.exceptions", "RactoGatewayAuthError"),
+    "RactoGatewayRateLimitError": ("ractogateway.exceptions", "RactoGatewayRateLimitError"),
+    "RactoGatewayConnectionError": ("ractogateway.exceptions", "RactoGatewayConnectionError"),
+    # Gateway core: one-string models, retries, fallback, guardrails, budgets, cost
+    "ChatConfig": ("ractogateway._models.chat", "ChatConfig"),
+    "Message": ("ractogateway._models.chat", "Message"),
+    "MessageRole": ("ractogateway._models.chat", "MessageRole"),
+    "EmbeddingConfig": ("ractogateway._models.embedding", "EmbeddingConfig"),
+    "get_kit": ("ractogateway.factory", "get_kit"),
+    "chat": ("ractogateway.factory", "chat"),
+    "achat": ("ractogateway.factory", "achat"),
+    "parse_model_string": ("ractogateway.factory", "parse_model_string"),
+    "RetryPolicy": ("ractogateway.resilience", "RetryPolicy"),
+    "FallbackKit": ("ractogateway.fallback", "FallbackKit"),
+    "AllProvidersFailedError": ("ractogateway.fallback", "AllProvidersFailedError"),
+    "GuardedKit": ("ractogateway.guardrails", "GuardedKit"),
+    "GuardrailViolation": ("ractogateway.guardrails", "GuardrailViolation"),
+    "SpendBudget": ("ractogateway.budget", "SpendBudget"),
+    "BudgetExceededError": ("ractogateway.budget", "BudgetExceededError"),
+    "ModelPricing": ("ractogateway.pricing", "ModelPricing"),
+    "compute_cost": ("ractogateway.pricing", "compute_cost"),
     "ResponseModelValidationError": (
         "ractogateway.exceptions",
         "ResponseModelValidationError",
@@ -322,7 +357,27 @@ __all__ = [
     "RactoGatewayTimeoutError",
     "RactoGatewayAPIError",
     "RactoGatewayAuthError",
+    "RactoGatewayRateLimitError",
+    "RactoGatewayConnectionError",
     "ResponseModelValidationError",
+    # Gateway core
+    "AllProvidersFailedError",
+    "BudgetExceededError",
+    "ChatConfig",
+    "EmbeddingConfig",
+    "FallbackKit",
+    "GuardedKit",
+    "GuardrailViolation",
+    "Message",
+    "MessageRole",
+    "ModelPricing",
+    "RetryPolicy",
+    "SpendBudget",
+    "achat",
+    "chat",
+    "compute_cost",
+    "get_kit",
+    "parse_model_string",
     "__version__",
     # Fine-tuning
     "AnthropicFineTuner",
@@ -422,6 +477,7 @@ __all__ = [
     "bedrock_developer_kit",
     "cache",
     "celery",
+    "evaluation",
     "finetune",
     "google_developer_kit",
     "huggingface_developer_kit",
@@ -433,9 +489,12 @@ __all__ = [
     "openai_developer_kit",
     "pipelines",
     "rag",
+    "ractosearch",
     "redis",
     "routing",
     "truncation",
+    "guardrails",
+    "server",
 ]
 
 

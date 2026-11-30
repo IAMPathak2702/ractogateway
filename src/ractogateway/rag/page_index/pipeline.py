@@ -379,7 +379,7 @@ class PageIndexRAG:
 
     async def aretrieve(self, query: str, top_k: int = 5) -> list[PageIndexResult]:
         """Async variant of :meth:`retrieve`."""
-        return await asyncio.get_event_loop().run_in_executor(None, self.retrieve, query, top_k)
+        return await asyncio.get_running_loop().run_in_executor(None, self.retrieve, query, top_k)
 
     # ------------------------------------------------------------------
     # Ingest — PDF
@@ -449,7 +449,7 @@ class PageIndexRAG:
 
     async def aingest(self, path: str, **metadata: Any) -> list[PageEntry]:
         """Async variant of :meth:`ingest`."""
-        return await asyncio.get_event_loop().run_in_executor(
+        return await asyncio.get_running_loop().run_in_executor(
             None, lambda: self.ingest(path, **metadata)
         )
 
@@ -477,7 +477,7 @@ class PageIndexRAG:
         self, text: str, source: str = "manual", **metadata: Any
     ) -> list[PageEntry]:
         """Async variant of :meth:`ingest_text`."""
-        return await asyncio.get_event_loop().run_in_executor(
+        return await asyncio.get_running_loop().run_in_executor(
             None, lambda: self.ingest_text(text, source, **metadata)
         )
 
@@ -698,7 +698,7 @@ class PageIndexRAG:
             if hasattr(self._llm_kit, "achat"):
                 answer = await self._llm_kit.achat(config)
             else:
-                answer = await asyncio.get_event_loop().run_in_executor(
+                answer = await asyncio.get_running_loop().run_in_executor(
                     None, self._llm_kit.chat, config
                 )
         elif prompt is not None:

@@ -41,6 +41,7 @@ from ractogateway.prompts.engine import RactoPrompt
 if TYPE_CHECKING:
     from ractogateway.cache.exact_cache import ExactMatchCache
     from ractogateway.cache.semantic_cache import SemanticCache
+    from ractogateway.resilience import RetryPolicy
     from ractogateway.routing.router import CostAwareRouter
     from ractogateway.telemetry.metrics import GatewayMetricsMiddleware
     from ractogateway.telemetry.tracer import RactoTracer
@@ -94,6 +95,10 @@ class OpenAIDeveloperKit:
         Optional :class:`~ractogateway.telemetry.RactoTracer`.
         Emits OpenTelemetry spans for every chat, stream, and embed call.
         Requires ``pip install ractogateway[telemetry]``.
+    retry:
+        Optional :class:`~ractogateway.resilience.RetryPolicy`.  Retries rate
+        limits (429), transient 5xx errors, timeouts and dropped connections
+        with exponential backoff on every ``chat`` / ``achat`` call.
     metrics:
         Optional :class:`~ractogateway.telemetry.GatewayMetricsMiddleware`.
         Records Prometheus metrics (latency, tokens, cost, cache hit/miss).
@@ -116,6 +121,7 @@ class OpenAIDeveloperKit:
         truncator: TokenTruncator | None = None,
         tracer: RactoTracer | None = None,
         metrics: GatewayMetricsMiddleware | None = None,
+        retry: RetryPolicy | None = None,
     ) -> None:
         if model == "auto" and router is None:
             raise ValueError(
@@ -133,6 +139,7 @@ class OpenAIDeveloperKit:
         self._truncator = truncator
         self._tracer = tracer
         self._metrics = metrics
+        self._retry = retry
         # Adapter pool: reuse per-model adapters (O(1) lookup after first use)
         self._adapters: dict[str, OpenAILLMKit] = {}
         # Warm-up the default adapter (skip for "auto" — router decides model)
@@ -153,7 +160,9 @@ class OpenAIDeveloperKit:
                 api_key=self._api_key,
                 base_url=self._base_url,
             )
-        return self._adapters[model]
+        adapter = self._adapters[model]
+        adapter.retry_policy = self._retry
+        return adapter
 
     # ------------------------------------------------------------------
     # Client factories

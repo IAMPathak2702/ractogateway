@@ -92,6 +92,20 @@ class _InMemoryExporter:
             self._records.clear()
 
 
+#: RactoGateway provider names → OpenTelemetry ``gen_ai.provider.name`` values.
+_GEN_AI_PROVIDERS: dict[str, str] = {
+    "openai": "openai",
+    "anthropic": "anthropic",
+    "google": "gcp.gemini",
+    "bedrock": "aws.bedrock",
+    "ollama": "ollama",
+    "huggingface": "huggingface",
+}
+
+#: RactoGateway operations → OpenTelemetry ``gen_ai.operation.name`` values.
+_GEN_AI_OPERATIONS: dict[str, str] = {"chat": "chat", "stream": "chat", "embed": "embeddings"}
+
+
 class RactoTracer:
     """OpenTelemetry tracer — pass as ``tracer=`` to any developer kit.
 
@@ -241,7 +255,20 @@ class RactoTracer:
             return
         from opentelemetry.trace import StatusCode
 
-        with self._otel_tracer.start_as_current_span(name) as span:
+        gen_ai_op = _GEN_AI_OPERATIONS.get(operation, operation)
+        gen_ai_provider = _GEN_AI_PROVIDERS.get(provider, provider)
+        # OpenTelemetry GenAI semantic conventions: span name "{operation} {model}".
+        with self._otel_tracer.start_as_current_span(f"{gen_ai_op} {model}") as span:
+            span.set_attribute("gen_ai.operation.name", gen_ai_op)
+            span.set_attribute("gen_ai.provider.name", gen_ai_provider)
+            span.set_attribute("gen_ai.system", gen_ai_provider)
+            span.set_attribute("gen_ai.request.model", model)
+            span.set_attribute("gen_ai.usage.input_tokens", input_tokens)
+            span.set_attribute("gen_ai.usage.output_tokens", output_tokens)
+            if error_type:
+                span.set_attribute("error.type", error_type)
+            # Legacy ractogateway attributes, kept for existing dashboards.
+            span.set_attribute("llm.span_name", name)
             span.set_attribute("llm.provider", provider)
             span.set_attribute("llm.model", model)
             span.set_attribute("llm.operation", operation)

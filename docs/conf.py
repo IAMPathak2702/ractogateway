@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 import sys
 import warnings
 from importlib import import_module
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from sphinx.deprecation import RemovedInSphinx10Warning
 
@@ -17,6 +18,8 @@ warnings.filterwarnings("ignore", category=RemovedInSphinx10Warning)
 
 
 class _SphinxApp(Protocol):
+    outdir: str | Path
+
     def connect(self, event: str, callback: object, priority: int = 500) -> int: ...
 
 
@@ -35,6 +38,7 @@ def _load_version() -> str:
     if match is None:
         raise RuntimeError(f"Unable to parse __version__ from {version_file}")
     return match.group(1)
+
 
 # -- Project information -------------------------------------------------------
 project = "RactoGateway"
@@ -148,7 +152,7 @@ intersphinx_mapping = {
 }
 
 templates_path = ["_templates"]
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
+exclude_patterns = ["_build", "_llms", "Thumbs.db", ".DS_Store"]
 
 # -- Options for HTML output ---------------------------------------------------
 html_theme = "sphinx_rtd_theme"  # sphinx-rtd-theme>=2.0
@@ -156,7 +160,9 @@ html_theme_options = {
     "navigation_depth": 4,
     "titles_only": False,
 }
-html_extra_path = ["llms.txt", "llms-full.txt", "robots.txt"]
+# llms-full.txt, agents.md and the per-page .md copies are generated at the end of
+# the build by _write_llm_artifacts() below.
+html_extra_path = ["llms.txt", "robots.txt"]
 
 # -- Source suffix -------------------------------------------------------------
 source_suffix = {
@@ -268,6 +274,290 @@ def _skip_nonlocal_imported_members(
     return None
 
 
+# -- LLM-readable artifacts ------------------------------------------------------
+#
+# At the end of an HTML build we write, into the output directory:
+#   * <page>.md for every Markdown page (cleaned of Sphinx-only directives), so
+#     tools can fetch e.g. /guide/bedrock.md next to /guide/bedrock.html;
+#   * agents.md: the agent usage guide shipped in the package;
+#   * llms-full.txt: header + agent guide + API summary + every page, in toctree
+#     order. It is regenerated on every build, so it can't go stale.
+
+DOCS_BASE_URL = "https://ractogateway.readthedocs.io/en/latest/"
+LLMS_DIR = DOCS_DIR / "_llms"
+AGENTS_FILE = PACKAGE_DIR / "AGENTS.md"
+
+# Public classes summarised in llms-full.txt ("module", "attribute").
+_API_SUMMARY: list[tuple[str, list[tuple[str, str]]]] = [
+    (
+        "Prompting",
+        [
+            ("ractogateway", "RactoPrompt"),
+            ("ractogateway", "RactoFile"),
+        ],
+    ),
+    (
+        "Developer kits",
+        [
+            ("ractogateway.openai_developer_kit", "OpenAIDeveloperKit"),
+            ("ractogateway.anthropic_developer_kit", "AnthropicDeveloperKit"),
+            ("ractogateway.google_developer_kit", "GoogleDeveloperKit"),
+            ("ractogateway.bedrock_developer_kit", "BedrockDeveloperKit"),
+            ("ractogateway.ollama_developer_kit", "OllamaDeveloperKit"),
+            ("ractogateway.huggingface_developer_kit", "HuggingFaceDeveloperKit"),
+        ],
+    ),
+    (
+        "Requests and responses",
+        [
+            ("ractogateway.openai_developer_kit", "ChatConfig"),
+            ("ractogateway.openai_developer_kit", "Message"),
+            ("ractogateway.openai_developer_kit", "LLMResponse"),
+            ("ractogateway.openai_developer_kit", "StreamChunk"),
+            ("ractogateway.openai_developer_kit", "StreamDelta"),
+            ("ractogateway.openai_developer_kit", "EmbeddingConfig"),
+            ("ractogateway.openai_developer_kit", "EmbeddingResponse"),
+            ("ractogateway.bedrock_developer_kit", "ImageGenerationConfig"),
+            ("ractogateway.bedrock_developer_kit", "RerankConfig"),
+        ],
+    ),
+    ("Tools", [("ractogateway", "ToolRegistry")]),
+    (
+        "RAG",
+        [
+            ("ractogateway.rag", "RactoRAG"),
+            ("ractogateway.rag", "RAGResponse"),
+            ("ractogateway.rag.page_index", "PageIndexRAG"),
+        ],
+    ),
+    (
+        "Pipelines",
+        [
+            ("ractogateway.pipelines", "SQLAnalystPipeline"),
+            ("ractogateway.pipelines", "ListClassifierPipeline"),
+            ("ractogateway.pipelines", "AgentPipeline"),
+            ("ractogateway.pipelines", "VideoProcessorPipeline"),
+        ],
+    ),
+    (
+        "Cost and performance",
+        [
+            ("ractogateway.cache", "ExactMatchCache"),
+            ("ractogateway.cache", "SemanticCache"),
+            ("ractogateway.routing", "CostAwareRouter"),
+            ("ractogateway.routing", "RoutingTier"),
+            ("ractogateway.truncation", "TokenTruncator"),
+            ("ractogateway.truncation", "TruncationConfig"),
+        ],
+    ),
+    (
+        "Gateway: models, reliability, cost and guardrails",
+        [
+            ("ractogateway.factory", "get_kit"),
+            ("ractogateway.factory", "chat"),
+            ("ractogateway.resilience", "RetryPolicy"),
+            ("ractogateway.fallback", "FallbackKit"),
+            ("ractogateway.guardrails", "GuardedKit"),
+            ("ractogateway.guardrails", "PIIRedactor"),
+            ("ractogateway.guardrails", "PromptInjectionGuard"),
+            ("ractogateway.budget", "SpendBudget"),
+            ("ractogateway.pricing", "ModelPricing"),
+            ("ractogateway.server", "GatewayServerConfig"),
+            ("ractogateway.pipelines.agent", "make_agent_tool"),
+            ("ractogateway.pipelines.agent", "FileCheckpointStore"),
+        ],
+    ),
+]
+
+_SENTINEL_RE = re.compile(r"<object object at 0x[0-9A-Fa-f]+>")
+_DIRECTIVE_OPEN_RE = re.compile(r"^(?P<fence>`{3,}|:{3,})\{(?P<name>[\w-]+)\}\s*(?P<arg>.*)$")
+_DOC_ROLE_RE = re.compile(r"(?<!`)\{(?:doc|ref)\}`(?:([^`<]+?)\s*<[^`>]+>|([^`]+))`")
+
+
+def _first_doc_line(obj: object) -> str:
+    doc = inspect.getdoc(obj) or ""
+    return doc.strip().split("\n\n", 1)[0].replace("\n", " ").strip()
+
+
+_QUOTED_ANNOTATION_RE = re.compile(r"(: |-> )'([^']*)'")
+
+
+def _clean_signature(text: str) -> str:
+    # String annotations (from __future__ import annotations) render as 'str'; unquote them.
+    text = _QUOTED_ANNOTATION_RE.sub(lambda m: m.group(1) + m.group(2), text)
+    return _SENTINEL_RE.sub("<unset>", text)
+
+
+def _type_name(annotation: object) -> str:
+    text = str(annotation)
+    if "[" in text or "|" in text or text.startswith("typing."):
+        text = re.sub(r"<class '([\w.]+)'>", r"\1", text)
+    else:
+        text = getattr(annotation, "__name__", None) or text
+    return re.sub(r"\b(?:typing|pydantic\.main|ractogateway(?:\.\w+)*)\.", "", text)
+
+
+def _summarise_class(module_name: str, attr: str) -> str | None:
+    try:
+        obj = getattr(import_module(module_name), attr)
+    except Exception:  # optional dependency missing: leave it out
+        return None
+    lines = [f"### `{attr}`", "", f"`from {module_name} import {attr}`", ""]
+    summary = _first_doc_line(obj)
+    if summary:
+        lines += [summary, ""]
+    fields = getattr(obj, "model_fields", None)
+    if isinstance(fields, dict) and fields:
+        lines += ["Fields:", *_field_lines(fields), ""]
+    else:
+        try:
+            sig = str(inspect.signature(obj.__init__)).replace("(self, ", "(", 1)
+            lines += [f"Constructor: `{attr}{_clean_signature(sig)}`", ""]
+        except (TypeError, ValueError):
+            pass
+    methods = _method_lines(obj)
+    if methods:
+        lines += ["Methods:", *methods, ""]
+    return "\n".join(lines)
+
+
+def _field_lines(fields: dict[str, Any]) -> list[str]:
+    lines: list[str] = []
+    for name, info in fields.items():
+        type_name = _type_name(info.annotation)
+        if info.is_required():
+            default = "required"
+        elif info.default_factory is not None:
+            default = "default: factory"
+        else:
+            default = f"default: {info.default!r}"
+        lines.append(f"- `{name}: {type_name}` ({default})")
+    return lines
+
+
+def _method_lines(obj: object) -> list[str]:
+    lines: list[str] = []
+    for name, member in sorted(vars(obj).items()):
+        if name.startswith("_") or not callable(member) or isinstance(member, type):
+            continue
+        try:
+            sig = str(inspect.signature(member)).replace("(self, ", "(", 1).replace("(self)", "()")
+        except (TypeError, ValueError):
+            continue
+        desc = _first_doc_line(member)
+        lines.append(f"- `{name}{_clean_signature(sig)}`" + (f": {desc}" if desc else ""))
+    return lines
+
+
+def _api_summary() -> str:
+    parts = ["# API summary", "", "Generated from the installed code.", ""]
+    for section, entries in _API_SUMMARY:
+        rendered = [s for s in (_summarise_class(m, a) for m, a in entries) if s]
+        if rendered:
+            parts += [f"## {section}", "", *rendered]
+    return "\n".join(parts)
+
+
+def _resolve_include(source_dir: Path, arg: str, options: dict[str, str]) -> str:
+    try:
+        text = (source_dir / arg.strip()).resolve().read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    start = options.get("start-after", "").strip().strip('"')
+    end = options.get("end-before", "").strip().strip('"')
+    if start and start in text:
+        text = text.split(start, 1)[1]
+    if end and end in text:
+        text = text.split(end, 1)[0]
+    return text.strip()
+
+
+def _clean_markdown(text: str, source_dir: Path) -> str:
+    """Drop Sphinx-only directives and roles so the page reads as plain Markdown."""
+    out: list[str] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        match = _DIRECTIVE_OPEN_RE.match(lines[i])
+        if not match:
+            out.append(lines[i])
+            i += 1
+            continue
+        fence, name, arg = match["fence"], match["name"], match["arg"]
+        body: list[str] = []
+        i += 1
+        while i < len(lines) and lines[i].strip() != fence:
+            body.append(lines[i])
+            i += 1
+        i += 1  # closing fence
+        options = {}
+        while body and body[0].startswith(":"):
+            key, _, value = body.pop(0)[1:].partition(":")
+            options[key.strip()] = value.strip()
+        if name == "include":
+            out.append(_resolve_include(source_dir, arg, options))
+        elif name in {"note", "tip", "warning", "important", "seealso", "admonition"}:
+            out += [f"> **{name.title()}:**"] + [f"> {line}" for line in body]
+        # toctree, eval-rst (autodoc) and other directives carry no prose: drop them
+    cleaned = _DOC_ROLE_RE.sub(lambda m: (m.group(1) or m.group(2)).strip(), "\n".join(out))
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip() + "\n"
+
+
+def _ordered_docnames(env: object) -> list[str]:
+    includes: dict[str, list[str]] = getattr(env, "toctree_includes", {})
+    root = getattr(getattr(env, "config", None), "root_doc", "index")
+    order: list[str] = []
+    seen: set[str] = set()
+
+    def visit(doc: str) -> None:
+        if doc in seen:
+            return
+        seen.add(doc)
+        order.append(doc)
+        for child in includes.get(doc, []):
+            visit(child)
+
+    visit(root)
+    found = sorted(getattr(env, "found_docs", set()))
+    order += [d for d in found if d not in seen]
+    return order
+
+
+def _write_llm_artifacts(app: _SphinxApp, exception: Exception | None) -> None:
+    builder = getattr(app, "builder", None)
+    if exception is not None or getattr(builder, "name", "") not in {"html", "dirhtml"}:
+        return
+    env = getattr(app, "env", None)
+    outdir = Path(app.outdir)
+    version = _load_version()
+
+    pages: list[str] = []
+    for docname in _ordered_docnames(env):
+        if docname.startswith("api/modules"):
+            continue
+        source = DOCS_DIR / f"{docname}.md"
+        if not source.is_file():
+            continue
+        cleaned = _clean_markdown(source.read_text(encoding="utf-8"), source.parent)
+        target = outdir / f"{docname}.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(cleaned, encoding="utf-8")
+        # API pages that are only autodoc stubs add nothing as plain text.
+        if docname.startswith("api/") and len(cleaned) < 400:  # noqa: PLR2004
+            continue
+        pages.append(f"<!-- Source: {DOCS_BASE_URL}{docname}.html -->\n\n{cleaned}")
+
+    agents = AGENTS_FILE.read_text(encoding="utf-8") if AGENTS_FILE.is_file() else ""
+    if agents:
+        (outdir / "agents.md").write_text(agents, encoding="utf-8")
+
+    header = (LLMS_DIR / "llms-full-header.md").read_text(encoding="utf-8")
+    sections = [header.replace("{version}", version), agents, _api_summary(), *pages]
+    body = "\n\n---\n\n".join(s.strip() for s in sections if s.strip()) + "\n"
+    (outdir / "llms-full.txt").write_text(body, encoding="utf-8")
+
+
 def setup(app: _SphinxApp) -> None:
     app.connect("builder-inited", _generate_module_reference)
     app.connect("autodoc-skip-member", _skip_nonlocal_imported_members)
+    app.connect("build-finished", _write_llm_artifacts)

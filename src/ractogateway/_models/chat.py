@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ractogateway._model_caps import ReasoningEffort
 from ractogateway.prompts.engine import RactoFile, RactoPrompt
@@ -299,6 +299,18 @@ class ChatConfig(BaseModel):
             "Works independently of ``native_thinking``."
         ),
     )
+    prompt_caching: bool = Field(
+        default=False,
+        description=(
+            "Ask the provider to cache the system prompt (and tool list) so "
+            "repeated calls with the same prefix are billed at the cache-read "
+            "rate. Anthropic and Bedrock: adds explicit cache breakpoints. "
+            "OpenAI and Gemini cache long prefixes automatically, so this flag "
+            "changes nothing there. Every provider reports "
+            "``usage['cache_read_tokens']`` / ``usage['cache_write_tokens']`` "
+            "and ``LLMResponse.cost_usd`` applies the discount."
+        ),
+    )
     extra: dict[str, Any] = Field(
         default_factory=dict,
         description=(
@@ -317,3 +329,12 @@ class ChatConfig(BaseModel):
     )
 
     model_config = {"arbitrary_types_allowed": True}
+
+    @model_validator(mode="after")
+    def _lift_prompt_caching(self) -> ChatConfig:
+        """Accept the older ``extra={"prompt_caching": True}`` spelling."""
+        if "prompt_caching" in self.extra:
+            extra = dict(self.extra)
+            self.prompt_caching = bool(extra.pop("prompt_caching")) or self.prompt_caching
+            self.extra = extra
+        return self

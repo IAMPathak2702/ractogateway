@@ -1,0 +1,174 @@
+# Security
+
+RactoGateway runs LLM-generated SQL, LLM-generated dataframe code and LLM-chosen HTTP
+requests. Version 0.3.0 hardened all of these after an internal red-team review. This
+page lists the protections, the defaults that changed, and the risks you still need
+to handle in your deployment.
+
+## Breaking changes in 0.3.0
+
+| Area | Old behaviour | New default | How to restore / adapt |
+| --- | --- | --- | --- |
+| MCP SSE server | Bound `0.0.0.0`, no auth | Binds `127.0.0.1`; non-loopback binds need `auth_token` | `run("sse", host="0.0.0.0", auth_token="...")` |
+| Prometheus exporter | Bound all interfaces | `addr="127.0.0.1"` | `PrometheusExporter(addr="0.0.0.0")` behind a firewall |
+| `FAISSStore.load()` | Unpickled the chunk file | Reads JSON (`.chunks.json`); refuses pickles | `load(path, allow_pickle=True)` once for a trusted legacy index, then `save()` to convert |
+| SQL analyst `allowed_tables` | Only hid tables from the LLM | Rejects SQL that touches other tables | Add the tables you need to `allowed_tables` |
+| Agent HTTP / video downloads | Any URL | Public addresses only, size-capped | `RACTOGATEWAY_ALLOW_PRIVATE_URLS=1` or `make_http_tool(allow_private=True)` |
+
+## SQL analyst
+
+`SQLAnalystPipeline` checks every generated query before it runs and runs it in a
+read-only transaction:
+
+1. **Read-only guard** (`ReadOnlySQLGuard`): one statement only; it must start with
+   `SELECT`, `WITH` or `VALUES`. Write keywords, `INTO OUTFILE`, `COPY … TO PROGRAM`,
+   `ATTACH`, `DO $$ … $$` and dangerous functions (`pg_read_file`, `dblink`,
+   `query_to_xml`, `pg_sleep`, `load_file`, …) are rejected. The query is analysed
+   twice, once with standard SQL string rules and once with MySQL backslash escapes,
+   so a payload that hides inside a string for one dialect is still seen by the other.
+2. **Access policy** (`SQLAccessPolicy`): `allowed_tables`, `blocked_columns` and
+   `mask_columns` are enforced on the SQL itself, not only on the schema shown to the
+   model. Blocked columns are stripped from `SELECT *` results. Masked columns can't
+   be renamed with an alias or read through whole-row conversions.
+3. **Database-enforced read-only**: PostgreSQL `SET TRANSACTION READ ONLY`, MySQL /
+   MariaDB `START TRANSACTION READ ONLY`, SQLite `PRAGMA query_only`.
+4. **Row cap**: `max_rows` is enforced client-side with `fetchmany`, even if the
+   query has its own `LIMIT` in a subquery, string or comment.
+
+```python
+from ractogateway.pipelines import SQLAnalystPipeline
+
+pipeline = SQLAnalystPipeline(
+    kit=kit,
+    allowed_tables=["orders", "customers"],
+    blocked_columns=["password_hash"],   # column names, case-insensitive
+    mask_columns=["email"],
+    max_rows=5_000,
+    force_read_only=True,      # default
+)
+```
+
+**Still your job:** connect with a database user that has `SELECT` on exactly the
+tables the pipeline may read. The guard is a second layer; database permissions are
+the boundary.
+
+## Generated pandas / polars code
+
+The analysis step runs model-written code. Before it runs, the code is parsed and
+rejected if it contains imports, dunder or private names, frame/code attributes,
+file or network I/O methods (`to_csv`, `read_pickle`, `tofile`, …), `eval` /
+`query`, `.format`, `while` loops, or constants big enough to exhaust memory. The
+builtins allowlist excludes `getattr`, `hasattr` and `type`.
+
+```python
+from ractogateway.pipelines.sql_analyst._schema import UnsafeCodeError, validate_dataframe_code
+
+validate_dataframe_code("result = df.groupby('region')['revenue'].sum()")   # OK
+validate_dataframe_code("result = ().__class__.__base__.__subclasses__()")  # UnsafeCodeError
+```
+
+**Still your job:** in-process `exec` is not a full sandbox. If users you don't trust
+can reach the pipeline, run it in an isolated container with no credentials, or set
+`run_pandas=False`.
+
+## Outbound HTTP (SSRF)
+
+The agent's `http_get` tool (`make_http_tool`) and video URL downloads resolve the
+host and refuse loopback, private, link-local and cloud-metadata addresses. The check
+runs again on every redirect, and responses are size-capped.
+
+```python
+from ractogateway.pipelines.agent import make_http_tool
+
+http = make_http_tool(max_bytes=2_000_000, timeout=15.0)   # public internet only
+```
+
+| Variable | Effect |
+| --- | --- |
+| `RACTOGATEWAY_ALLOW_PRIVATE_URLS=1` | Allow private/loopback targets (internal tools) |
+| `RACTOGATEWAY_MAX_VIDEO_BYTES` | Cap for video downloads (default 2 GiB) |
+
+YouTube routing matches the URL **host** (`youtube.com`, `youtu.be`, …), so a URL
+that only contains `youtube.com` in its path or query goes through the SSRF checks.
+
+**Still your job:** DNS rebinding between the check and the connection is mitigated
+but not eliminated. Use an egress proxy or firewall for strict environments.
+
+## MCP server
+
+```python
+server.run("sse")                                        # 127.0.0.1 only
+server.run("sse", host="0.0.0.0", auth_token="s3cret",   # remote access needs a token
+           allowed_origins=["https://app.example.com"])
+app = server.get_asgi_app(auth_token="s3cret", allowed_hosts=["mcp.example.com"])
+```
+
+- Bearer-token auth (`auth_token=` or `RACTOGATEWAY_MCP_TOKEN`).
+- `Host` and `Origin` header checks block DNS-rebinding attacks from browsers.
+- A non-loopback bind without a token is refused unless you pass
+  `allow_unauthenticated=True`.
+
+## Vector stores
+
+- `PGVectorStore`: filter keys are bound parameters; table names and distance metrics
+  are validated.
+- `MilvusStore`: filter values and IDs are escaped, so an ID can no longer turn
+  `delete()` into delete-all.
+- `FAISSStore`: JSON persistence. Legacy pickle files need `allow_pickle=True`; only
+  set it for files you created yourself.
+- `RactoRAG.ingest_dir` / `PageIndexRAG.ingest_dir` skip symlinks that point outside
+  the directory.
+
+## Prompts and agents
+
+- `RactoPrompt.lock()` prevents accidental edits. It is not a security boundary.
+- Text from tools, retrieved documents and web pages can contain prompt injection.
+  Give agents only the tools they need and keep `max_steps` low.
+- Agent checkpoint files (`FileCheckpointStore`) contain the goal and every tool
+  observation. Store them where only the service can read them. `run_id` values
+  are restricted to letters, digits, `_`, `.` and `-`, so they cannot escape the
+  checkpoint directory.
+
+## Guardrails (0.4.0)
+
+`GuardedKit` checks text before it reaches the provider and after it returns
+(see {doc}`gateway`):
+
+- `PIIRedactor` replaces emails, card numbers (Luhn-checked), SSNs, IBANs, IP
+  addresses and phone numbers with placeholders. It is pattern-based: it will
+  miss free-text personal data such as names and addresses.
+- `PromptInjectionGuard` blocks common override phrasings. It reduces risk; it
+  does not replace least-privilege tools.
+- `SpendBudget` caps USD spend per user over a rolling window, limiting the
+  damage from a leaked key or a runaway loop.
+
+## Gateway server (0.4.0)
+
+`ractogateway serve` spends your provider credits on behalf of whoever can
+reach it.
+
+- It binds `127.0.0.1` by default. Binding another address without
+  `--api-key` prints a warning; always set keys for shared deployments.
+- API keys are compared in constant time.
+- Use `--only-aliases` (`allow_any_model: false`) to stop clients from
+  requesting arbitrary, possibly expensive, models.
+- Remote image URLs are refused, so clients cannot make the server fetch
+  internal addresses (SSRF). Images must be base64 `data:` URLs.
+- Combine `--budget-usd-per-day`, `--pii` and `--block-injection` for
+  multi-tenant use, and put TLS in front (a reverse proxy).
+
+## Dependencies
+
+0.3.0 raised dependency floors to versions with known vulnerabilities fixed
+(`pillow`, `pypdf`, `starlette`, `mcp`, `nltk`, `pytest`). Run `pip-audit` in CI to
+catch new advisories:
+
+```bash
+pip install pip-audit
+pip-audit
+```
+
+## Reporting a vulnerability
+
+Please report security issues privately through GitHub Security Advisories on the
+repository instead of opening a public issue.

@@ -60,7 +60,7 @@ class BaseOcrBackend(ABC):
 
     async def aextract_text(self, image_bytes: bytes, mime_type: str = "image/png") -> str:
         """Async variant of :meth:`extract_text` (thread-pool offload)."""
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.extract_text, image_bytes, mime_type)
 
 

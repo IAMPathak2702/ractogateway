@@ -210,3 +210,4 @@ data
 !tests/data/
 tests/data/*
 !tests/data/sample.*
+context7.json

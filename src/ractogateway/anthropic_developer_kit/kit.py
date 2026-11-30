@@ -49,6 +49,7 @@ from ractogateway.prompts.engine import RactoPrompt
 if TYPE_CHECKING:
     from ractogateway.cache.exact_cache import ExactMatchCache
     from ractogateway.cache.semantic_cache import SemanticCache
+    from ractogateway.resilience import RetryPolicy
     from ractogateway.routing.router import CostAwareRouter
     from ractogateway.telemetry.metrics import GatewayMetricsMiddleware
     from ractogateway.telemetry.tracer import RactoTracer
@@ -82,6 +83,10 @@ class AnthropicDeveloperKit:
         Optional :class:`~ractogateway.telemetry.RactoTracer`.
         Emits OpenTelemetry spans for every chat and stream call.
         Requires ``pip install ractogateway[telemetry]``.
+    retry:
+        Optional :class:`~ractogateway.resilience.RetryPolicy`.  Retries rate
+        limits (429), transient 5xx errors, timeouts and dropped connections
+        with exponential backoff on every ``chat`` / ``achat`` call.
     metrics:
         Optional :class:`~ractogateway.telemetry.GatewayMetricsMiddleware`.
         Records Prometheus metrics (latency, tokens, cost, cache hit/miss).
@@ -110,6 +115,7 @@ class AnthropicDeveloperKit:
         truncator: TokenTruncator | None = None,
         tracer: RactoTracer | None = None,
         metrics: GatewayMetricsMiddleware | None = None,
+        retry: RetryPolicy | None = None,
         platform: str = "anthropic",
         client_kwargs: dict[str, Any] | None = None,
     ) -> None:
@@ -127,6 +133,7 @@ class AnthropicDeveloperKit:
         self._truncator = truncator
         self._tracer = tracer
         self._metrics = metrics
+        self._retry = retry
         self._platform = platform
         self._client_kwargs = dict(client_kwargs or {})
         # Adapter pool for cost-aware routing
@@ -147,7 +154,9 @@ class AnthropicDeveloperKit:
                 platform=self._platform,
                 client_kwargs=self._client_kwargs,
             )
-        return self._adapters[model]
+        adapter = self._adapters[model]
+        adapter.retry_policy = self._retry
+        return adapter
 
     # ------------------------------------------------------------------
     # Client factories
@@ -283,6 +292,7 @@ class AnthropicDeveloperKit:
                 native_thinking=config.native_thinking,
                 thinking_budget=config.thinking_budget,
                 reasoning_effort=config.reasoning_effort,
+                prompt_caching=config.prompt_caching,
                 **config.extra,
             )
             return validate_and_retry(
@@ -453,6 +463,7 @@ class AnthropicDeveloperKit:
                 native_thinking=config.native_thinking,
                 thinking_budget=config.thinking_budget,
                 reasoning_effort=config.reasoning_effort,
+                prompt_caching=config.prompt_caching,
                 **config.extra,
             )
             return await async_validate_and_retry(
@@ -591,6 +602,7 @@ class AnthropicDeveloperKit:
             native_thinking=config.native_thinking,
             thinking_budget=config.thinking_budget,
             reasoning_effort=config.reasoning_effort,
+            prompt_caching=config.prompt_caching,
             **config.extra,
         )
 
@@ -722,6 +734,7 @@ class AnthropicDeveloperKit:
             native_thinking=config.native_thinking,
             thinking_budget=config.thinking_budget,
             reasoning_effort=config.reasoning_effort,
+            prompt_caching=config.prompt_caching,
             **config.extra,
         )
 

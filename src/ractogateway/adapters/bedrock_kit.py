@@ -43,6 +43,7 @@ from ractogateway.exceptions import (
     RactoGatewayAPIError,
     RactoGatewayAuthError,
     RactoGatewayError,
+    RactoGatewayRateLimitError,
     RactoGatewayTimeoutError,
 )
 from ractogateway.prompts.engine import RactoFile, RactoPrompt
@@ -113,7 +114,10 @@ def wrap_bedrock_error(exc: Exception) -> Exception:
         return RactoGatewayAuthError(message)
     if code in _BEDROCK_TIMEOUT_CODES or "Timeout" in type_name:
         return RactoGatewayTimeoutError(message)
-    return RactoGatewayAPIError(message, status_code=status or _BEDROCK_STATUS_BY_CODE.get(code))
+    final_status = status or _BEDROCK_STATUS_BY_CODE.get(code)
+    if final_status == 429:  # noqa: PLR2004
+        return RactoGatewayRateLimitError(message, status_code=429)
+    return RactoGatewayAPIError(message, status_code=final_status)
 
 
 def raise_bedrock_error(exc: Exception) -> NoReturn:

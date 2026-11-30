@@ -40,24 +40,17 @@ class RecursiveChunker(BaseChunker):
         self.separators = separators or _DEFAULT_SEPARATORS
 
     def chunk(self, document: Document) -> list[Chunk]:
-        pieces = self._split(document.content, self.separators)
+        text = document.content
+        spans = self._split(text, 0, len(text), self.separators)
+        windows = self._strip(text, self._merge(spans))
 
-        # Merge small pieces into windows of chunk_size with overlap
-        merged = self._merge(pieces)
-
-        total = len(merged)
+        total = len(windows)
         chunks: list[Chunk] = []
-        cursor = 0
-        for idx, text in enumerate(merged):
-            start = document.content.find(text, cursor)
-            if start == -1:
-                start = cursor
-            end = start + len(text)
-            cursor = max(start, end - self.overlap)
+        for idx, (start, end) in enumerate(windows):
             chunks.append(
                 Chunk(
                     doc_id=document.doc_id,
-                    content=text,
+                    content=text[start:end],
                     metadata=ChunkMetadata(
                         source=document.source,
                         chunk_index=idx,
@@ -75,51 +68,74 @@ class RecursiveChunker(BaseChunker):
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _split(self, text: str, separators: list[str]) -> list[str]:
-        """Recursively split text until all pieces fit within chunk_size."""
-        if not separators or len(text) <= self.chunk_size:
-            return [text] if text.strip() else []
+    # All helpers work on ``(start, end)`` spans of the original text, so every
+    # chunk is an exact slice ``document.content[start:end]`` with true offsets.
 
-        sep = separators[0]
-        remaining = separators[1:]
+    def _split(
+        self, text: str, start: int, end: int, separators: list[str]
+    ) -> list[tuple[int, int]]:
+        """Recursively split ``text[start:end]`` until every span fits chunk_size.
 
+        Separators stay attached to the preceding piece, so spans are contiguous.
+        """
+        if end - start <= self.chunk_size or not separators:
+            return [(start, end)]
+        sep, remaining = separators[0], separators[1:]
         if sep == "":
-            # Character-level fallback
-            return [
-                text[i : i + self.chunk_size]
-                for i in range(0, len(text), self.chunk_size - self.overlap)
-                if text[i : i + self.chunk_size].strip()
-            ]
-
-        parts = text.split(sep)
-        result: list[str] = []
-        for raw_part in parts:
-            part_text = raw_part.strip()
-            if not part_text:
-                continue
-            if len(part_text) <= self.chunk_size:
-                result.append(part_text)
+            # Character-level fallback (overlap between windows is applied here,
+            # since single pieces are already full-size and cannot be merged).
+            step = self.chunk_size - self.overlap
+            return [(i, min(i + self.chunk_size, end)) for i in range(start, end, step)]
+        pieces: list[tuple[int, int]] = []
+        pos = start
+        while pos < end:
+            idx = text.find(sep, pos, end)
+            piece_end = end if idx == -1 else idx + len(sep)
+            pieces.append((pos, piece_end))
+            pos = piece_end
+        if len(pieces) == 1:
+            return self._split(text, start, end, remaining)
+        out: list[tuple[int, int]] = []
+        for a, b in pieces:
+            if b - a <= self.chunk_size:
+                out.append((a, b))
             else:
-                result.extend(self._split(part_text, remaining))
-        return result
+                out.extend(self._split(text, a, b, remaining))
+        return out
 
-    def _merge(self, pieces: list[str]) -> list[str]:
-        """Merge small pieces into chunks up to chunk_size, with overlap."""
-        merged: list[str] = []
-        current_parts: list[str] = []
-        current_len = 0
+    def _merge(self, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        """Greedily pack consecutive spans into windows of at most chunk_size.
 
-        for piece in pieces:
-            piece_len = len(piece)
-            if current_len + piece_len + 1 > self.chunk_size and current_parts:
-                merged.append(" ".join(current_parts))
-                # Keep overlap
-                overlap_text = " ".join(current_parts)[-self.overlap :]
-                current_parts = [overlap_text] if overlap_text.strip() else []
-                current_len = len(overlap_text)
-            current_parts.append(piece)
-            current_len += piece_len + 1
+        The next window restarts at the earliest piece boundary inside the
+        previous window that keeps the overlap within ``overlap`` characters, so
+        overlaps never cut through a word.
+        """
+        windows: list[tuple[int, int]] = []
+        i, n = 0, len(spans)
+        while i < n:
+            start, j = spans[i][0], i
+            while j + 1 < n and spans[j + 1][1] - start <= self.chunk_size:
+                j += 1
+            end = max(spans[j][1], spans[i][1])
+            windows.append((start, end))
+            if j + 1 >= n:
+                break
+            nxt = j + 1
+            for k in range(i + 1, j + 1):
+                if end - spans[k][0] <= self.overlap:
+                    nxt = k
+                    break
+            i = nxt
+        return windows
 
-        if current_parts:
-            merged.append(" ".join(current_parts))
-        return [m for m in merged if m.strip()]
+    @staticmethod
+    def _strip(text: str, windows: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        """Trim surrounding whitespace (adjusting offsets) and drop empty windows."""
+        out: list[tuple[int, int]] = []
+        for start, end in windows:
+            seg = text[start:end]
+            a = start + len(seg) - len(seg.lstrip())
+            b = end - (len(seg) - len(seg.rstrip()))
+            if b > a and (not out or (a, b) != out[-1]):
+                out.append((a, b))
+        return out

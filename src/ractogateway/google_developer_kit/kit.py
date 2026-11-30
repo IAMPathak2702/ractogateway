@@ -40,6 +40,7 @@ from ractogateway.prompts.engine import RactoPrompt
 if TYPE_CHECKING:
     from ractogateway.cache.exact_cache import ExactMatchCache
     from ractogateway.cache.semantic_cache import SemanticCache
+    from ractogateway.resilience import RetryPolicy
     from ractogateway.routing.router import CostAwareRouter
     from ractogateway.telemetry.metrics import GatewayMetricsMiddleware
     from ractogateway.telemetry.tracer import RactoTracer
@@ -86,6 +87,10 @@ class GoogleDeveloperKit:
         Optional :class:`~ractogateway.telemetry.RactoTracer`.
         Emits OpenTelemetry spans for every chat, stream, and embed call.
         Requires ``pip install ractogateway[telemetry]``.
+    retry:
+        Optional :class:`~ractogateway.resilience.RetryPolicy`.  Retries rate
+        limits (429), transient 5xx errors, timeouts and dropped connections
+        with exponential backoff on every ``chat`` / ``achat`` call.
     metrics:
         Optional :class:`~ractogateway.telemetry.GatewayMetricsMiddleware`.
         Records Prometheus metrics (latency, tokens, cost, cache hit/miss).
@@ -107,6 +112,7 @@ class GoogleDeveloperKit:
         truncator: TokenTruncator | None = None,
         tracer: RactoTracer | None = None,
         metrics: GatewayMetricsMiddleware | None = None,
+        retry: RetryPolicy | None = None,
     ) -> None:
         if model == "auto" and router is None:
             raise ValueError(
@@ -123,6 +129,7 @@ class GoogleDeveloperKit:
         self._truncator = truncator
         self._tracer = tracer
         self._metrics = metrics
+        self._retry = retry
         # Adapter pool for cost-aware routing
         self._adapters: dict[str, GoogleLLMKit] = {}
         self._adapter = self._get_adapter(model if model != "auto" else "gemini-2.0-flash")
@@ -135,7 +142,9 @@ class GoogleDeveloperKit:
         """Return (or lazily create) an adapter for *model*."""
         if model not in self._adapters:
             self._adapters[model] = GoogleLLMKit(model=model, api_key=self._api_key)
-        return self._adapters[model]
+        adapter = self._adapters[model]
+        adapter.retry_policy = self._retry
+        return adapter
 
     # ------------------------------------------------------------------
     # Client factory

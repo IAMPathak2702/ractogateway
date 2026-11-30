@@ -47,5 +47,6 @@ truncator = TokenTruncator(TruncationConfig(
 from ractogateway.truncation import MODEL_CONTEXT_LIMITS
 
 print(MODEL_CONTEXT_LIMITS["gpt-4o"])        # 128000
-print(MODEL_CONTEXT_LIMITS["claude-3-5-sonnet-20241022"])  # 200000
+print(MODEL_CONTEXT_LIMITS["claude-opus-5-5"])   # 1000000
+print(MODEL_CONTEXT_LIMITS["gemini-2.5-pro"])    # 1048576
 ```

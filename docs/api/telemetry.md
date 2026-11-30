@@ -262,12 +262,17 @@ def is_running(self) -> bool
 class ModelPricing(BaseModel)
 ```
 
-USD cost per 1 million tokens for a specific model.
+USD cost per 1 million tokens for a specific model. Defined in
+`ractogateway.pricing` since 0.4.0 and re-exported here.
 
 **Fields**
 
-- **input_per_million** (`float`) — Price in USD for 1M input (prompt) tokens.
+- **input_per_million** (`float`) — Price in USD for 1M uncached input (prompt) tokens.
 - **output_per_million** (`float`) — Price in USD for 1M output (completion) tokens.
+- **cache_read_per_million** (`float | None`) — Price for 1M prompt-cache read tokens.
+  `None` uses the provider's usual multiplier (Anthropic 0.1x, Gemini 0.25x, others 0.5x).
+- **cache_write_per_million** (`float | None`) — Price for 1M prompt-cache write tokens.
+  `None` uses the provider's usual multiplier (Anthropic 1.25x, others 1x).
 
 ---
 
@@ -283,7 +288,7 @@ In-memory span record.  Captured when `RactoTracer(in_memory=True)`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `name` | `str` | — | OTEL span name (`"llm.chat"` or `"llm.embed"`) |
+| `name` | `str` | — | Record name (`"llm.chat"` or `"llm.embed"`). Exported OTEL spans are named `"chat <model>"` / `"embeddings <model>"` since 0.4.0 |
 | `provider` | `str` | — | `"openai"` / `"google"` / `"anthropic"` |
 | `model` | `str` | — | Model identifier |
 | `operation` | `str` | — | `"chat"` / `"stream"` / `"embed"` |
@@ -314,16 +319,29 @@ Gemini 2.5 Pro, Gemini 1.5, …).
 ## compute_cost
 
 ```python
-def compute_cost(model: str, input_tokens: int, output_tokens: int) -> float
+def compute_cost(
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    extra_table: Mapping[str, ModelPricing] | None = None,
+    *,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
+) -> float
 ```
 
 Compute estimated USD cost from token counts using `DEFAULT_COST_TABLE`.
-Returns `0.0` for unknown models.
+Returns `0.0` for unknown models. Defined in `ractogateway.pricing`; use
+`ractogateway.pricing.cost_from_usage(model, usage)` to get `None` instead of
+`0.0` for unknown models (that is what `LLMResponse.cost_usd` uses).
 
 **Parameters**
 
 - **model** — Model identifier string.
-- **input_tokens** — Number of input tokens.
+- **input_tokens** — Total input tokens, cached included.
 - **output_tokens** — Number of output tokens.
+- **extra_table** — Entries that override or extend the default table.
+- **cache_read_tokens** / **cache_write_tokens** — Input tokens read from / written to
+  the provider's prompt cache (0.4.0).
 
 **Returns** — Estimated cost in USD.

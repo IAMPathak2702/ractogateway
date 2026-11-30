@@ -53,6 +53,24 @@ kit = gpt.OpenAIDeveloperKit(
 
 Exact match is checked first (O(1)), then semantic similarity, then a live API call.
 
+## Provider prompt caching
+
+The caches above store whole **responses** in your process. Provider prompt
+caching is different: the provider reuses the processed **prompt prefix**, so
+a new question with the same long system prompt is billed at a lower
+cache-read rate. Turn it on per request (new in 0.4.0):
+
+```python
+config = gpt.ChatConfig(user_message="...", prompt=long_prompt, prompt_caching=True)
+response = kit.chat(config)
+print(response.usage.get("cache_read_tokens"), response.cost_usd)
+```
+
+Anthropic and Bedrock get explicit cache breakpoints; OpenAI and Gemini cache
+long prefixes automatically. Use both kinds of cache together: the response
+cache skips the call entirely for repeats, and prompt caching makes the calls
+that do happen cheaper. See {doc}`gateway`.
+
 ## Installation
 
 Both caches are included in the base install. For precise token counting with tiktoken:

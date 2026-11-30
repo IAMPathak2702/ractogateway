@@ -54,6 +54,7 @@ from ractogateway.prompts.engine import RactoPrompt
 if TYPE_CHECKING:
     from ractogateway.cache.exact_cache import ExactMatchCache
     from ractogateway.cache.semantic_cache import SemanticCache
+    from ractogateway.resilience import RetryPolicy
     from ractogateway.routing.router import CostAwareRouter
     from ractogateway.telemetry.metrics import GatewayMetricsMiddleware
     from ractogateway.telemetry.tracer import RactoTracer
@@ -108,6 +109,10 @@ class HuggingFaceDeveloperKit:
         Optional :class:`~ractogateway.truncation.TokenTruncator`.
     tracer:
         Optional :class:`~ractogateway.telemetry.RactoTracer`.
+    retry:
+        Optional :class:`~ractogateway.resilience.RetryPolicy`.  Retries rate
+        limits (429), transient 5xx errors, timeouts and dropped connections
+        with exponential backoff on every ``chat`` / ``achat`` call.
     metrics:
         Optional :class:`~ractogateway.telemetry.GatewayMetricsMiddleware`.
     """
@@ -128,6 +133,7 @@ class HuggingFaceDeveloperKit:
         truncator: TokenTruncator | None = None,
         tracer: RactoTracer | None = None,
         metrics: GatewayMetricsMiddleware | None = None,
+        retry: RetryPolicy | None = None,
     ) -> None:
         if model == "auto" and router is None:
             raise ValueError(
@@ -145,6 +151,7 @@ class HuggingFaceDeveloperKit:
         self._truncator = truncator
         self._tracer = tracer
         self._metrics = metrics
+        self._retry = retry
         self._adapters: dict[str, HuggingFaceLLMKit] = {}
         if model != "auto":
             self._adapter = self._get_adapter(model)
@@ -163,7 +170,9 @@ class HuggingFaceDeveloperKit:
                 api_key=self._api_key,
                 base_url=self._base_url,
             )
-        return self._adapters[model]
+        adapter = self._adapters[model]
+        adapter.retry_policy = self._retry
+        return adapter
 
     # ------------------------------------------------------------------
     # Client factories

@@ -46,6 +46,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from ._checkpoint import CheckpointStore, validate_run_id
 from ._executor import (
     FINISH_TOOL,
     ToolExecutor,
@@ -364,6 +365,11 @@ class AgentPipeline:
         and ``get_remaining(user_id)`` methods.
     user_id:
         Default user identifier passed to the rate limiter.
+    checkpoint_store:
+        Optional :class:`~ractogateway.pipelines.agent.CheckpointStore`
+        (e.g. :class:`FileCheckpointStore`).  With a ``run_id`` passed to
+        ``run()``, the loop state is saved before every LLM call and a crashed
+        run continues with :meth:`resume`.
     """
 
     def __init__(
@@ -387,8 +393,10 @@ class AgentPipeline:
         metrics: Any = None,
         rate_limiter: Any = None,
         user_id: str = "default",
+        checkpoint_store: CheckpointStore | None = None,
     ) -> None:
         self._kit = kit
+        self._checkpoints = checkpoint_store
         self._max_steps = max_steps
         self._max_consecutive_errors = max_consecutive_errors
         self._max_step_extension = max_step_extension
@@ -484,6 +492,7 @@ class AgentPipeline:
         user_id: Any = _UNSET,
         session_id: str | None = None,
         response_format: type | None = None,
+        run_id: str | None = None,
     ) -> AgentResult:
         """Run the agent synchronously until it finishes or hits ``max_steps``.
 
@@ -501,6 +510,9 @@ class AgentPipeline:
             A Pydantic ``BaseModel`` subclass.  When provided, the agent's
             final answer is parsed and validated into an instance stored in
             :attr:`AgentResult.parsed_output`.
+        run_id:
+            Checkpoint id (requires ``checkpoint_store``).  When a checkpoint
+            for this id exists, the run continues from it.
 
         Returns
         -------
@@ -513,14 +525,18 @@ class AgentPipeline:
 
         if self._safe_mode:
             try:
-                return self._run_loop(goal, steps_cap, uid, session_id, response_format)
+                result = self._run_loop(goal, steps_cap, uid, session_id, response_format, run_id)
+                self._finish_checkpoint(run_id, result)
+                return result
             except Exception as exc:
                 return AgentResult(
                     goal=goal,
                     stop_reason=StopReason.ERROR,
                     error=f"{type(exc).__name__}: {exc}",
                 )
-        return self._run_loop(goal, steps_cap, uid, session_id, response_format)
+        result = self._run_loop(goal, steps_cap, uid, session_id, response_format, run_id)
+        self._finish_checkpoint(run_id, result)
+        return result
 
     # ── Public async API ─────────────────────────────────────────────────────
 
@@ -532,6 +548,7 @@ class AgentPipeline:
         user_id: Any = _UNSET,
         session_id: str | None = None,
         response_format: type | None = None,
+        run_id: str | None = None,
     ) -> AgentResult:
         """Async variant of :meth:`run`.
 
@@ -556,14 +573,102 @@ class AgentPipeline:
 
         if self._safe_mode:
             try:
-                return await self._arun_loop(goal, steps_cap, uid, session_id, response_format)
+                result = await self._arun_loop(
+                    goal, steps_cap, uid, session_id, response_format, run_id
+                )
+                self._finish_checkpoint(run_id, result)
+                return result
             except Exception as exc:
                 return AgentResult(
                     goal=goal,
                     stop_reason=StopReason.ERROR,
                     error=f"{type(exc).__name__}: {exc}",
                 )
-        return await self._arun_loop(goal, steps_cap, uid, session_id, response_format)
+        result = await self._arun_loop(goal, steps_cap, uid, session_id, response_format, run_id)
+        self._finish_checkpoint(run_id, result)
+        return result
+
+    # -- Durable runs ---------------------------------------------------------
+
+    def resume(self, run_id: str, **kwargs: Any) -> AgentResult:
+        """Continue a checkpointed run.  Keyword arguments are passed to :meth:`run`.
+
+        Raises
+        ------
+        KeyError
+            When no checkpoint exists for *run_id*.
+        """
+        goal = self._checkpoint_goal(run_id)
+        return self.run(goal, run_id=run_id, **kwargs)
+
+    async def aresume(self, run_id: str, **kwargs: Any) -> AgentResult:
+        """Async variant of :meth:`resume`."""
+        goal = self._checkpoint_goal(run_id)
+        return await self.arun(goal, run_id=run_id, **kwargs)
+
+    def _checkpoint_goal(self, run_id: str) -> str:
+        if self._checkpoints is None:
+            raise ValueError("resume() needs AgentPipeline(checkpoint_store=...).")
+        state = self._checkpoints.load(validate_run_id(run_id))
+        if state is None:
+            raise KeyError(f"No checkpoint for run_id {run_id!r}.")
+        return str(state["goal"])
+
+    def _save_checkpoint(
+        self,
+        run_id: str | None,
+        goal: str,
+        usage: AgentUsage,
+        steps: list[AgentStep],
+        consecutive_errors: int,
+        seen_calls: dict[str, str],
+        step_cap: int,
+        step_num: int,
+    ) -> None:
+        if self._checkpoints is None or run_id is None:
+            return
+        self._checkpoints.save(
+            validate_run_id(run_id),
+            {
+                "version": 1,
+                "goal": goal,
+                "usage": usage.model_dump(),
+                "steps": [s.model_dump() for s in steps],
+                "consecutive_errors": consecutive_errors,
+                "seen_calls": seen_calls,
+                "step_cap": step_cap,
+                "step_num": step_num,
+            },
+        )
+
+    def _load_checkpoint(
+        self, run_id: str | None, goal: str
+    ) -> tuple[AgentUsage, list[AgentStep], int, dict[str, str], int, int] | None:
+        if self._checkpoints is None or run_id is None:
+            return None
+        state = self._checkpoints.load(validate_run_id(run_id))
+        if state is None:
+            return None
+        if state.get("goal") != goal:
+            raise ValueError(
+                f"Checkpoint {run_id!r} belongs to a different goal; use a new run_id "
+                "or call resume()."
+            )
+        return (
+            AgentUsage.model_validate(state["usage"]),
+            [AgentStep.model_validate(s) for s in state["steps"]],
+            int(state["consecutive_errors"]),
+            {str(k): str(v) for k, v in dict(state["seen_calls"]).items()},
+            int(state["step_cap"]),
+            int(state["step_num"]),
+        )
+
+    def _finish_checkpoint(self, run_id: str | None, result: AgentResult) -> None:
+        """Drop the checkpoint once the run ended for good (kept on ERROR)."""
+        if self._checkpoints is None or run_id is None:
+            return
+        if result.stop_reason is not StopReason.ERROR:
+            self._checkpoints.delete(validate_run_id(run_id))
 
     # ── Private helpers ───────────────────────────────────────────────────────
 
@@ -676,6 +781,7 @@ class AgentPipeline:
         user_id: str,
         _session_id: str | None,
         response_format: type | None,
+        run_id: str | None = None,
     ) -> AgentResult:
         from ractogateway._models.chat import ChatConfig
 
@@ -687,8 +793,14 @@ class AgentPipeline:
         seen_calls: dict[str, str] = {}
         step_cap = max_steps
         step_num = 0
+        restored = self._load_checkpoint(run_id, goal)
+        if restored is not None:
+            usage, steps, consecutive_errors, seen_calls, step_cap, step_num = restored
 
         while step_num < step_cap:
+            self._save_checkpoint(
+                run_id, goal, usage, steps, consecutive_errors, seen_calls, step_cap, step_num
+            )
             step_num += 1
 
             transcript = _build_transcript(goal, steps, seen_calls)
@@ -774,6 +886,7 @@ class AgentPipeline:
         user_id: str,
         _session_id: str | None,
         response_format: type | None,
+        run_id: str | None = None,
     ) -> AgentResult:
         from ractogateway._models.chat import ChatConfig
 
@@ -785,8 +898,14 @@ class AgentPipeline:
         seen_calls: dict[str, str] = {}
         step_cap = max_steps
         step_num = 0
+        restored = self._load_checkpoint(run_id, goal)
+        if restored is not None:
+            usage, steps, consecutive_errors, seen_calls, step_cap, step_num = restored
 
         while step_num < step_cap:
+            self._save_checkpoint(
+                run_id, goal, usage, steps, consecutive_errors, seen_calls, step_cap, step_num
+            )
             step_num += 1
 
             transcript = _build_transcript(goal, steps, seen_calls)
@@ -904,6 +1023,10 @@ class AsyncAgentPipeline:
     ) -> AgentResult:
         """Async-only agent entrypoint. See :meth:`AgentPipeline.arun`."""
         return await self._inner.arun(goal, **kwargs)
+
+    async def resume(self, run_id: str, **kwargs: Any) -> AgentResult:
+        """Continue a checkpointed run. See :meth:`AgentPipeline.aresume`."""
+        return await self._inner.aresume(run_id, **kwargs)
 
     @property
     def registered_tools(self) -> list[str]:

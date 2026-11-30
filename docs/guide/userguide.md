@@ -41,6 +41,7 @@
 21. [Chain of Thought Reasoning](#21-chain-of-thought-reasoning)
 22. [Native Thinking / Extended Reasoning](#22-native-thinking--extended-reasoning)
 23. [PageIndexRAG — Vectorless RAG](#23-pageindexrag--vectorless-rag)
+24. [Gateway — Retries, Fallback, Cost, Guardrails and the HTTP Proxy](#24-gateway--retries-fallback-cost-guardrails-and-the-http-proxy)
 
 ---
 
@@ -329,6 +330,12 @@ kit = gpt.OpenAIDeveloperKit(
     # Plain: "Automatically shorten old conversation history if it gets too long"
     # Technical: TokenTruncator instance. Trims history messages to keep total
     #            token count within the model's context window before each API call.
+
+    retry=None,
+    # Plain: "Try again automatically when the provider is busy or briefly down"
+    # Technical: RetryPolicy instance (0.4.0). Retries 429 / 5xx / timeouts /
+    #            dropped connections with exponential backoff and Retry-After.
+    #            Wraps each provider call, so tool loops never re-run tools.
 )
 ```
 
@@ -386,9 +393,12 @@ The return type of `kit.chat()` is an `LLMResponse` object. Here are its key fie
 | `content` | `str \| None` | The AI's answer as a string | Raw text of the completion (markdown fences auto-stripped) |
 | `parsed` | `dict \| list \| None` | The answer as structured data (when response is valid JSON) | JSON-decoded via `try_parse_json()`; further validated when `response_model` is set |
 | `finish_reason` | `FinishReason` | Why the AI stopped generating | Enum: `STOP` (natural end), `LENGTH` (hit max_tokens), `TOOL_CALL` |
-| `usage` | `dict[str, int]` | How many tokens were used | `prompt_tokens`, `completion_tokens`, `total_tokens` |
+| `usage` | `dict[str, int]` | How many tokens were used | `prompt_tokens` (all input, cached included), `completion_tokens`, `total_tokens`; plus `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens` when the provider reports them |
+| `cost_usd` | `float \| None` | What this call cost | Estimated USD from the built-in price table, prompt-cache discounts included; `None` for unknown models (0.4.0) |
+| `model` | `str \| None` | Which model answered | Set by the adapter; with `FallbackKit` it tells you which provider served the call (0.4.0) |
+| `thinking` | `str \| None` | The AI's private reasoning | Native thinking text when `native_thinking=True` and the provider exposes it |
 | `tool_calls` | `list[ToolCallResult]` | Any tools the AI wanted to call | Non-empty when the model returns a function-call intent |
-| `raw` | `Any` | The raw provider response object | Original SDK object (e.g. `openai.ChatCompletion`); use `response.raw.model` to get the model name |
+| `raw` | `Any` | The raw provider response object | Original SDK object (e.g. `openai.ChatCompletion`) |
 
 ---
 
@@ -462,6 +472,13 @@ config = gpt.ChatConfig(
     max_tool_turns=3,
     # Plain: "How many tool-call rounds are allowed in auto mode?"
     # Technical: Safety cap for auto_execute_tools loop. Range 1..10.
+
+    prompt_caching=False,
+    # Plain: "Pay less when the same long instructions are sent again and again"
+    # Technical: Provider prompt caching (0.4.0). Anthropic / Bedrock get cache
+    #            breakpoints after the system prompt and tools; OpenAI / Gemini
+    #            cache automatically. Cached tokens appear in
+    #            usage["cache_read_tokens"] and are billed lower in cost_usd.
 
     extra={},
     # Plain: "Any other provider-specific settings I want to pass"
@@ -1304,8 +1321,9 @@ kit = gpt.OpenAIDeveloperKit(
     exact_cache=ExactMatchCache(max_size=2048, ttl_seconds=7200),
     semantic_cache=SemanticCache(embedder=embed, similarity_threshold=0.90),
     truncator=TokenTruncator(TruncationConfig(keep_last_n=10, safety_margin=1024)),
+    retry=RetryPolicy(max_attempts=3),   # from ractogateway import RetryPolicy (0.4.0)
 )
-# Each request flows: exact cache → semantic cache → route → truncate → API call
+# Each request flows: exact cache → semantic cache → route → truncate → API call (+ retries)
 ```
 
 ---
@@ -1356,7 +1374,7 @@ from ractogateway import google_developer_kit as gemini
 from ractogateway.prompts.engine import RactoPrompt
 
 kit = gemini.GoogleDeveloperKit(
-    model="gemini-2.0-flash",    # or "gemini-2.0-pro"
+    model="gemini-2.5-flash",    # or "gemini-2.5-pro"
     api_key="AIza...",           # or set GOOGLE_API_KEY env var
 )
 
@@ -1852,6 +1870,23 @@ except ResponseModelValidationError as e:
 > in the first retry. Set `max_validation_retries=0` to disable retries and
 > fail fast.
 
+### Mistake 9: Hugging Face model ids without a prefix in `get_kit`
+
+```python
+rg.get_kit("meta-llama/Llama-3.2-3B-Instruct")     # ❌ ValueError: cannot tell the provider
+rg.get_kit("hf/meta-llama/Llama-3.2-3B-Instruct")  # ✅
+```
+
+Hugging Face ids already contain a slash, so the provider prefix is always
+required.
+
+### Mistake 10: Catching only `RactoGatewayAPIError` and missing budgets or guardrails
+
+`RactoGatewayRateLimitError` is a subclass of `RactoGatewayAPIError`, so old
+handlers still catch rate limits. `GuardrailViolation`, `BudgetExceededError`
+and `AllProvidersFailedError` are **not** API errors. Catch
+`RactoGatewayError` to handle them all.
+
 ---
 
 ## 19. Telemetry & Observability
@@ -1895,12 +1930,18 @@ The same `tracer=` / `metrics=` parameters work on **GoogleDeveloperKit** and
 
 | Event | Tracer span | Prometheus metrics |
 |---|---|---|
-| Successful chat/stream | `llm.chat` with latency, tokens, cost | `requests_total`, `duration_seconds`, `tokens_total`, `cost_usd_total` |
-| Cache hit (exact/semantic) | `llm.chat` with `cache_hit="exact"/"semantic"`, 0 tokens | `cache_hits_total` |
+| Successful chat/stream | `chat <model>` (0.4.0; was `llm.chat`) with latency, tokens, cost | `requests_total`, `duration_seconds`, `tokens_total`, `cost_usd_total` |
+| Cache hit (exact/semantic) | `chat <model>` with `cache_hit="exact"/"semantic"`, 0 tokens | `cache_hits_total` |
 | Cache miss | — | `cache_misses_total` |
 | Tool call | `tool_calls` attribute on span | `tool_calls_total{tool_name}` |
 | Error | `status="error"`, `error_type=ExcName` | `requests_total{status="error"}` |
-| Embedding | `llm.embed` | `requests_total{operation="embed"}` |
+| Embedding | `embeddings <model>` (was `llm.embed`) | `requests_total{operation="embed"}` |
+
+Since 0.4.0, spans also carry the OpenTelemetry GenAI attributes
+(`gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`,
+`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `error.type`), so
+Langfuse, Phoenix, Datadog and other GenAI-aware backends read them natively.
+In-memory `SpanRecord.name` values stay `llm.chat` / `llm.embed`.
 
 ### OTEL export backends
 
@@ -1926,6 +1967,10 @@ from ractogateway.telemetry import ModelPricing, RactoTracer
 custom = {"my-ft-gpt4": ModelPricing(input_per_million=5.0, output_per_million=15.0)}
 tracer = RactoTracer(otlp_endpoint="...", price_table=custom)
 ```
+
+The same table drives `LLMResponse.cost_usd` (0.4.0). Pricing lives in
+`ractogateway.pricing`; set `BaseLLMAdapter.price_table = custom` to change
+`cost_usd` for every kit.
 
 ### Grafana dashboard
 
@@ -2343,6 +2388,101 @@ Full reference: [PageIndexRAG API](../api/page_index_rag.md)
 
 ---
 
+## 24. Gateway — Retries, Fallback, Cost, Guardrails and the HTTP Proxy
+
+*New in 0.4.0.* Full reference: [Gateway guide](gateway.md).
+
+### Pick a model with one string
+
+```python
+import ractogateway as rg
+
+response = rg.chat("anthropic/claude-sonnet-5-5", "Explain Python generators.")
+kit = rg.get_kit("groq/llama-3.3-70b-versatile")    # OpenAI kit + Groq base URL + GROQ_API_KEY
+```
+
+| Plain | Technical |
+|---|---|
+| "Say which company and model in one string" | `parse_model_string()` maps `provider/model` to a kit; bare names like `gpt-4o`, `claude-…`, `gemini-…` are inferred |
+| "Use Groq, Mistral, DeepSeek, xAI, OpenRouter … without new code" | OpenAI-compatible presets: the OpenAI kit with the provider's base URL and key variable |
+
+### Survive rate limits and outages
+
+```python
+from ractogateway import FallbackKit, RetryPolicy
+
+kit = FallbackKit(
+    ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"],
+    retry=RetryPolicy(max_attempts=3),   # retry each provider, then move to the next
+)
+response = kit.chat(rg.ChatConfig(user_message="Hello"))
+print(response.model)                    # which model actually answered
+```
+
+- `RetryPolicy` retries 429, 5xx, timeouts and dropped connections with
+  exponential backoff, and waits as long as the provider's `Retry-After` asks.
+  Every kit also takes `retry=` directly.
+- `FallbackKit` behaves like a kit. Streams fall back only before the first
+  chunk.
+
+### Know what each call costs
+
+```python
+response = kit.chat(config)
+print(response.cost_usd)                 # e.g. 0.000875 — None if the model has no price
+print(response.usage)                    # prompt_tokens, completion_tokens, cache_read_tokens …
+config = rg.ChatConfig(user_message="…", prompt_caching=True)   # cache a long system prompt
+```
+
+### Guardrails and spend limits
+
+```python
+from ractogateway import GuardedKit, SpendBudget
+from ractogateway.guardrails import PIIRedactor, PromptInjectionGuard
+
+safe = GuardedKit(
+    kit,
+    guardrails=[PIIRedactor(), PromptInjectionGuard()],
+    budget=SpendBudget(max_usd=5.0),     # per user, rolling 24 h
+)
+safe.chat(rg.ChatConfig(user_message="Mail jane@example.com"), user_id="alice")
+# the provider sees "Mail [EMAIL]"; GuardrailViolation / BudgetExceededError on a block
+```
+
+### One URL for every provider (any language)
+
+```bash
+pip install "ractogateway[server,openai,anthropic]"
+ractogateway serve --port 8000 --model smart=anthropic/claude-sonnet-5-5,openai/gpt-5.5 --api-key sk-team
+```
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="sk-team")
+client.chat.completions.create(model="smart", messages=[{"role": "user", "content": "Hi"}])
+```
+
+From the terminal: `ractogateway chat openai/gpt-4o "Summarise this" --stream`.
+
+### Agents that delegate and survive crashes
+
+```python
+from ractogateway.pipelines.agent import AgentPipeline, FileCheckpointStore, make_agent_tool
+
+researcher = AgentPipeline(kit, rag_pipeline=rag)
+boss = AgentPipeline(
+    kit,
+    tools=[make_agent_tool(researcher, "ask_researcher", "Find facts in our documents.")],
+    checkpoint_store=FileCheckpointStore(".agent-runs"),
+)
+result = boss.run("Summarise the Q3 risks", run_id="q3-risks")
+# after a crash: boss.resume("q3-risks") continues without re-running finished tools
+```
+
+See [Agent pipeline](pipelines/agent.md#multi-agent-handoffs).
+
+---
+
 ## Quick Reference Card
 
 ```python
@@ -2456,4 +2596,15 @@ def search_web(query: str) -> str:
 
 agent = AgentPipeline(kit=kit, tools=[search_web], max_steps=6)
 print(agent.run("What is the capital of France?").final_answer)
+
+# ── Gateway (0.4.0) ──────────────────────────────────────────────────
+import ractogateway as rg
+from ractogateway import FallbackKit, GuardedKit, RetryPolicy, SpendBudget
+from ractogateway.guardrails import PIIRedactor
+
+r = rg.chat("anthropic/claude-sonnet-5-5", "Hi")       # one string picks the kit
+print(r.cost_usd, r.model)
+kit = FallbackKit(["openai/gpt-4o", "anthropic/claude-sonnet-5-5"], retry=RetryPolicy())
+kit = GuardedKit(kit, guardrails=[PIIRedactor()], budget=SpendBudget(max_usd=5.0))
+# CLI: ractogateway chat openai/gpt-4o "Hi"   |   ractogateway serve --port 8000
 ```
