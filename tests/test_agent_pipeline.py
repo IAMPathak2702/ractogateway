@@ -175,7 +175,7 @@ class TestToolExecutor:
         async def _run() -> tuple[str, float]:
             return await ex.aexecute("add", {"a": 1, "b": 2})
 
-        obs, _ms = asyncio.get_event_loop().run_until_complete(_run())
+        obs, _ms = asyncio.run(_run())
         assert obs == "3"
 
     def test_aexecute_unknown_tool(self) -> None:
@@ -184,7 +184,7 @@ class TestToolExecutor:
         async def _run() -> tuple[str, float]:
             return await ex.aexecute("nope", {})
 
-        obs, ms = asyncio.get_event_loop().run_until_complete(_run())
+        obs, ms = asyncio.run(_run())
         assert "Unknown tool" in obs
         assert ms == 0.0
 
@@ -196,7 +196,7 @@ class TestToolExecutor:
                 [("add", {"a": 1, "b": 1}), ("add", {"a": 2, "b": 2})]
             )
 
-        results = asyncio.get_event_loop().run_until_complete(_run())
+        results = asyncio.run(_run())
         assert len(results) == 2
         assert results[0][0] == "2"
         assert results[1][0] == "4"
@@ -211,7 +211,7 @@ class TestToolExecutor:
         async def _run() -> tuple[str, float]:
             return await ex.aexecute("greet", {"name": "World"})
 
-        obs, _ = asyncio.get_event_loop().run_until_complete(_run())
+        obs, _ = asyncio.run(_run())
         assert "Hello World" in obs
 
 
@@ -709,7 +709,7 @@ class TestAgentPipelineSync:
 
 class TestAgentPipelineAsync:
     def _run(self, coro: Any) -> Any:
-        return asyncio.get_event_loop().run_until_complete(coro)
+        return asyncio.run(coro)
 
     def test_single_step_finish_async(self) -> None:
         resp = _json_action("Done", "finish", answer="Tokyo")
@@ -772,7 +772,7 @@ class TestAgentPipelineAsync:
 
 class TestAsyncAgentPipeline:
     def _run(self, coro: Any) -> Any:
-        return asyncio.get_event_loop().run_until_complete(coro)
+        return asyncio.run(coro)
 
     def test_run_delegates_to_inner(self) -> None:
         resp = _json_action("Done", "finish", answer="42")

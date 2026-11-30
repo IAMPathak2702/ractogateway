@@ -151,7 +151,7 @@ class ToolExecutor:
                 if asyncio.iscoroutinefunction(fn):
                     result = await fn(**tool_input)
                 else:
-                    loop = asyncio.get_event_loop()
+                    loop = asyncio.get_running_loop()
                     result = await loop.run_in_executor(None, functools.partial(fn, **tool_input))
                 obs = _truncate(str(result) if result is not None else "OK (no output)")
                 return obs, (time.perf_counter() - t0) * 1000.0
