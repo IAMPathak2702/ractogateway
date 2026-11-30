@@ -7,6 +7,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+## [0.4.0] - 2026-11-30
+
+### Added
+
+- **Gateway core** (guide: `docs/guide/gateway.md`).
+  - `get_kit("provider/model")`, `rg.chat()` / `rg.achat()`: one string picks the kit. Presets for OpenAI-compatible providers: Groq, Mistral, DeepSeek, xAI, OpenRouter, Together, Fireworks, Perplexity, Cerebras, plus Azure OpenAI (v1 API).
+  - `RetryPolicy`: exponential backoff with jitter and `Retry-After` support. Every kit takes `retry=`; retries wrap each provider call, so tool loops never re-run tools.
+  - `FallbackKit`: an ordered chain of kits (or model strings) that acts as one kit, for chat, streams (before the first chunk) and embeddings. Raises `AllProvidersFailedError` when every kit fails.
+  - `LLMResponse.cost_usd` and `LLMResponse.model` on every response. Pricing moved to the core module `ractogateway.pricing`, with cache-read / cache-write rates; `telemetry` re-exports it unchanged.
+  - `ChatConfig(prompt_caching=True)`: Anthropic cache breakpoints (system prompt and tools) and Bedrock cache points. Every provider reports `usage["cache_read_tokens"]` / `usage["cache_write_tokens"]`.
+  - `ractogateway.guardrails`: `GuardedKit` with `PIIRedactor`, `PromptInjectionGuard`, `KeywordGuard`, `RegexGuard`, `MaxLengthGuard`, `JSONOutputGuard`, `CustomGuard`. Blocks raise `GuardrailViolation`.
+  - `SpendBudget`: per-user or global USD limits over a rolling window; raises `BudgetExceededError`.
+  - New errors: `RactoGatewayRateLimitError` (with `retry_after`) and `RactoGatewayConnectionError`, both subclasses of `RactoGatewayAPIError`.
+- **OpenAI-compatible HTTP gateway** (`ractogateway.server`, extra `[server]`): `/v1/chat/completions` (JSON and SSE streaming), `/v1/embeddings`, `/v1/models`, `/health`. Model aliases, fallback chains, bearer-key auth, retries, guardrails and per-client budgets, from CLI flags or a JSON / YAML config.
+- **CLI**: `ractogateway chat | serve | providers | version`, also `python -m ractogateway`.
+- **Agents**: `make_agent_tool()` for supervisor / specialist handoffs; `checkpoint_store=` with `run_id=` and `resume()` / `aresume()` for durable runs (`InMemoryCheckpointStore`, `FileCheckpointStore`).
+- **Telemetry**: spans carry OpenTelemetry GenAI semantic-convention attributes (`gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.usage.*`, `error.type`) and are named `"{operation} {model}"`. The `llm.*` attributes remain.
+- **Tests**: a contract suite runs the same checks on all six kits (`tests/test_kits_contract.py`), plus tests for the new gateway, server, CLI and agent features.
+
+- **`ractogateway.ractosearch`**: embedded, Meilisearch-style search.
+  - Typo-tolerant full-text search (Damerau distance, prefix search) with Meilisearch filter syntax: ranges, `IN`, `EXISTS`, `IS NULL` / `IS EMPTY`, `CONTAINS`, `STARTS WITH`, `_geoRadius` and `_geoBoundingBox`.
+  - Facets with distribution and stats, sorting including `_geoPoint`, and highlighting.
+  - Bucket-sort ranking using the rules `words → typo → proximity → attribute → sort → exactness`.
+  - Filter-first vector search, plus hybrid search with weighted or RRF fusion.
+  - Multilingual tokenisation: combining marks are kept, CJK and Thai text is split into bigrams, and diacritics are folded.
+  - Embedding cache keyed by template text, and JSON save / load.
+  - Roaring bitmaps via `pyroaring`, with a pure-Python fallback. New extra: `[search]`.
+- **`ractogateway.evaluation`**: evaluation framework.
+  - Golden-dataset loader that accepts any file or string: JSON, JSONL, CSV, TSV, YAML, XLSX, Parquet, Markdown, TXT, BEIR folders and DataFrames. It maps field aliases from Ragas, DeepEval, TruLens and LangSmith.
+  - `evaluate` / `aevaluate` produce an `EvaluationReport` with bootstrap and Wilson confidence intervals and paired run comparison.
+  - `LLMJudge` works with any kit or a plain callable.
+  - Five metric families:
+    - `rag_evaluation`: Ragas 0.4 metrics, TruLens groundedness, the full RAGChecker suite, citation accuracy, and metrics that need no LLM.
+    - `retrieval_evaluation`: hit, recall, precision, MRR, MAP, nDCG and R-precision, plus a `RetrieverEvaluator` that runs your retriever and records latency.
+    - `ingestion_evaluation`: parsing / OCR, chunking, embedding and self-retrievability checks, plus a synthetic test-set generator.
+    - `agent_evaluation`: trajectory matching, tool-call metrics, policy checks, judged metrics, and pass@k / pass^k reliability runs.
+    - `llm_evaluation`: G-Eval, rubric and pairwise judging (with position-bias checks), judge calibration, safety, schema compliance, summarisation, and BLEU / ROUGE / chrF / METEOR.
+  - New extra: `[evaluation]`.
+- **Multilingual and local embedders** in `rag.embedders`.
+  - Local: `SentenceTransformerEmbedder`, `HuggingFaceLocalEmbedder` (mean / cls / last-token pooling), `FastEmbedEmbedder`, `OllamaEmbedder`, plus `download_embedding_model` for offline use.
+  - Hosted: `HuggingFaceInferenceEmbedder`, `CohereEmbedder`, `JinaEmbedder`, `MistralEmbedder`, `BedrockEmbedder`.
+  - Presets via `get_multilingual_embedder()`.
+  - `BaseEmbedder` gains `embed_query` / `aembed_query`, so query prefixes and input types are applied automatically.
+  - New extras: `[rag-local-embed]`, `[rag-hf-embed]`, `[rag-fastembed]`, `[rag-cohere]`, `[rag-http-embed]`, `[rag-embed-all]`.
+
+### Changed
+
+- Anthropic `usage["prompt_tokens"]` now counts all input, including cache-read and cache-write tokens, matching OpenAI and Gemini. Without prompt caching the numbers are unchanged.
+- OpenTelemetry span names changed from `llm.chat` / `llm.embed` to `chat <model>` / `embeddings <model>`, as the GenAI conventions specify. The old name is kept in the `llm.span_name` attribute; in-memory `SpanRecord` names are unchanged.
+- HTTP 429 errors (including Bedrock `ThrottlingException`) now raise `RactoGatewayRateLimitError`, a subclass of `RactoGatewayAPIError`.
+
+### Fixed
+
+- `RecursiveChunker` (RactoRAG's default chunker) produced wrong `start_char` / `end_char` offsets for most chunks, and its overlaps started mid-word. It dropped separators and re-joined pieces with spaces, so chunk text no longer matched the document. Chunks are now exact slices of the document, and overlaps align to piece boundaries. The new ingestion evaluator caught this.
+- `GoogleEmbedder.aembed` called a non-existent `genai.AsyncClient`. It now uses `client.aio.models.embed_content`.
+- `RactoRAG.retrieve` / `aretrieve` now embed the query with `embed_query`, so asymmetric models (E5, Cohere, Voyage, Gemini) are queried correctly.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added
@@ -28,7 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **Critical — RCE in SQL analyst pandas/polars step**: LLM-generated code ran under `exec()` with `getattr`/`type` available and no attribute filtering (`().__class__.__base__.__subclasses__()` → `os.system`; `pd.read_pickle(url)`; `df.to_csv(path)`). Code is now AST-validated (no imports, dunder/private names, frame attributes, file/network I/O methods, `eval`/`query`, `.format`, `while`) and the builtins allowlist no longer includes `getattr`/`hasattr`/`type`.
-- **Critical — SQL read-only guard bypasses**: `COPY … TO PROGRAM`, `ATTACH`, `SELECT … INTO OUTFILE`, `DO $$…$$`, stacked statements, dangerous functions (`pg_read_file`, `query_to_xml`, `dblink`, `pg_sleep`, …) and MySQL/Postgres string-escaping differentials. Rewritten guard: single statement, `SELECT`/`WITH`/`VALUES`/`TABLE` only, dual-dialect lexing; plus database-enforced read-only transactions (PostgreSQL, MySQL/MariaDB, SQLite).
+- **Critical — SQL read-only guard bypasses**: `COPY … TO PROGRAM`, `ATTACH`, `SELECT … INTO OUTFILE`, `DO $$…$$`, stacked statements, dangerous functions (`pg_read_file`, `query_to_xml`, `dblink`, `pg_sleep`, …) and MySQL/Postgres string-escaping differentials. Rewritten guard: single statement, `SELECT`/`WITH`/`VALUES` only, dual-dialect lexing; plus database-enforced read-only transactions (PostgreSQL, MySQL/MariaDB, SQLite).
 - **High — SQL analyst RBAC bypass**: `allowed_tables` / `blocked_columns` / `mask_columns` were only applied to the schema shown to the LLM. They are now enforced on the generated SQL (`SQLAccessPolicy`), blocked columns are stripped from `SELECT *` results, and masked-column aliasing / whole-row conversions are rejected.
 - **High — SSRF**: agent `http_get` tool and video URL downloads could reach loopback/private/cloud-metadata addresses (incl. via redirects) with unbounded response size. Now validated per redirect hop and size-capped (`RACTOGATEWAY_ALLOW_PRIVATE_URLS=1` to opt in).
 - **High — SQL injection in `PGVectorStore` filters** (keys interpolated via `repr()`); keys are now bound parameters and table/distance are validated.
@@ -219,6 +278,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+[Unreleased]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.1.4...v0.2.1
 [0.1.4]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.1.1...v0.1.3

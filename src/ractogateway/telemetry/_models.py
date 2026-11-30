@@ -6,20 +6,9 @@ import time
 
 from pydantic import BaseModel, Field
 
+from ractogateway.pricing import ModelPricing
 
-class ModelPricing(BaseModel):
-    """USD cost per 1 million tokens for a specific model.
-
-    Parameters
-    ----------
-    input_per_million:
-        Price in USD for 1 million **input** (prompt) tokens.
-    output_per_million:
-        Price in USD for 1 million **output** (completion) tokens.
-    """
-
-    input_per_million: float = Field(gt=0, description="USD per 1M input tokens.")
-    output_per_million: float = Field(gt=0, description="USD per 1M output tokens.")
+__all__ = ["ModelPricing", "SpanRecord"]
 
 
 class SpanRecord(BaseModel):

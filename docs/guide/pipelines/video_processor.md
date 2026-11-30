@@ -271,7 +271,7 @@ pipeline = VideoProcessorPipeline(
 
 # Gemini 1.5 Flash (Google) — cheapest for high frame counts
 pipeline = VideoProcessorPipeline(
-    kit=GeminiChat(model="gemini-1.5-flash"),
+    kit=GeminiChat(model="gemini-2.5-flash"),
     analyze_frames=True,
 )
 ```
@@ -359,8 +359,8 @@ result = pipeline.run("lecture.mp4", store_in_rag=True)
 print(f"Stored {result.rag_chunk_count} chunks")
 
 # Now query the video content
-answer = rag.query("What is Newton's Second Law?")
-print(answer)
+response = rag.query("What is Newton's Second Law?")
+print(response.answer.content)
 ```
 
 Stored chunks include:

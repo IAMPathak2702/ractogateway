@@ -27,6 +27,7 @@ HTTP tool requires ``httpx``::
     pip install ractogateway[pipelines-agent-http]
 """
 
+from ._checkpoint import CheckpointStore, FileCheckpointStore, InMemoryCheckpointStore
 from ._executor import (
     FINISH_TOOL,
     ToolExecutor,
@@ -37,6 +38,7 @@ from ._executor import (
     make_rag_tool_async,
     make_sql_tool,
 )
+from ._handoff import make_agent_tool
 from ._models import (
     AgentRateLimitExceededError,
     AgentResult,
@@ -57,9 +59,13 @@ __all__ = [
     "StopReason",
     # Exceptions
     "AgentRateLimitExceededError",
+    "CheckpointStore",
+    "FileCheckpointStore",
+    "InMemoryCheckpointStore",
     # Tool factories (advanced)
     "FINISH_TOOL",
     "ToolExecutor",
+    "make_agent_tool",
     "make_finish_tool",
     "make_http_tool",
     "make_memory_tools",

@@ -1,0 +1,203 @@
+# Using RactoGateway: guide for AI coding agents
+
+This file ships inside the `ractogateway` package. It tells coding assistants how to
+write correct code with the library. Version: 0.4.0. Full docs:
+https://ractogateway.readthedocs.io (complete text: https://ractogateway.readthedocs.io/llms-full.txt).
+
+## What it is
+
+One Python SDK for OpenAI, Anthropic Claude, Google Gemini, Amazon Bedrock, Ollama and
+Hugging Face. Every provider kit takes the same `ChatConfig` and returns the same
+`LLMResponse`. It also includes structured outputs, tool calling, streaming,
+embeddings, RAG, prebuilt pipelines (SQL analyst, classifier, video, agent) and
+production modules (cache, routing, truncation, Redis, Celery, Kafka, MCP, telemetry).
+
+## Install
+
+```bash
+pip install "ractogateway[openai]"      # or [anthropic], [google], [bedrock], [ollama], [huggingface], [all]
+pip install "ractogateway[rag]"         # RAG readers; [rag-all] for every store/embedder
+pip install "ractogateway[pipelines]"   # SQL / classifier / video / agent pipelines
+```
+
+## Canonical pattern
+
+```python
+from pydantic import BaseModel
+from ractogateway import RactoPrompt
+from ractogateway import openai_developer_kit as gpt   # also: anthropic_developer_kit as claude,
+                                                       # google_developer_kit as gemini,
+                                                       # bedrock_developer_kit as bedrock,
+                                                       # ollama_developer_kit as local,
+                                                       # huggingface_developer_kit as hf
+
+class Answer(BaseModel):
+    text: str
+    confidence: float
+
+prompt = RactoPrompt(
+    role="You are a concise assistant.",        # required
+    aim="Answer the user's question.",          # required
+    constraints=["Do not invent facts."],       # required, at least one
+    tone="Neutral",                             # required
+    output_format=Answer,                       # required: "text" | "json" | "markdown" | a BaseModel CLASS
+)
+
+kit = gpt.Chat(model="gpt-4o")                  # credentials from env (OPENAI_API_KEY)
+response = kit.chat(gpt.ChatConfig(user_message="Why is the sky blue?", prompt=prompt,
+                                   response_model=Answer))
+text = response.content                         # str
+data = Answer.model_validate(response.parsed)   # parsed is a validated dict
+```
+
+Every kit has `chat`, `achat`, `stream`, `astream`, `embed`, `aembed` (Anthropic has no
+embeddings). The Bedrock kit also has `generate_image`, `rerank`, `list_models`.
+
+## Facts agents get wrong
+
+| Wrong | Right |
+| --- | --- |
+| `RactoPrompt(output=...)`, `RactoPrompt(task=...)`, `RactoPrompt(instructions=...)` | Fields are `role`, `aim`, `constraints`, `tone`, `output_format` (+ optional `context`, `examples`, `anti_hallucination`) |
+| `response.text` | `response.content` |
+| `kit.complete(...)`, `kit.generate(...)`, `kit.chat("hi")` | `kit.chat(ChatConfig(user_message="hi"))` |
+| `output_format=Answer()` (instance) | `output_format=Answer` (the class) |
+| `rag.query(q).answer` used as a string | `rag.query(q).answer.content` (`answer` is an `LLMResponse`) |
+| `from ractogateway.openai import ...` | `from ractogateway import openai_developer_kit as gpt` |
+| `Chat(model="auto")` without a router | `Chat(model="auto", router=CostAwareRouter([RoutingTier(...)]))` |
+| Passing `temperature` and expecting it on reasoning models | It is dropped automatically for o-series / GPT-5+ and Claude 4.6+/5.x; use `reasoning_effort` |
+| `thinking_budget` on Claude 5.x / Gemini 3 | Ignored there; use `reasoning_effort="low"…"max"` |
+| `prompt.constraints.append("x")` | `prompt.add_constraint("x")` (validated, deduplicated, respects `lock()`) |
+| Dropping every constraint | A prompt must keep at least one; use `set_constraints([...])` or `replace_constraint` |
+
+## Common tasks
+
+```python
+# Provider switch: same config, different kit
+from ractogateway import anthropic_developer_kit as claude
+claude.Chat(model="claude-sonnet-5-5").chat(claude.ChatConfig(user_message="Hi", prompt=prompt))
+
+# Claude via a cloud platform
+claude.Chat(platform="bedrock", client_kwargs={"aws_region": "us-east-1"})   # also "vertex", "foundry"
+
+# Amazon Bedrock (Nova, Claude, Llama, Mistral, ...): AWS credential chain
+from ractogateway import bedrock_developer_kit as bedrock
+bedrock.Chat(model="amazon.nova-pro-v1:0", region_name="us-east-1")
+
+# Streaming
+for chunk in kit.stream(gpt.ChatConfig(user_message="Write a haiku")):
+    print(chunk.delta.text, end="")             # chunk.is_final, chunk.usage, chunk.accumulated_text
+
+# Multi-turn
+from ractogateway.openai_developer_kit import Message, MessageRole
+kit.chat(gpt.ChatConfig(user_message="And in French?",
+                        history=[Message(role=MessageRole.USER, content="Say hello"),
+                                 Message(role=MessageRole.ASSISTANT, content="Hello!")]))
+
+# Tools
+from ractogateway import ToolRegistry, tool
+registry = ToolRegistry()
+
+@tool(registry)
+def get_weather(city: str) -> str:
+    """Return the weather for a city."""
+    return "sunny"
+
+kit.chat(gpt.ChatConfig(user_message="Weather in Pune?", tools=registry, auto_execute_tools=True))
+
+# Reasoning
+claude.Chat().chat(claude.ChatConfig(user_message="...", native_thinking=True, reasoning_effort="high"))
+# -> response.thinking holds the reasoning text where the provider exposes it
+
+# Images / files
+from ractogateway import RactoFile
+kit.chat(gpt.ChatConfig(user_message="Describe this", attachments=[RactoFile.from_path("a.png")]))
+
+# Embeddings
+from ractogateway.openai_developer_kit import EmbeddingConfig
+vectors = kit.embed(EmbeddingConfig(texts=["a", "b"])).vectors   # each has .embedding
+
+# Editing a prompt per request (copy, so a shared prompt is untouched)
+per_request = prompt.with_constraint("Answer in French.", when=user_locale == "fr")
+prompt.lock()                                   # in-place edits now raise PromptLockedError
+```
+
+## RAG
+
+```python
+from ractogateway.rag import RactoRAG
+from ractogateway.rag.embedders import OpenAIEmbedder
+from ractogateway.rag.stores import InMemoryVectorStore        # Chroma, FAISS, Pinecone, Qdrant, ...
+
+rag = RactoRAG(vector_store=InMemoryVectorStore(), embedder=OpenAIEmbedder(),
+               llm_kit=gpt.Chat(model="gpt-4o"))
+rag.ingest("report.pdf")                        # or rag.ingest_dir("./docs", pattern="**/*.md")
+result = rag.query("What were Q3 revenues?", top_k=5)
+print(result.answer.content, len(result.sources))
+
+# No embeddings / vector DB: BM25 page index
+from ractogateway.rag.page_index import PageIndexRAG
+pages = PageIndexRAG(llm_kit=gpt.Chat())
+pages.ingest("manual.pdf")
+print(pages.query("How do I reset it?").answer.content)
+```
+
+## Pipelines
+
+```python
+from ractogateway.pipelines import (AgentPipeline, ListClassifierPipeline,
+                                    SQLAnalystPipeline, VideoProcessorPipeline)
+
+ListClassifierPipeline(kit=kit, options=["Billing", "Technical"]).run("Card charged twice")
+
+SQLAnalystPipeline(kit=kit, allowed_tables=["orders"], safe_mode=True).run(
+    user_query="Top 5 products by revenue", connection_string="sqlite:///shop.db")
+# result.sql_query, result.answer, result.error
+
+AgentPipeline(kit=kit, tools=[get_weather], max_steps=6).run("Plan my day in Pune")
+# result.final_answer, result.steps, result.stop_reason
+```
+
+## Production options (every kit)
+
+`default_prompt=`, `exact_cache=ExactMatchCache()`, `semantic_cache=`,
+`router=CostAwareRouter([...])` with `model="auto"`, `truncator=TokenTruncator(...)`,
+`tracer=RactoTracer(...)` (OpenTelemetry), `metrics=GatewayMetricsMiddleware()` (Prometheus).
+Redis versions: `ractogateway.redis.RedisExactCache`, `RedisRateLimiter`, `RedisChatMemory`.
+
+## Gateway features (0.4.0)
+
+```python
+import ractogateway as rg
+from ractogateway import FallbackKit, GuardedKit, RetryPolicy, SpendBudget
+from ractogateway.guardrails import PIIRedactor, PromptInjectionGuard
+
+kit = rg.get_kit("anthropic/claude-sonnet-5-5", retry=RetryPolicy(max_attempts=3))
+rg.chat("groq/llama-3.3-70b-versatile", "Hi")      # kwargs split into ChatConfig / kit args
+kit = FallbackKit(["openai/gpt-5.5", "anthropic/claude-sonnet-5-5"])   # same methods as a kit
+kit = GuardedKit(kit, guardrails=[PIIRedactor(), PromptInjectionGuard()], budget=SpendBudget(5.0))
+kit.chat(rg.ChatConfig(user_message="...", prompt_caching=True), user_id="alice")
+# response.cost_usd (None when the model is unknown), response.model,
+# response.usage["cache_read_tokens"]
+```
+
+- Hugging Face ids need the prefix: `hf/meta-llama/Llama-3.2-3B-Instruct`.
+- `GuardrailViolation`, `BudgetExceededError` and `AllProvidersFailedError` are `RactoGatewayError`s.
+- Server: `ractogateway serve --model alias=a/b,c/d --api-key KEY` (extra `[server]`); no tool calling through the proxy.
+- Agents: `make_agent_tool(agent, "ask_x", "what it does")`;
+  `AgentPipeline(..., checkpoint_store=FileCheckpointStore(dir))`, `run(goal, run_id=...)`, `resume(run_id)`.
+
+## Security defaults (0.3.0)
+
+- `SQLAnalystPipeline` only runs single read-only `SELECT`/`WITH`/`VALUES` statements and
+  enforces `allowed_tables`, `blocked_columns` and `mask_columns` on the generated SQL.
+  Still connect with a read-only database user.
+- The agent HTTP tool and video URL downloads refuse private/loopback addresses unless
+  `RACTOGATEWAY_ALLOW_PRIVATE_URLS=1`.
+- `RactoMCPServer.run("sse")` binds `127.0.0.1`; remote binds need `auth_token=`.
+- `FAISSStore.load()` refuses pickle files unless `allow_pickle=True`.
+- Errors: `RactoGatewayError` > `RactoGatewayAuthError`, `RactoGatewayTimeoutError`,
+  `RactoGatewayAPIError` (> `RactoGatewayRateLimitError`, `RactoGatewayConnectionError`);
+  `ResponseModelValidationError` when structured output fails.
+
+Find this file in an installed environment with:
+`python -c "import ractogateway, pathlib; print(pathlib.Path(ractogateway.__file__).with_name('AGENTS.md'))"`

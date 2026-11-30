@@ -183,6 +183,9 @@ class GoogleLLMKit(BaseLLMAdapter):
                 "completion_tokens": getattr(um, "candidates_token_count", 0) or 0,
                 "total_tokens": getattr(um, "total_token_count", 0) or 0,
             }
+            cached = getattr(um, "cached_content_token_count", 0) or 0
+            if isinstance(cached, int) and cached:
+                usage["cache_read_tokens"] = cached
 
         return self._build_response(
             content=content,

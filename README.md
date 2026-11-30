@@ -2,7 +2,7 @@
 
 **One Python package for all production-grade LLM solutions.**
 
-RactoGateway is a unified AI SDK that gives you a single, clean interface to OpenAI, Google Gemini, Anthropic Claude, Ollama (local), and HuggingFace. It includes anti-hallucination prompting, strict Pydantic validation, streaming, tool calling, embeddings, fine-tuning, RAG, prebuilt workflows, and production operations in one package. No more provider lock-in. No more inconsistent response formats. No more fragile glue code.
+RactoGateway is a unified AI SDK that gives you a single, clean interface to OpenAI, Google Gemini, Anthropic Claude, Amazon Bedrock, Ollama (local), and HuggingFace. It includes anti-hallucination prompting, strict Pydantic validation, streaming, tool calling, embeddings, fine-tuning, RAG, prebuilt workflows, and production operations in one package. No more provider lock-in. No more inconsistent response formats. No more fragile glue code.
 
 [![PyPI version](https://img.shields.io/pypi/v/ractogateway.svg)](https://pypi.org/project/ractogateway/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
@@ -11,8 +11,37 @@ RactoGateway is a unified AI SDK that gives you a single, clean interface to Ope
 
 ---
 
+## What's New in 0.4.0
+
+- **One-string models**: `rg.chat("anthropic/claude-sonnet-5-5", "Hi")` or `rg.get_kit("groq/llama-3.3-70b-versatile")`, with presets for Groq, Mistral, DeepSeek, xAI, OpenRouter, Together, Fireworks, Perplexity, Cerebras and Azure OpenAI.
+- **Reliability**: `RetryPolicy` on every kit (429 / 5xx / timeouts, honours `Retry-After`) and `FallbackKit` across providers.
+- **Cost**: `response.cost_usd` on every call, `ChatConfig(prompt_caching=True)`, and `SpendBudget` limits per user.
+- **Guardrails**: `GuardedKit` with PII redaction and prompt-injection blocking.
+- **OpenAI-compatible proxy and CLI**: `ractogateway serve` and `ractogateway chat` (extra `[server]`).
+- **Agents**: multi-agent handoffs (`make_agent_tool`) and resumable runs (`checkpoint_store=`, `resume()`).
+- Also: RactoSearch (embedded search), the evaluation framework and multilingual embedders.
+
+See [Gateway](#gateway-retries-fallback-cost-guardrails-and-the-http-proxy) and [docs/guide/gateway.md](docs/guide/gateway.md).
+
+## What's New in 0.3.0
+
+- **Amazon Bedrock kit**: `from ractogateway import bedrock_developer_kit as bedrock`. One interface for Nova, Claude, Llama, Mistral, Cohere, DeepSeek and more, with tools, attachments, Guardrails, prompt caching, embeddings, image generation, reranking and `list_models()`. See [Amazon Bedrock](#amazon-bedrock).
+- **Claude on Bedrock, Vertex AI and Foundry**: `claude.Chat(platform="bedrock" | "vertex" | "foundry")`.
+- **Editable prompts**: `prompt.add_constraint(...)`, `prompt.drop_constraint(2)`, `set_role`, `set_output_format(MyModel)`, conditional `when=`, copy-returning `with_*()` and `lock()`. See [Editing Prompts](#editing-prompts-new-in-030).
+- **One reasoning setting**: `ChatConfig(reasoning_effort="high")`, mapped to each provider's own parameter.
+- **Current-model support**: adaptive thinking for Claude 4.6+/5.x, GPT-5 / o-series request shaping, Gemini 3 `thinking_level`. Default Claude model: `claude-opus-5-5`.
+- **Security hardening**: SQL analyst, generated-code sandbox, SSRF, MCP auth, vector-store injection and FAISS deserialization fixes. Some defaults changed; read [docs/guide/security.md](docs/guide/security.md) before upgrading.
+
+Full details: [CHANGELOG.md](CHANGELOG.md).
+
+**Using an AI coding assistant?** Point it at [`src/ractogateway/AGENTS.md`](src/ractogateway/AGENTS.md) (shipped in the package) or https://ractogateway.readthedocs.io/llms-full.txt for correct usage patterns.
+
+---
+
 ## Table of Contents
 
+- [What's New in 0.4.0](#whats-new-in-040)
+- [What's New in 0.3.0](#whats-new-in-030)
 - [Why RactoGateway?](#why-ractogateway)
   - [Use-Case Map](#use-case-map)
   - [Why It Stands Different](#why-it-stands-different)
@@ -20,8 +49,11 @@ RactoGateway is a unified AI SDK that gives you a single, clean interface to Ope
   - [End-to-End Delivery Pipeline](#end-to-end-delivery-pipeline)
 - [Installation](#installation)
 - [5-Line Quick Start](#5-line-quick-start)
+- [Gateway: Retries, Fallback, Cost, Guardrails and the HTTP Proxy](#gateway-retries-fallback-cost-guardrails-and-the-http-proxy)
 - [RACTO Prompt Engine](#racto-prompt-engine)
+  - [Editing Prompts (new in 0.3.0)](#editing-prompts-new-in-030)
 - [Developer Kits](#developer-kits)
+  - [Amazon Bedrock](#amazon-bedrock)
   - [Ollama — Run Any Model Locally, Zero API Key](#ollama--run-any-model-locally-zero-api-key)
   - [HuggingFace — Cloud Inference API + Local TGI / vLLM](#huggingface--cloud-inference-api--local-tgi--vllm)
 - [Streaming](#streaming)
@@ -92,6 +124,7 @@ RactoGateway solves this by providing:
 - **Redis rate limiter** — fleet-wide token-budget enforcement per user ID, safe across concurrent processes
 - **Redis chat memory** — sliding-window conversation history backed by Redis Lists, survives rolling deployments
 - **Celery task queue** — background generation, retry-safe workflows, and parallel inference across worker nodes
+- **Gateway layer (0.4.0)** — `"provider/model"` strings, retries, cross-provider fallback, `cost_usd` on every response, prompt caching, guardrails, spend budgets, an OpenAI-compatible HTTP proxy and a CLI
 
 ### Use-Case Map
 
@@ -169,6 +202,7 @@ pip install ractogateway
 pip install ractogateway[openai]
 pip install ractogateway[google]
 pip install ractogateway[anthropic]
+pip install ractogateway[bedrock]       # Amazon Bedrock (boto3)
 
 # Local model inference (no API key needed)
 pip install ractogateway[ollama]        # Ollama local server
@@ -205,6 +239,9 @@ pip install ractogateway[rag-voyage]    # Voyage AI embeddings
 # MCP extras
 pip install ractogateway[mcp]           # MCP core (stdio + SSE client)
 pip install ractogateway[mcp-sse]       # MCP SSE server (Starlette + Uvicorn)
+
+# Gateway server (0.4.0): ractogateway serve
+pip install ractogateway[server]        # OpenAI-compatible HTTP proxy (Starlette + Uvicorn)
 
 # Performance extras
 pip install ractogateway[cache]         # tiktoken for precise token counting
@@ -250,6 +287,41 @@ print(response.content)
 ```
 
 That's it. Swap `gpt` for `gemini` or `claude` and the exact same code works with Google or Anthropic.
+
+---
+
+## Gateway: Retries, Fallback, Cost, Guardrails and the HTTP Proxy
+
+Pick a model with one string, survive provider outages, see what each call costs, and serve every provider behind one OpenAI-compatible URL. Full guide: [docs/guide/gateway.md](docs/guide/gateway.md).
+
+```python
+import ractogateway as rg
+from ractogateway import ChatConfig, FallbackKit, GuardedKit, RetryPolicy, SpendBudget
+from ractogateway.guardrails import PIIRedactor, PromptInjectionGuard
+
+# One string picks the provider (also groq/, mistral/, deepseek/, xai/, openrouter/, azure/ ...)
+response = rg.chat("anthropic/claude-sonnet-5-5", "Explain Python generators.")
+print(response.content, response.cost_usd)        # cost_usd: estimated USD, cache discounts included
+
+# Retries on 429 / 5xx / timeouts, then fall back to the next provider
+kit = FallbackKit(
+    ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5", "google/gemini-2.5-pro"],
+    retry=RetryPolicy(max_attempts=3),
+)
+
+# Redact PII, block prompt injection, cap spend per user
+kit = GuardedKit(kit, guardrails=[PIIRedactor(), PromptInjectionGuard()],
+                 budget=SpendBudget(max_usd=5.0))
+kit.chat(ChatConfig(user_message="Mail jane@example.com", prompt_caching=True), user_id="alice")
+```
+
+```bash
+pip install "ractogateway[server,openai,anthropic]"
+ractogateway serve --port 8000 --model smart=anthropic/claude-sonnet-5-5,openai/gpt-5.5 --api-key sk-team
+ractogateway chat openai/gpt-4o "Summarise this" --stream
+```
+
+Any OpenAI SDK can now call `http://localhost:8000/v1` with `model="smart"`. Agents gained [multi-agent handoffs and checkpoint/resume](docs/guide/pipelines/agent.md#multi-agent-handoffs).
 
 ---
 
@@ -420,21 +492,70 @@ messages = prompt.to_messages(
 # ]
 ```
 
+### Editing Prompts (new in 0.3.0)
+
+Change a prompt after you create it, for example per user, tenant or feature flag.
+Every edit is validated and chainable; a bad edit raises and leaves the prompt unchanged.
+
+```python
+prompt.add_constraint("Reply in French.", when=user.locale == "fr")   # conditional
+prompt.add_constraint("Be extra careful.", index=0)                   # insert
+prompt.drop_constraint(2)                     # list indexing (negatives work)
+prompt.drop_constraint("Reply in French.")    # or by text
+prompt.replace_constraint(0, "Cite sources.")
+prompt.set_role("You are a senior code reviewer.")    # alias: update_role
+prompt.append_aim("Also flag security issues.")
+prompt.set_output_format(ReviewResult)        # a Pydantic class, or "json" / "markdown"
+prompt.update(tone="Terse", context="Repo: payments-service")   # several fields, atomic
+
+per_request = prompt.with_constraint("Max 100 words.")  # copy; original untouched
+prompt.lock()                                           # in-place edits now raise PromptLockedError
+```
+
+Edge cases handled: duplicates are skipped (`allow_duplicate=True` to force), out-of-range
+indices raise `IndexError`, `bool` indices are rejected, the last constraint can't be
+dropped, and `update(output=...)` suggests `output_format`. Full reference:
+[Prompt Engine guide](docs/guide/prompt_engine.md).
+
 ---
 
 ## Developer Kits
 
-RactoGateway has **five kits** — three cloud providers and two local-model runtimes. Import them with names you already know, then call `.Chat(...)` to create your AI:
+RactoGateway has **six kits**: four cloud providers and two local-model runtimes. Import them with names you already know, then call `.Chat(...)` to create your AI:
 
 ```python
 from ractogateway import openai_developer_kit as gpt        # ChatGPT / OpenAI
 from ractogateway import google_developer_kit as gemini     # Google Gemini
-from ractogateway import anthropic_developer_kit as claude  # Anthropic Claude
+from ractogateway import anthropic_developer_kit as claude  # Anthropic Claude (API, Bedrock, Vertex, Foundry)
+from ractogateway import bedrock_developer_kit as bedrock   # Amazon Bedrock (Nova, Claude, Llama, Mistral, ...)
 from ractogateway import ollama_developer_kit as local      # Ollama (local models)
 from ractogateway import huggingface_developer_kit as hf    # HuggingFace / TGI / vLLM
 ```
 
 > **Note:** `and` is a reserved Python keyword in Python, so we use `claude` instead — cleaner anyway!
+
+### Amazon Bedrock
+
+```python
+from ractogateway import bedrock_developer_kit as bedrock
+
+kit = bedrock.Chat(model="amazon.nova-pro-v1:0", region_name="us-east-1")  # AWS credential chain
+print(kit.chat(bedrock.ChatConfig(user_message="Explain S3 storage classes")).content)
+
+# Cross-region inference profiles and ARNs work as model IDs
+kit = bedrock.Chat(model="us.anthropic.claude-sonnet-4-5-20250929-v1:0")
+
+kit.embed(bedrock.EmbeddingConfig(texts=["hello"]))                         # Titan v2 / Cohere
+kit.generate_image(bedrock.ImageGenerationConfig(prompt="A lighthouse"))     # Nova Canvas / Titan / Stability
+kit.rerank(bedrock.RerankConfig(query="IAM keys", documents=["...", "..."])) # Cohere / Amazon Rerank
+kit.list_models(output_modality="TEXT")                                      # what your account can call
+```
+
+Guardrails: `bedrock.Chat(guardrail_config={"guardrailIdentifier": "gr-123", "guardrailVersion": "1"})`.
+Prompt caching: `ChatConfig(..., extra={"prompt_caching": True})`.
+Claude with Anthropic-native features (effort, adaptive thinking) on Bedrock:
+`claude.Chat(platform="bedrock", client_kwargs={"aws_region": "us-east-1"})`.
+Full guide: [docs/guide/bedrock.md](docs/guide/bedrock.md).
 
 ### Ollama — Run Any Model Locally, Zero API Key
 
@@ -648,6 +769,12 @@ kit = claude.Chat(
 | `base_url` | `str \| None` | `None` | Azure OpenAI or proxy base URL |
 | `embedding_model` | `str` | `"text-embedding-3-small"` | Default model for `embed()` calls |
 | `default_prompt` | `RactoPrompt \| None` | `None` | Auto-used when `ChatConfig.prompt` is `None` |
+| `retry` | `RetryPolicy \| None` | `None` | Retry 429 / 5xx / timeouts with backoff (0.4.0; every kit) |
+
+Every kit also accepts `exact_cache`, `semantic_cache`, `router`, `truncator`,
+`tracer`, `metrics` and `retry`. To pick a kit from a string instead, use
+`ractogateway.get_kit("provider/model")`; see
+[Gateway](#gateway-retries-fallback-cost-guardrails-and-the-http-proxy).
 
 **`GoogleDeveloperKit` / `gemini.Chat` constructor parameters:**
 
@@ -716,6 +843,7 @@ config = gpt.ChatConfig(
 | `tools` | `ToolRegistry \| None` | No | `None` | Tool registry for function/tool calling |
 | `response_model` | `type[BaseModel] \| None` | No | `None` | Validate JSON output against this Pydantic model |
 | `history` | `list[Message]` | No | `[]` | Prior conversation turns for multi-turn chat |
+| `prompt_caching` | `bool` | No | `False` | Provider prompt caching: Anthropic / Bedrock breakpoints; OpenAI / Gemini automatic (0.4.0) |
 | `extra` | `dict[str, Any]` | No | `{}` | Provider-specific pass-through kwargs (e.g. `top_p`, `seed`, `stop`) |
 
 > **Note:** Either `ChatConfig.prompt` or the kit's `default_prompt` must be set — at least one is required.
@@ -798,7 +926,10 @@ print(response.usage)
 | `parsed` | `dict \| list \| None` | Auto-parsed JSON — `None` when response is not JSON |
 | `tool_calls` | `list[ToolCallResult]` | Tool calls requested by the model |
 | `finish_reason` | `FinishReason` | `STOP`, `TOOL_CALL`, `LENGTH`, `CONTENT_FILTER`, `ERROR` |
-| `usage` | `dict[str, int]` | `prompt_tokens`, `completion_tokens`, `total_tokens` |
+| `usage` | `dict[str, int]` | `prompt_tokens` (all input, cached included), `completion_tokens`, `total_tokens`; plus `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens` when reported |
+| `cost_usd` | `float \| None` | Estimated USD cost, prompt-cache discounts included; `None` for unknown models (0.4.0) |
+| `model` | `str \| None` | Model that produced the response (0.4.0) |
+| `thinking` | `str \| None` | Native reasoning text, where the provider exposes it |
 | `raw` | `Any` | The unmodified provider response (escape hatch for advanced use) |
 
 **`FinishReason` enum values:**
@@ -3918,6 +4049,11 @@ celery -A tasks.celery_app worker --loglevel=info
 | `OPENAI_API_KEY` | OpenAI | API key — used when `api_key` is not passed to the constructor |
 | `GEMINI_API_KEY` | Google | API key — used when `api_key` is not passed to the constructor |
 | `ANTHROPIC_API_KEY` | Anthropic | API key — used when `api_key` is not passed to the constructor |
+| `HF_TOKEN` | Hugging Face | Token for the Inference API (optional for public models) |
+| AWS credential chain | Amazon Bedrock | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, `AWS_PROFILE`, or an instance role |
+| `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT` | Azure OpenAI | Used by `get_kit("azure/<deployment>")` (0.4.0) |
+| `GROQ_API_KEY`, `MISTRAL_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `TOGETHER_API_KEY`, `FIREWORKS_API_KEY`, `PERPLEXITY_API_KEY`, `CEREBRAS_API_KEY` | OpenAI-compatible presets | Used by `get_kit("<provider>/<model>")` (0.4.0); `ractogateway providers` lists them |
+| `RACTOGATEWAY_ALLOW_PRIVATE_URLS` | Agent HTTP tool / video downloads | Set to `1` to allow private and loopback addresses |
 
 ---
 

@@ -13,9 +13,13 @@ final answer.
 
 | Provider | Models | Thinking visible? |
 | --- | --- | --- |
-| **Anthropic** | `claude-3-7-sonnet-20250219` and later | Yes — full text, streamable |
-| **Google** | `gemini-2.5-pro`, `gemini-2.0-flash-thinking-exp` | Yes — full text, streamable |
-| **OpenAI** | `o1`, `o3`, `o3-mini` | No — token count only (`usage["reasoning_tokens"]`) |
+| **Anthropic** | Claude 3.7 Sonnet and later (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, ...) | Yes (summarized on newer models), streamable |
+| **Google** | Gemini 2.5 (`gemini-2.5-pro`, `gemini-2.5-flash`) and Gemini 3+ | Yes, streamable |
+| **OpenAI** | o-series and GPT-5+ | No: token count only (`usage["reasoning_tokens"]`) |
+| **Bedrock** | Claude and other reasoning models on Bedrock | Yes, where the model returns reasoning content |
+
+The library picks the right request shape for each model. You set the same two fields
+everywhere; the adapters translate them.
 
 ---
 
@@ -33,7 +37,7 @@ prompt = RactoPrompt(
     output_format="text",
 )
 kit = claude.Chat(
-    model="claude-3-7-sonnet-20250219",
+    model="claude-sonnet-5-5",
     default_prompt=prompt,
 )
 
@@ -172,11 +176,34 @@ config = claude.ChatConfig(
 
 | Parameter | Default | Notes |
 | --- | --- | --- |
-| `thinking_budget` | `10000` | Max tokens the model may spend reasoning |
-| `max_tokens` | `4096` | Anthropic: must be set higher than the budget |
+| `thinking_budget` | `10000` | Max tokens the model may spend reasoning (budget-based models only) |
+| `max_tokens` | `4096` | Anthropic budget models: the budget is clamped below this |
 
-> **Anthropic note:** `temperature` is automatically forced to `1` — you do not need
-> to set it. Passing any other value is silently overridden.
+> **Anthropic note:** Claude Opus/Sonnet 4.6+, Claude 5.x and Fable use *adaptive*
+> thinking: the model decides how much to think, `thinking_budget` is ignored, and
+> `temperature` is not sent (these models reject it). Use `reasoning_effort` instead.
+> On older Claude models `temperature` is forced to `1` and the budget is clamped to
+> `1024 <= budget < max_tokens`.
+
+## Reasoning effort (new in 0.3.0)
+
+`reasoning_effort` is one setting for every provider. It works with or without
+`native_thinking`.
+
+```python
+config = claude.ChatConfig(
+    user_message="Plan a zero-downtime Postgres major-version upgrade.",
+    native_thinking=True,
+    reasoning_effort="high",   # "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+)
+```
+
+| Provider | What is sent |
+| --- | --- |
+| Anthropic | `output_config.effort` (`minimal` → `low`; `xhigh`/`max` downgraded on models that lack them) |
+| OpenAI (o-series, GPT-5+) | `reasoning_effort` (`max` → `xhigh`) |
+| Gemini 3+ | `thinking_level` (`minimal`/`low`/`medium`, anything higher → `high`) |
+| Gemini 2.x | ignored: use `thinking_budget` |
 
 ---
 

@@ -11,9 +11,16 @@ prompts
 tools
 adapters
 gateway
+factory
+reliability
+guardrails
+pricing
+server
+exceptions
 openai_kit
 google_kit
 anthropic_kit
+bedrock_kit
 finetune
 chain_of_thought
 native_thinking

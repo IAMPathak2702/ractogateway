@@ -41,6 +41,37 @@ class RactoGatewayAPIError(RactoGatewayError):
         self.status_code = status_code
 
 
+class RactoGatewayRateLimitError(RactoGatewayAPIError):
+    """The provider rejected the call because a rate limit or quota was hit (HTTP 429).
+
+    Subclasses :class:`RactoGatewayAPIError`, so existing ``except`` blocks
+    keep working.
+
+    Attributes
+    ----------
+    retry_after:
+        Seconds the provider asked the caller to wait (from the
+        ``Retry-After`` header), when it sent one.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = 429,
+        retry_after: float | None = None,
+    ) -> None:
+        super().__init__(message, status_code=status_code)
+        self.retry_after = retry_after
+
+
+class RactoGatewayConnectionError(RactoGatewayAPIError):
+    """The provider could not be reached (DNS, refused connection, reset socket).
+
+    Subclasses :class:`RactoGatewayAPIError` with ``status_code=None``.
+    """
+
+
 class RactoGatewayAuthError(RactoGatewayError):
     """API key missing, invalid, or not authorised for the requested resource."""
 
@@ -94,6 +125,39 @@ class ResponseModelValidationError(RactoGatewayError):
 # ---------------------------------------------------------------------------
 
 _TIMEOUT_MARKERS: frozenset[str] = frozenset({"Timeout", "timeout", "DeadlineExceeded"})
+_RATE_LIMIT_MARKERS: frozenset[str] = frozenset(
+    {"RateLimit", "ResourceExhausted", "TooManyRequests", "Throttl"}
+)
+_CONNECTION_MARKERS: frozenset[str] = frozenset({"APIConnectionError", "ConnectError"})
+
+
+def _retry_after_seconds(exc: Exception) -> float | None:
+    """Read ``Retry-After`` / ``retry-after-ms`` from an SDK exception's response."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is None or not hasattr(headers, "get"):
+        return None
+    try:
+        ms = headers.get("retry-after-ms")
+        if ms is not None:
+            return max(float(ms) / 1000.0, 0.0)
+        value = headers.get("retry-after")
+        if value is not None:
+            return max(float(value), 0.0)
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def _status_of(exc: Exception) -> int | None:
+    """Best-effort HTTP status from OpenAI/Anthropic (``status_code``) or Google (``code``)."""
+    for attr in ("status_code", "code", "status"):
+        raw = getattr(exc, attr, None)
+        if isinstance(raw, int) and 100 <= raw <= 599:  # noqa: PLR2004
+            return raw
+    return None
+
+
 _AUTH_MARKERS: frozenset[str] = frozenset(
     {"Authentication", "Unauthorized", "Forbidden", "PermissionDenied", "Unauthenticated"}
 )
@@ -134,6 +198,11 @@ def _wrap_provider_error(exc: Exception, provider: str) -> Exception:
     if any(marker in type_name for marker in _AUTH_MARKERS):
         return RactoGatewayAuthError(message)
 
-    raw_status = getattr(exc, "status_code", None)
-    status_code: int | None = raw_status if isinstance(raw_status, int) else None
+    status_code = _status_of(exc)
+    if status_code == 429 or any(m in type_name for m in _RATE_LIMIT_MARKERS):  # noqa: PLR2004
+        return RactoGatewayRateLimitError(
+            message, status_code=status_code or 429, retry_after=_retry_after_seconds(exc)
+        )
+    if status_code is None and any(m in type_name for m in _CONNECTION_MARKERS):
+        return RactoGatewayConnectionError(message)
     return RactoGatewayAPIError(message, status_code=status_code)

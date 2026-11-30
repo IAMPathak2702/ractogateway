@@ -1,36 +1,46 @@
 # RactoGateway
-> One Python package for production-grade AI development.
-> Last updated: 2026-03-08
+> Unified Python SDK for OpenAI, Claude, Gemini, Amazon Bedrock, Ollama and Hugging Face:
+> chat, structured outputs, tools, streaming, embeddings, RAG, AI agents and production
+> caching, routing and observability. Current version: 0.4.0.
+>
+> Every page below is also available as Markdown at the same path with `.md`.
+> Last updated: 2026-11-30
 
 ## Canonical Documentation
 
-- https://ractogateway.readthedocs.io/en/latest/index.html : Docs homepage and architecture overview.
-- https://ractogateway.readthedocs.io/en/latest/installation.html : Installation and extras.
-- https://ractogateway.readthedocs.io/en/latest/quickstart.html : Fastest end-to-end start.
+- https://ractogateway.readthedocs.io/llms-full.txt : The complete docs in one file (agent guide, API summary, every page). Regenerated on every docs build.
+- https://ractogateway.readthedocs.io/agents.md : Correct usage patterns and common mistakes, for coding assistants (also shipped as `ractogateway/AGENTS.md`).
+
+- https://ractogateway.readthedocs.io/en/latest/index.md : Docs homepage and architecture overview.
+- https://ractogateway.readthedocs.io/en/latest/installation.md : Installation and extras.
+- https://ractogateway.readthedocs.io/en/latest/quickstart.md : Fastest end-to-end start.
 
 ## Core Guides
 
-- https://ractogateway.readthedocs.io/en/latest/guide/developer_kits.html : Unified provider kits.
-- https://ractogateway.readthedocs.io/en/latest/guide/prompt_engine.html : RACTO prompt structure.
-- https://ractogateway.readthedocs.io/en/latest/guide/tools.html : ToolRegistry and tool calling.
-- https://ractogateway.readthedocs.io/en/latest/guide/streaming.html : Streaming and async patterns.
-- https://ractogateway.readthedocs.io/en/latest/guide/rag.html : RAG and PageIndexRAG.
-- https://ractogateway.readthedocs.io/en/latest/guide/pipelines.html : SQL, classifier, video, and agent pipelines.
-- https://ractogateway.readthedocs.io/en/latest/guide/llm_discovery.html : LLM discovery strategy.
+- https://ractogateway.readthedocs.io/en/latest/guide/developer_kits.md : Unified provider kits.
+- https://ractogateway.readthedocs.io/en/latest/guide/gateway.md : One-string models, retries, fallback, cost_usd, prompt caching, guardrails, budgets, OpenAI-compatible proxy and CLI (0.4.0).
+- https://ractogateway.readthedocs.io/en/latest/guide/bedrock.md : Amazon Bedrock kit (Nova, Claude, Llama, Mistral, embeddings, images, rerank).
+- https://ractogateway.readthedocs.io/en/latest/guide/prompt_engine.md : RACTO prompt structure.
+- https://ractogateway.readthedocs.io/en/latest/guide/tools.md : ToolRegistry and tool calling.
+- https://ractogateway.readthedocs.io/en/latest/guide/streaming.md : Streaming and async patterns.
+- https://ractogateway.readthedocs.io/en/latest/guide/rag.md : RAG and PageIndexRAG.
+- https://ractogateway.readthedocs.io/en/latest/guide/pipelines.md : SQL, classifier, video, and agent pipelines.
+- https://ractogateway.readthedocs.io/en/latest/guide/llm_discovery.md : LLM discovery strategy.
 
 ## Production Guides
 
-- https://ractogateway.readthedocs.io/en/latest/guide/cache.html : Exact and semantic cache.
-- https://ractogateway.readthedocs.io/en/latest/guide/routing.html : Cost-aware model routing.
-- https://ractogateway.readthedocs.io/en/latest/guide/truncation.html : Token truncation controls.
-- https://ractogateway.readthedocs.io/en/latest/guide/redis.html : Distributed cache/memory/rate limit.
-- https://ractogateway.readthedocs.io/en/latest/guide/celery.html : Background jobs and retries.
-- https://ractogateway.readthedocs.io/en/latest/guide/kafka.html : Event-driven integration.
-- https://ractogateway.readthedocs.io/en/latest/guide/mcp.html : MCP server/client integration.
+- https://ractogateway.readthedocs.io/en/latest/guide/cache.md : Exact and semantic cache.
+- https://ractogateway.readthedocs.io/en/latest/guide/routing.md : Cost-aware model routing.
+- https://ractogateway.readthedocs.io/en/latest/guide/truncation.md : Token truncation controls.
+- https://ractogateway.readthedocs.io/en/latest/guide/redis.md : Distributed cache/memory/rate limit.
+- https://ractogateway.readthedocs.io/en/latest/guide/celery.md : Background jobs and retries.
+- https://ractogateway.readthedocs.io/en/latest/guide/kafka.md : Event-driven integration.
+- https://ractogateway.readthedocs.io/en/latest/guide/mcp.md : MCP server/client integration.
+- https://ractogateway.readthedocs.io/en/latest/guide/security.md : Security protections and 0.3.0 breaking defaults.
 
 ## API Reference
 
-- https://ractogateway.readthedocs.io/en/latest/api/index.html : API entry point.
+- https://ractogateway.readthedocs.io/en/latest/api/index.md : API entry point.
 
 ## Package Metadata
 

@@ -59,6 +59,7 @@ from ractogateway.prompts.engine import RactoPrompt
 if TYPE_CHECKING:
     from ractogateway.cache.exact_cache import ExactMatchCache
     from ractogateway.cache.semantic_cache import SemanticCache
+    from ractogateway.resilience import RetryPolicy
     from ractogateway.routing.router import CostAwareRouter
     from ractogateway.telemetry.metrics import GatewayMetricsMiddleware
     from ractogateway.telemetry.tracer import RactoTracer
@@ -121,6 +122,7 @@ class BedrockDeveloperKit:
         truncator: TokenTruncator | None = None,
         tracer: RactoTracer | None = None,
         metrics: GatewayMetricsMiddleware | None = None,
+        retry: RetryPolicy | None = None,
     ) -> None:
         if model == "auto" and router is None:
             raise ValueError(
@@ -138,6 +140,7 @@ class BedrockDeveloperKit:
         self._truncator = truncator
         self._tracer = tracer
         self._metrics = metrics
+        self._retry = retry
         self._conn: dict[str, Any] = {
             "region_name": region_name,
             "aws_access_key_id": aws_access_key_id,
@@ -163,7 +166,9 @@ class BedrockDeveloperKit:
             if shared is None and self._adapters:
                 shared = next(iter(self._adapters.values()))._make_client()
             self._adapters[model] = BedrockLLMKit(model=model, client=shared, **self._conn)
-        return self._adapters[model]
+        adapter = self._adapters[model]
+        adapter.retry_policy = self._retry
+        return adapter
 
     @property
     def client(self) -> Any:
@@ -222,6 +227,7 @@ class BedrockDeveloperKit:
             "native_thinking": config.native_thinking,
             "thinking_budget": config.thinking_budget,
             "reasoning_effort": config.reasoning_effort,
+            "prompt_caching": config.prompt_caching,
             **config.extra,
         }
         if first:

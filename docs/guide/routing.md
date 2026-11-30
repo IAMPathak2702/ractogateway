@@ -33,12 +33,28 @@ from ractogateway import google_developer_kit as gemini
 from ractogateway.routing import CostAwareRouter, RoutingTier
 
 router = CostAwareRouter([
-    RoutingTier(model="gemini-2.0-flash", max_score=40),
-    RoutingTier(model="gemini-2.0-pro",   max_score=100),
+    RoutingTier(model="gemini-2.5-flash", max_score=40),
+    RoutingTier(model="gemini-2.5-pro",   max_score=100),
 ])
 
 kit = gemini.GoogleDeveloperKit(model="auto", router=router)
 ```
+
+## Routing vs fallback
+
+The router picks the **cheapest** model that can handle a request.
+`FallbackKit` (new in 0.4.0) picks the **next** provider when one fails with
+a rate limit, outage or timeout. They combine: put routed kits inside a
+fallback chain.
+
+```python
+from ractogateway import FallbackKit, RetryPolicy
+
+primary = gemini.GoogleDeveloperKit(model="auto", router=router)
+kit = FallbackKit([primary, "openai/gpt-4o-mini"], retry=RetryPolicy(max_attempts=2))
+```
+
+See {doc}`gateway` for retries, fallback and one-string model selection.
 
 ## Installation
 

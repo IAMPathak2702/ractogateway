@@ -27,3 +27,18 @@
    :undoc-members:
    :show-inheritance:
 ```
+
+## Multi-agent handoffs (0.4.0)
+
+```{eval-rst}
+.. autofunction:: ractogateway.pipelines.agent.make_agent_tool
+   :no-index:
+```
+
+## Checkpoints and resume (0.4.0)
+
+```{eval-rst}
+.. automodule:: ractogateway.pipelines.agent._checkpoint
+   :members:
+   :show-inheritance:
+```

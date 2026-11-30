@@ -276,8 +276,8 @@ class RactoRAG:
         list[RetrievalResult]
             Ranked results (rank 1 = most relevant).
         """
-        embeddings = self._embedder.embed([query])
-        return self._store.search(embeddings[0], top_k=top_k, filters=filters)
+        query_vector = self._embedder.embed_query(query)
+        return self._store.search(query_vector, top_k=top_k, filters=filters)
 
     async def aretrieve(
         self,
@@ -286,8 +286,8 @@ class RactoRAG:
         filters: dict[str, Any] | None = None,
     ) -> list[RetrievalResult]:
         """Async variant of :meth:`retrieve`."""
-        embeddings = await self._embedder.aembed([query])
-        return self._store.search(embeddings[0], top_k=top_k, filters=filters)
+        query_vector = await self._embedder.aembed_query(query)
+        return self._store.search(query_vector, top_k=top_k, filters=filters)
 
     # ==================================================================
     # RAG Query (retrieve + generate)
