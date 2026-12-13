@@ -19,7 +19,13 @@ ruff format --check src/ tests/
 ruff check src/ tests/
 mypy src/                      # strict
 pytest tests/ -m "not integration" --cov
+python -m sphinx -W --keep-going -b html docs docs/_build/html   # needs .[docs]
 ```
+
+`tests/test_docs.py` checks every Python example in `README.md` and `docs/`:
+it must parse, its `ractogateway` imports must exist, and its keyword
+arguments must match the real signatures. If you rename a parameter, update
+the docs in the same pull request.
 
 Tests never call real provider APIs. Replace the adapter's `run` **and**
 `arun` (or the kit's SDK client) with fakes; an unpatched `arun` will try the

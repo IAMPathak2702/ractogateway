@@ -2,6 +2,11 @@
 
 **One Python package for production-grade AI development.**
 
+> **0.4.2 (stability release):** caches keep users apart, costs add up across retries and
+> tool turns, budgets hold under load, the HTTP gateway is locked down by default, and
+> structured output never invents values. See [What's new in 0.4.2](guide/whats_new_0_4_2.md)
+> for the short upgrade checklist.
+>
 > **New in 0.4.0:** the [gateway layer](guide/gateway.md): one-string model selection,
 > retries, cross-provider fallback, `cost_usd` on every response, prompt caching,
 > guardrails, spend budgets, an OpenAI-compatible HTTP proxy (`ractogateway serve`) and a
@@ -218,7 +223,7 @@ from ractogateway.rag.embedders import OpenAIEmbedder
 from ractogateway.rag.stores import ChromaStore
 
 rag = RactoRAG(
-    vector_store=ChromaStore(collection="internal_docs", persist_directory="./db"),
+    vector_store=ChromaStore(collection="internal_docs", path="./db"),
     embedder=OpenAIEmbedder(model="text-embedding-3-large"),
     llm_kit=gpt.Chat(model="gpt-4o"),
 )
@@ -310,6 +315,7 @@ Result: one codebase, provider flexibility, and predictable cost envelopes as us
 ## Documentation Paths
 
 - New to the library: start with [Installation](installation.md) and [Quick Start](quickstart.md).
+- Upgrading from 0.4.0: read [What's new in 0.4.2](guide/whats_new_0_4_2.md) first.
 - Building assistants and APIs: see [Developer Kits](guide/developer_kits.md), [Prompt Engine](guide/prompt_engine.md), and [Tools](guide/tools.md).
 - Building retrieval systems: see [RAG](guide/rag.md), [Embeddings](guide/embeddings.md), [Mail](guide/mail.md), and [Pipelines](guide/pipelines.md).
 - Running on AWS: see [Amazon Bedrock](guide/bedrock.md).
@@ -324,6 +330,7 @@ Result: one codebase, provider flexibility, and predictable cost envelopes as us
 
 installation
 quickstart
+guide/whats_new_0_4_2
 ```
 
 ```{toctree}

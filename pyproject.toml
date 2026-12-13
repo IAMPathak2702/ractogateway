@@ -82,6 +82,12 @@ keywords = [
     "opentelemetry",
     "llm-observability",
     "text-to-sql",
+    "guardrails",
+    "pii-redaction",
+    "cost-tracking",
+    "spend-budget",
+    "llm-fallback",
+    "circuit-breaker",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -95,6 +101,8 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: Python :: 3 :: Only",
     "Typing :: Typed",
     "Framework :: Pydantic",
@@ -340,6 +348,7 @@ dev = [
     "ractogateway[pipelines-sql-viz]",
     "pytest>=9.0.3",
     "pytest-asyncio>=0.24",
+    "pytest-cov>=5.0",
     "ruff>=0.8",
     "mypy>=1.13",
     "pre-commit>=4.0",
@@ -347,11 +356,13 @@ dev = [
     "ollama>=0.3,<1.0",
     "huggingface_hub>=0.23,<2.0",
 ]
+# Sphinx docs (Read the Docs installs this extra). docs/conf.py needs Sphinx 8+
+# (RemovedInSphinx10Warning); tested with Sphinx 9.0 / typehints 3.6 / MyST 5.0.
 docs = [
-    "sphinx>=7.0",
-    "sphinx-rtd-theme>=2.0",
-    "sphinx-autodoc-typehints>=2.0",
-    "myst-parser>=3.0",
+    "sphinx>=8.1,<10",
+    "sphinx-rtd-theme>=3.0,<4",
+    "sphinx-autodoc-typehints>=2.5,<4",
+    "myst-parser>=4.0,<6",
 ]
 
 [project.scripts]
@@ -363,6 +374,7 @@ Documentation = "https://ractogateway.readthedocs.io"
 Repository = "https://github.com/IAMPathak2702/RactoGateway"
 Issues = "https://github.com/IAMPathak2702/RactoGateway/issues"
 Changelog = "https://github.com/IAMPathak2702/RactoGateway/blob/main/CHANGELOG.md"
+Security = "https://github.com/IAMPathak2702/RactoGateway/blob/main/SECURITY.md"
 
 [tool.hatch.version]
 path = "src/ractogateway/_version.py"
@@ -375,6 +387,9 @@ include = [
     "src/ractogateway",
     "tests",
     "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
     "LICENSE",
     "pyproject.toml",
 ]

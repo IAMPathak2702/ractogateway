@@ -1183,7 +1183,7 @@ def embed(text: str) -> list[float]:
     return resp.vectors[0].embedding
 
 sem_cache = SemanticCache(
-    embedder=embed,
+    embed_fn=embed,
     # Plain: "A function that converts text to a list of numbers"
     # Technical: Callable[[str], list[float]]. Called once for each new query
     #            to compute its embedding for similarity comparison.
@@ -1319,7 +1319,7 @@ kit = gpt.OpenAIDeveloperKit(
         RoutingTier(model="gpt-4o",      max_score=100),
     ]),
     exact_cache=ExactMatchCache(max_size=2048, ttl_seconds=7200),
-    semantic_cache=SemanticCache(embedder=embed, similarity_threshold=0.90),
+    semantic_cache=SemanticCache(embed_fn=embed, similarity_threshold=0.90),
     truncator=TokenTruncator(TruncationConfig(keep_last_n=10, safety_margin=1024)),
     retry=RetryPolicy(max_attempts=3),   # from ractogateway import RetryPolicy (0.4.0)
 )
@@ -1578,17 +1578,18 @@ rag = RactoRAG(
 )
 
 # 2. Ingest your documents
-rag.add_documents([
+for path in [
     "/path/to/product_manual.pdf",
     "/path/to/faq.docx",
     "/path/to/release_notes.txt",
-])
+]:
+    rag.ingest(path)          # or rag.ingest_dir("/path/to/docs")
 
 # 3. At query time, retrieve relevant chunks
 results = rag.retrieve("How do I reset my password?", top_k=3)
 
 # 4. Inject retrieved context into a RactoPrompt
-context = "\n\n".join(r.chunk.text for r in results)
+context = "\n\n".join(r.chunk.content for r in results)
 
 prompt = RactoPrompt(
     role="You are a product support assistant.",
@@ -2332,7 +2333,7 @@ from ractogateway.rag.page_index import PageIndexRAG
 kit = gpt.Chat(model="gpt-4o-mini")
 
 # Build the index
-rag = PageIndexRAG(kit=kit)
+rag = PageIndexRAG(llm_kit=kit)
 rag.add_document("docs/handbook.pdf")      # PDF — split page-by-page
 rag.add_document("docs/faq.txt")           # Plain text — split by char window
 rag.add_texts(["RactoGateway supports 5 developer kits.", "..."])
@@ -2557,7 +2558,7 @@ print(response.content)             # polished answer
 
 # ── PageIndexRAG (no embeddings) ─────────────────────────────────────
 from ractogateway.rag.page_index import PageIndexRAG
-rag = PageIndexRAG(kit=kit)
+rag = PageIndexRAG(llm_kit=kit)
 rag.add_document("handbook.pdf")
 result = rag.search("What developer kits are supported?")
 print(result.answer)

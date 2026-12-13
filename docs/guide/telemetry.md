@@ -35,8 +35,8 @@ metrics = GatewayMetricsMiddleware()
 PrometheusExporter(port=8000).start()        # scrape http://localhost:8000/metrics
 
 prompt = RactoPrompt(
-    context="You are a helpful assistant.",
-    instructions="Answer the user's question.",
+    role="You are a helpful assistant.",
+    aim="Answer the user's question.",
     output_format="Return a concise plain-text answer.",
 )
 
@@ -156,9 +156,9 @@ tracer.clear_spans()   # reset between test cases
 metrics = GatewayMetricsMiddleware()
 PrometheusExporter(port=8000).start()
 
-openai_kit = opd.OpenAIDeveloperKit(model="gpt-4o",         ..., metrics=metrics)
-google_kit = god.GoogleDeveloperKit(model="gemini-2.0-flash", ..., metrics=metrics)
-anth_kit   = anth.AnthropicDeveloperKit(model="claude-haiku-4-5-20251001", ..., metrics=metrics)
+openai_kit = opd.OpenAIDeveloperKit(model="gpt-4o", metrics=metrics)
+google_kit = god.GoogleDeveloperKit(model="gemini-2.0-flash", metrics=metrics)
+anth_kit   = anth.AnthropicDeveloperKit(model="claude-haiku-4-5-20251001", metrics=metrics)
 # All three kits write to the same registry → aggregate dashboards out of the box.
 ```
 

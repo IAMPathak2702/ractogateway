@@ -1,6 +1,6 @@
 # Installation
 
-RactoGateway requires Python 3.10 or later. The current release is **0.4.0**.
+RactoGateway requires Python 3.10 or later. The current release is **0.4.2**.
 
 ## Core
 
@@ -91,6 +91,22 @@ pip install "ractogateway[observability]"  # telemetry + prometheus
 pip install "ractogateway[mail]"
 ```
 
+## Upgrading from 0.4.0
+
+0.4.2 is a stability and safety release. Most code works unchanged, but a few
+defaults are now stricter:
+
+- Structured output raises `ResponseModelValidationError` instead of filling
+  missing fields (opt back in with `ChatConfig(allow_autofill=True)`).
+- Multi-user apps should set `ChatConfig(cache_namespace=...)`; requests with
+  history, tools or attachments are not cached without one.
+- `ractogateway serve` refuses a public address without `--api-key`, and only
+  accepts configured model aliases (`allow_any_model` is off).
+- `SpendBudget` charges models that are missing from the price table.
+- `RetryPolicy` no longer retries HTTP 409 / 425.
+
+The full checklist, with examples: {doc}`guide/whats_new_0_4_2`.
+
 ## Upgrading from 0.3.x
 
 0.4.0 adds features without removing any. Three behaviours changed:
@@ -118,5 +134,5 @@ Check the installed version:
 
 ```python
 import ractogateway
-print(ractogateway.__version__)   # 0.4.0
+print(ractogateway.__version__)   # 0.4.2
 ```

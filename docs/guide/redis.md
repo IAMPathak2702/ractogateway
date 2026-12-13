@@ -20,9 +20,17 @@ cache = RedisExactCache(url="redis://localhost:6379/0", ttl_seconds=3600)
 kit = gpt.OpenAIDeveloperKit(model="gpt-4o", exact_cache=cache)
 ```
 
+It follows the same rules as the in-process cache: the key covers the whole
+request, answers are only shared inside one `ChatConfig.cache_namespace`, and
+a hit comes back with `cache_hit=True` and `cost_usd=0.0`. In a multi-user
+app, set `cache_namespace` to the user or tenant id; see {doc}`cache`.
+
+Each instance opens one Redis connection pool and reuses it for every call.
+
 ## Rate Limiter
 
-`RedisRateLimiter` enforces a sliding 1-minute token budget per `user_id` across all replicas:
+`RedisRateLimiter` limits how many tokens each `user_id` may use per minute,
+across all replicas:
 
 ```python
 from ractogateway.redis import RedisRateLimiter, RateLimitConfig
@@ -38,6 +46,16 @@ if not limiter.check_and_consume(user_id="u-42", tokens=estimated_tokens):
 
 remaining = limiter.get_remaining("u-42")
 ```
+
+**How the limit is counted:** each user gets a counter per clock minute
+(12:00:00–12:00:59, then a fresh one at 12:01:00). This is a *fixed* window,
+so a user can spend the full limit at 12:00:59 and again at 12:01:00: short
+bursts of up to twice the limit are possible around a minute boundary.
+
+**It is safe under load:** the check and the increment run as one Redis
+script, so 100 workers asking at the same moment can never push a user past
+the limit together. *(Changed in 0.4.2: before, two workers could both pass
+the check and overspend.)*
 
 ## Chat Memory
 

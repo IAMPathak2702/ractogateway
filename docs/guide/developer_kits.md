@@ -68,7 +68,12 @@ kit = gpt.Chat(
 ```
 
 `retry=RetryPolicy(...)` retries each provider call, so an auto tool loop
-never re-runs tools that already ran. For failover across providers, wrap
+never re-runs tools that already ran.
+
+Each kit keeps one provider SDK client and reuses it for every call (one
+async client per event loop), so connections are pooled. Requests time out
+after 300 seconds by default; change it with the
+`RACTOGATEWAY_REQUEST_TIMEOUT` environment variable (seconds). For failover across providers, wrap
 kits in `FallbackKit`; for guardrails and spend limits, wrap them in
 `GuardedKit`. Both behave like a kit. See {doc}`gateway`.
 
@@ -82,9 +87,28 @@ kits in `FallbackKit`; for guardrails and spend limits, wrap them in
 | `tool_calls` | `ToolCallResult` list (`id`, `name`, `arguments`) |
 | `finish_reason` | `stop`, `tool_call`, `length`, `content_filter` or `error` |
 | `usage` | `prompt_tokens` (all input, cached included), `completion_tokens`, `total_tokens`; plus `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens` when reported |
-| `cost_usd` | Estimated USD cost, prompt-cache discounts included; `None` when the model is not in the price table (0.4.0) |
+| `cost_usd` | Estimated USD cost of the **whole call** (every retry and tool turn added up), prompt-cache discounts included; `0.0` for a cache hit; `None` when the model is not in the price table |
+| `provider_calls` | How many requests were sent to the provider for this call (`1` normally, more with retries or tool turns, `0` for a cache hit) (0.4.2) |
+| `cache_hit` | `True` when the answer came from `exact_cache` / `semantic_cache` (0.4.2) |
+| `autofilled_fields` | Fields filled with placeholders because `allow_autofill=True`; empty otherwise (0.4.2) |
 | `model` | Model that produced the response (0.4.0) |
 | `raw` | The provider's original response object |
+
+### Structured output when the model gets it wrong
+
+With `response_model=MyModel`, the reply is checked against your model. If it
+does not fit, the kit asks the model again (up to `max_validation_retries`),
+showing it the errors and your original request. If it still does not fit,
+`ResponseModelValidationError` is raised, so your code never receives a
+made-up value.
+
+If you would rather get a partial answer, set `allow_autofill=True`. Missing
+**text, list and dict** fields are then filled with empty placeholders and
+listed in `response.autofilled_fields`. Numbers and booleans are never
+invented: a missing price or `is_approved` still raises.
+
+*Changed in 0.4.2:* autofill used to be on by default and could fill numbers
+(`0`) and booleans (`False`) silently.
 
 ## Errors
 
@@ -110,6 +134,9 @@ never import a provider SDK just to catch errors:
 | `temperature`, `max_tokens` | Sampling and length (omitted automatically for models that reject them) |
 | `tools`, `auto_execute_tools`, `max_tool_turns` | Tool calling through `ToolRegistry` |
 | `response_model`, `max_validation_retries` | Validated structured output |
+| `allow_autofill` | Fill missing text/list/dict fields instead of raising (off by default, 0.4.2) |
+| `cache_namespace` | Who the answer belongs to (user, tenant or conversation id); cached answers are only shared inside one namespace (0.4.2). See {doc}`cache` |
+| `use_cache` | `False` skips the response caches for this call (0.4.2) |
 | `attachments` | Images / PDFs as `RactoFile` |
 | `chain_of_thought` | Prompted step-by-step reasoning (any model) |
 | `native_thinking`, `thinking_budget` | Model-level thinking output |

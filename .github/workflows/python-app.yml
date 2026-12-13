@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
 
     steps:
       - uses: actions/checkout@v4
@@ -110,11 +110,33 @@ jobs:
       - name: Run unit tests
         run: pytest tests/ -m "not integration" --tb=short -p no:cacheprovider
 
+  # ── Documentation ────────────────────────────────────────────────────────────
+  # Same settings as Read the Docs (.readthedocs.yaml: fail_on_warning), so a
+  # broken docs build fails the pull request instead of the published site.
+  # tests/test_docs.py (run by the test jobs) checks the code examples.
+  docs:
+    name: Docs (Sphinx, warnings as errors)
+    runs-on: ubuntu-latest
+    needs: [lint]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package with the docs extra
+        run: pip install -e ".[docs]"
+
+      - name: Build HTML docs
+        run: python -m sphinx -W --keep-going -b html docs docs/_build/html
+
   # ── Build check ──────────────────────────────────────────────────────────────
   build:
     name: Build distribution
     runs-on: ubuntu-latest
-    needs: [test, test-minimal]
+    needs: [test, test-minimal, docs]
 
     steps:
       - uses: actions/checkout@v4

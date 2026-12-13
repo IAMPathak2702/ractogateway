@@ -174,7 +174,7 @@ The `answer` and `question` fields are populated on the returned result.
 #### aanswer_question
 
 ```python
-async def aanswer_question(source, *, question, ...) -> VideoProcessorResult
+async def aanswer_question(source, *, question, **kwargs) -> VideoProcessorResult
 ```
 
 Async variant of `answer_question`.

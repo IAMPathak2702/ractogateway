@@ -25,7 +25,8 @@ celery_app = Celery(
 )
 
 my_prompt = RactoPrompt(
-    system="You are a helpful assistant.",
+    role="You are a helpful assistant.",
+    aim="Answer the user's request.",
     output_format="Return a concise answer.",
 )
 

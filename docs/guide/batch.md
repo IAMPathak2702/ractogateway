@@ -9,7 +9,8 @@ from ractogateway import openai_developer_kit as gpt
 from ractogateway.prompts.engine import RactoPrompt
 
 my_prompt = RactoPrompt(
-    system="You are a helpful assistant.",
+    role="You are a helpful assistant.",
+    aim="Answer the user's request.",
     output_format="Return a plain-text answer.",
 )
 
