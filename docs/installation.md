@@ -56,7 +56,7 @@ Individual RAG extras:
 | `rag-nlp` | `nltk` |
 | `rag-chroma` | `chromadb` |
 | `rag-faiss` | `faiss-cpu`, `numpy` |
-| `rag-pinecone` | `pinecone-client` |
+| `rag-pinecone` | `pinecone` (formerly `pinecone-client`; uninstall that first) |
 | `rag-qdrant` | `qdrant-client` |
 | `rag-weaviate` | `weaviate-client` |
 | `rag-milvus` | `pymilvus` |

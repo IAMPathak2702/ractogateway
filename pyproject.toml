@@ -178,8 +178,9 @@ rag-readers = [
 # ── RAG vector stores (each optional) ────────────────────────────────────────
 rag-chroma   = ["chromadb>=0.5,<2.0"]
 rag-faiss    = ["faiss-cpu>=1.7,<2.0", "numpy>=1.24,<3.0"]
-rag-pinecone = ["pinecone-client>=3.0,<5.0"]
-rag-qdrant   = ["qdrant-client>=1.9,<2.0"]
+# The SDK was renamed from "pinecone-client" (deprecated, last release 6.0.0) to "pinecone".
+rag-pinecone = ["pinecone>=6.0,<12.0"]
+rag-qdrant   = ["qdrant-client>=1.10,<2.0"]  # 1.10: query_points
 rag-weaviate = ["weaviate-client>=4.6,<5.0"]
 rag-milvus   = ["pymilvus>=2.4,<3.0"]
 rag-pgvector = ["psycopg2-binary>=2.9,<3.0", "pgvector>=0.3,<1.0"]
@@ -217,7 +218,7 @@ mcp     = ["mcp>=1.30,<2.0"]
 mcp-sse = ["mcp>=1.30,<2.0", "starlette>=1.3.1,<2.0", "uvicorn>=0.32,<1.0"]
 
 # ── OpenAI-compatible gateway server (`ractogateway serve`) ─────────────────
-server = ["starlette>=0.40,<2.0", "uvicorn>=0.32,<1.0"]
+server = ["starlette>=1.3.1,<2.0", "uvicorn>=0.32,<1.0"]
 
 # ── Performance / cost-optimisation (optional) ────────────────────────────────
 # tiktoken enables exact token counting in TokenTruncator (OpenAI models).

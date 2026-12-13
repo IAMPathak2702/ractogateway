@@ -121,6 +121,26 @@ worker.
   object, which a JSON broker cannot serialise; it now excludes `raw`. Tasks retry only
   transient errors (timeouts, 429, 5xx), not bad requests.
 
+### Dependencies
+
+- **Pinecone:** the `rag-pinecone` extra now installs `pinecone>=6.0,<12` instead of the
+  deprecated `pinecone-client` (renamed upstream; its last release, 6.0.0, is only a
+  deprecation notice). Run `pip uninstall pinecone-client` before upgrading: the two
+  packages conflict. `PineconeStore` code is unchanged; new `tests/test_pinecone_store.py`
+  checks its calls against the installed SDK's signatures.
+- **Qdrant:** `QdrantStore.search()` raised `AttributeError` with any current
+  `qdrant-client` (the client removed `search`; fresh installs got 1.20). It now uses
+  `query_points`, and `rag-qdrant` requires `qdrant-client>=1.10`. New
+  `tests/test_qdrant_store.py` runs the store end to end against Qdrant's in-memory mode.
+- The `server` extra requires `starlette>=1.3.1` (was `>=0.40`): older releases have Host
+  header, path and form-limit advisories (PYSEC-2026-161, -248, -249, -2280, -2281).
+- `pip-audit` of a full development install: 32 vulnerable packages before this release,
+  2 after (`chromadb` server-side issues and `orjson`, a transitive dependency; neither has
+  a fixed release yet). On Python 3.10, Pillow 13 is not available, so the image / OCR
+  extras stay on Pillow 12.3 there.
+- GitHub Actions updated to the latest majors: `actions/checkout@v7`,
+  `actions/setup-python@v7`, `actions/upload-artifact@v7`, `softprops/action-gh-release@v3`.
+
 ### Documentation
 
 - New page **What's new in 0.4.2** (`docs/guide/whats_new_0_4_2.md`): a one-table upgrade
