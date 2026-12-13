@@ -110,9 +110,9 @@ dependencies = [
 
 [project.optional-dependencies]
 # ── LLM providers ────────────────────────────────────────────────────────────
-openai = ["openai>=1.0,<3.0"]
-google = ["google-genai>=1.0,<2.0"]
-anthropic = ["anthropic>=0.80,<2.0"]
+openai = ["openai>=1.0,<4.0"]
+google = ["google-genai>=1.0,<3.0"]
+anthropic = ["anthropic>=0.80,<3.0"]
 # Amazon Bedrock (Converse API — Nova, Claude, Llama, Mistral, Cohere, DeepSeek, ...)
 bedrock = ["boto3>=1.38,<2.0"]
 # Local / self-hosted model inference
