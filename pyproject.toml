@@ -303,7 +303,7 @@ pipelines-sql-viz = [
     "plotly>=5.0,<7.0",
     "sqlglot>=25.0,<31.0",
 ]
-pipelines-sql-polars = ["sqlalchemy>=2.0,<3.0", "polars>=0.20,<2.0", "sqlglot>=25.0,<31.0"]
+pipelines-sql-polars = ["sqlalchemy>=2.0,<3.0", "polars>=0.20,<3.0", "sqlglot>=25.0,<31.0"]
 # List Classifier needs no extra deps — ships with every ractogateway install.
 pipelines-classifier = []
 # Agent Pipeline — no extra deps for core; httpx needed for the http_get tool
