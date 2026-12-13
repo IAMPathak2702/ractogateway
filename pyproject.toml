@@ -302,7 +302,7 @@ pipelines-agent = []
 pipelines-agent-http = ["httpx>=0.27,<1.0"]
 # Video Processor — frame extraction, dedup, audio extraction, vision analysis
 pipelines-video = [
-    "opencv-python>=4.8,<5.0",
+    "opencv-python>=4.8,<6.0",
     "imagehash>=4.3,<5.0",
     "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'",
     "ffmpeg-python>=0.2,<1.0",
