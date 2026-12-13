@@ -1,6 +1,7 @@
 # Gateway: Reliability, Cost and the HTTP Proxy
 
-*New in 0.4.0.*
+*New in 0.4.0; behaviour below is as of 0.4.2.* Upgrading from 0.4.0? See
+{doc}`whats_new_0_4_2` for what changed.
 
 These features turn RactoGateway from a set of provider kits into a gateway:
 pick a model with one string, survive provider outages, see what each call
@@ -62,12 +63,26 @@ from ractogateway import anthropic_developer_kit as claude
 kit = claude.Chat(retry=RetryPolicy(max_attempts=4, initial_delay=0.5, max_delay=20))
 ```
 
-Retried: `RactoGatewayRateLimitError` (429), `RactoGatewayTimeoutError`,
-`RactoGatewayConnectionError`, and `RactoGatewayAPIError` with status 408,
-409, 425, 500, 502, 503, 504 or 529. Not retried: auth errors, other 4xx
-errors, validation errors. The provider's `Retry-After` header wins over the
-computed backoff (capped at `max_delay`). Waits use full jitter between 50%
-and 100% of the backoff.
+**What is retried:** errors that usually go away if you wait.
+
+| Retried | Not retried |
+| --- | --- |
+| Rate limits (429, `RactoGatewayRateLimitError`) | Wrong or missing API key |
+| Timeouts and dropped connections | Bad requests (400, 404, 409, 422 ...) |
+| Server errors 408, 500, 502, 503, 504, 529 | Structured-output validation errors |
+
+**How long it waits:** the delay doubles each time (`initial_delay`,
+`multiplier`), up to `max_delay`, with random jitter (50% to 100% of the
+delay) so many clients do not retry at the same moment. When the provider
+sends `Retry-After`, that value is used instead. If `Retry-After` is longer
+than `max_retry_after`, the error is raised at once instead of making your
+request hang.
+
+When a `RetryPolicy` is set, the provider SDK's own retries are switched off,
+so a call is never retried twice over (SDK retries × your retries).
+
+*Changed in 0.4.2:* 409 and 425 are no longer retried. Retrying them could
+send the same write twice.
 
 `RactoGatewayRateLimitError` and `RactoGatewayConnectionError` subclass
 `RactoGatewayAPIError`, so existing `except RactoGatewayAPIError` blocks still
@@ -93,8 +108,17 @@ print(response.model)                    # which model answered
 pipelines, agents or `GuardedKit`. Items can be kit instances or model
 strings.
 
-- Any `RactoGatewayError` moves the call on. Programming errors (`TypeError`,
-  `KeyError` ...) are raised at once. Change this with `should_fallback=`.
+- **Only provider failures move the call on:** timeouts, dropped connections,
+  rate limits, 5xx errors and auth errors (keys are per provider). Problems
+  with the request itself (a 400, a guardrail block, a budget limit, a
+  structured-output validation error) are raised at once, because another
+  provider would fail the same way. Change this with `should_fallback=`, a
+  function that takes the exception and returns `True` to fall back.
+- **Circuit breaker:** after `breaker_threshold` (default 5) failures in a
+  row, a kit is skipped for `breaker_cooldown` seconds (default 30), so your
+  requests stop waiting on a provider that is down. After the cool-down one
+  test request goes through; if it works, the kit is used again. Set
+  `breaker_threshold=0` to turn this off.
 - Streams fall back only before the first chunk. After output has started, an
   error is raised, because the caller has already seen partial text.
 - `embed` uses only the kits that have embeddings (Anthropic has none).
@@ -115,7 +139,37 @@ print(response.model, response.usage, response.cost_usd)
 cached included), `completion_tokens`, `total_tokens`, and when reported,
 `cache_read_tokens`, `cache_write_tokens` and `reasoning_tokens`.
 
-Add or override prices for an adapter:
+**One call can be several provider requests.** A structured-output retry or
+a tool round-trip is another request. Since 0.4.2, `usage` and `cost_usd` add
+up *all* of them, and `response.provider_calls` says how many there were. A
+cached answer has `cost_usd == 0.0`, `provider_calls == 0` and
+`cache_hit == True`.
+
+### Keeping prices current
+
+Prices change more often than releases. The built-in table has an "as of"
+date, and the library logs a warning once when it is more than 120 days old.
+To fix prices without waiting for a release, point an environment variable
+at a JSON file:
+
+```bash
+export RACTOGATEWAY_PRICE_TABLE=/etc/ractogateway/prices.json
+```
+
+```json
+{
+  "gpt-4o": {"input_per_million": 2.5, "output_per_million": 10.0},
+  "my-finetune": {"input_per_million": 1.0, "output_per_million": 4.0,
+                  "cache_read_per_million": 0.1}
+}
+```
+
+Entries in the file replace or add to the built-in ones; everything else is
+unchanged. A missing or invalid file logs a warning and the built-in prices
+are used. In code, `ractogateway.pricing.load_price_table(path)` reads the
+same format.
+
+Add or override prices for an adapter in code:
 
 ```python
 from ractogateway import ModelPricing
@@ -169,8 +223,8 @@ kit.chat(ChatConfig(user_message="Mail jane@example.com"))
 
 | Guard | Default action | Detects |
 | --- | --- | --- |
-| `PIIRedactor` | redact | EMAIL, CREDIT_CARD (Luhn-checked), SSN, IBAN, IP_ADDRESS, PHONE |
-| `PromptInjectionGuard` | block | "ignore previous instructions", system-prompt extraction, role-markup tokens, jailbreak phrasing |
+| `PIIRedactor` | redact | EMAIL (also "jane at example dot com"), CREDIT_CARD (Luhn-checked), SSN, IBAN, IP_ADDRESS, PHONE (incl. +91); India: AADHAAR (checksum-verified), PAN, UPI_ID, PASSPORT |
+| `PromptInjectionGuard` | block | "ignore previous instructions", system-prompt extraction, role-markup tokens, jailbreak phrasing; also in German / French / Spanish, spaced-out or leetspeak text (`1gn0re`), and base64-encoded payloads |
 | `KeywordGuard` | block | Listed words or phrases (whole-word, case-insensitive) |
 | `RegexGuard` | block | A custom pattern |
 | `MaxLengthGuard` | block | Text longer than N characters |
@@ -193,10 +247,31 @@ kit = GuardedKit(base_kit, budget=SpendBudget(max_usd=5.0, window_seconds=86_400
 kit.chat(config, user_id="alice")      # BudgetExceededError once alice spends $5 in 24 h
 ```
 
-The budget is checked before each call and charged with `cost_usd` after it.
+**How it works, step by step:**
+
+1. Before the call, the budget *reserves* an estimate of its cost. Other
+   requests running at the same time see that reservation, so a burst of 50
+   parallel requests cannot all slip under a limit that only one of them
+   fits. At most one call can go over the limit, by its own cost.
+2. After the call, the reservation is replaced by the real `cost_usd`
+   (which includes every retry and tool turn).
+3. If the call fails, the reservation is released and nothing is charged.
+
+**Models with no known price** (not in the price table) are *not* free.
+By default they are charged the reserved estimate. Choose instead:
+
+| Option | Effect |
+| --- | --- |
+| `unknown_cost_usd=0.05` | Charge a fixed amount per unpriced call |
+| `strict_unknown_price=True` | Refuse calls to unpriced models |
+| Add the model to the price table | Charge the real price (see [Keeping prices current](#keeping-prices-current)) |
+
 Use `per_user=False` for one shared budget. The default store is in-process.
 For several workers, pass `store=` an object with `add(key, amount, window)`
 and `total(key, window)`, for example one backed by Redis.
+
+*Changed in 0.4.2:* unpriced models used to cost `$0` against the budget, and
+parallel requests could overshoot the limit.
 
 ## OpenAI-compatible HTTP proxy
 
@@ -241,7 +316,10 @@ client.chat.completions.create(model="smart", messages=[{"role": "user", "conten
 - Tool calling is not proxied yet. Call the Python kits directly for tools.
 - Remote image URLs are refused, so clients cannot make the gateway fetch
   arbitrary addresses. Send images as base64 `data:` URLs.
-- Serving on a non-local address without `--api-key` prints a warning.
+- Serving on a non-local address (for example `--host 0.0.0.0`) without
+  `--api-key` is refused, because anyone who can reach the port could spend
+  your provider credits. If a reverse proxy in front of the gateway already
+  checks authentication, pass `--allow-unauthenticated`.
 
 Settings can also come from a file (`--config gateway.json`, or YAML with
 PyYAML installed):

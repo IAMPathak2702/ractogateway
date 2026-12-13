@@ -258,7 +258,7 @@ def _v_labelled_statements(data: Any) -> list[tuple[str, int]]:
 
 
 class ContextRelevance(FlowMetric):
-    """Relevance of the retrieved contexts to ``user_input``; three ``mode``s:
+    """Relevance of the retrieved contexts to ``user_input``; three ``mode`` values:
 
     * ``"ragas_nvidia"`` (default, Ragas ``ContextRelevance``): two independent
       templates rate the concatenated contexts 0/1/2; each /2, averaged (a single

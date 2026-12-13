@@ -1,6 +1,10 @@
 """Pinecone vector store (lazy import).
 
 Install with:  pip install ractogateway[rag-pinecone]
+
+The Pinecone SDK is the ``pinecone`` package. It was called ``pinecone-client``
+until 5.x; that name is deprecated. If both are installed they conflict:
+``pip uninstall pinecone-client`` first.
 """
 
 from __future__ import annotations
@@ -13,8 +17,9 @@ def _require_pinecone() -> Any:
         from pinecone import Pinecone
     except ImportError as exc:
         raise ImportError(
-            "PineconeStore requires the 'pinecone-client' package. "
-            "Install it with:  pip install ractogateway[rag-pinecone]"
+            "PineconeStore requires the 'pinecone' package (formerly 'pinecone-client'). "
+            "Install it with:  pip install ractogateway[rag-pinecone]  "
+            "(run 'pip uninstall pinecone-client' first if you have the old package)."
         ) from exc
     return Pinecone
 

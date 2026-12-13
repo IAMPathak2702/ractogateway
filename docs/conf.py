@@ -171,6 +171,37 @@ source_suffix = {
 }
 
 
+def _protect_pydantic_models() -> None:
+    """Keep autodoc from rewriting the annotations of pydantic's own classes.
+
+    For every documented class, autodoc walks the class hierarchy and re-reads
+    each base class's module source to add "type comment" annotations, assigning
+    the result to ``cls.__annotations__``. For ``pydantic.main.BaseModel`` that
+    adds ``__pydantic_extra__: 'Dict[str, Any] | None'`` (a string). Pydantic
+    then evaluates that string in the namespace of every ``extra="allow"``
+    model defined afterwards, where ``Dict`` does not exist, so the import
+    fails. This hid the whole ``ractogateway.evaluation`` API reference.
+
+    Marking pydantic's modules as already processed skips that rewrite. Our
+    own modules are unaffected. If Sphinx renames the private set, this
+    becomes a no-op and the build reports the import warning again.
+    """
+    import pydantic.main
+    import pydantic.root_model
+
+    try:
+        from sphinx.ext.autodoc._dynamic import _type_comments
+    except ImportError:  # older / newer Sphinx layout
+        return
+    processed = getattr(_type_comments, "_objects_with_type_comment_annotations", None)
+    if processed is not None and hasattr(processed, "add"):  # a WeakSet in Sphinx 9
+        processed.add(pydantic.main)
+        processed.add(pydantic.root_model)
+
+
+_protect_pydantic_models()
+
+
 def _iter_package_modules() -> list[str]:
     modules: list[str] = []
     for py_file in sorted(PACKAGE_DIR.rglob("*.py")):

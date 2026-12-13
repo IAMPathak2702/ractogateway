@@ -128,7 +128,7 @@ class QdrantStore(BaseVectorStore):
         self._init()
         kw: dict[str, Any] = {
             "collection_name": self._collection,
-            "query_vector": embedding,
+            "query": embedding,
             "limit": top_k,
             "with_payload": True,
             "with_vectors": True,
@@ -136,12 +136,13 @@ class QdrantStore(BaseVectorStore):
         if filters:
             from qdrant_client.models import FieldCondition, Filter, MatchValue
 
-            conditions = [
+            conditions: list[Any] = [
                 FieldCondition(key=k, match=MatchValue(value=v)) for k, v in filters.items()
             ]
             kw["query_filter"] = Filter(must=conditions)
 
-        hits = self._client.search(**kw)
+        # query_points replaced the removed QdrantClient.search (qdrant-client 1.10+).
+        hits = self._client.query_points(**kw).points
         results: list[RetrievalResult] = []
         for rank, hit in enumerate(hits, start=1):
             payload = hit.payload or {}
@@ -168,7 +169,7 @@ class QdrantStore(BaseVectorStore):
 
         self._client.delete(
             collection_name=self._collection,
-            points_selector=PointIdsList(points=chunk_ids),
+            points_selector=PointIdsList(points=list[Any](chunk_ids)),
         )
 
     def clear(self) -> None:

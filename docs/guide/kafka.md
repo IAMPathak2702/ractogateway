@@ -43,24 +43,40 @@ for msg in messages:
 `KafkaStreamProcessor` consumes from one topic, transforms each message, and publishes to another:
 
 ```python
-from ractogateway.kafka import KafkaStreamProcessor, KafkaStreamConfig
-
-def transform(msg):
-    # Call your LLM kit here, return enriched payload
-    return {"summary": "...", "original": msg.value}
-
-processor = KafkaStreamProcessor(
-    config=KafkaStreamConfig(
-        input_topic="raw.documents",
-        output_topic="processed.summaries",
-        bootstrap_servers="localhost:9092",
-        group_id="summary-processor",
-    ),
-    transform_fn=transform,
+from ractogateway.kafka import (
+    KafkaConsumerClient,
+    KafkaConsumerConfig,
+    KafkaProducerClient,
+    KafkaProducerConfig,
+    KafkaStreamConfig,
+    KafkaStreamProcessor,
 )
 
-processor.run(batch_size=10)
+def summarise(batch):
+    # Receives a list of KafkaMessage; return one output per message
+    # (or None to consume without publishing). Call your LLM kit here.
+    return [{"summary": "...", "original": msg.value} for msg in batch]
+
+processor = KafkaStreamProcessor(
+    consumer=KafkaConsumerClient(
+        config=KafkaConsumerConfig(
+            topics=["raw.documents"],
+            bootstrap_servers="localhost:9092",
+            group_id="summary-processor",
+        )
+    ),
+    producer=KafkaProducerClient(
+        config=KafkaProducerConfig(bootstrap_servers="localhost:9092")
+    ),
+    config=KafkaStreamConfig(batch_size=10),
+)
+
+processor.run(summarise, output_topic="processed.summaries")
 ```
+
+Messages are committed after each batch is handled successfully
+(`KafkaStreamConfig(commit_on_success=True)`), so a crash mid-batch means the
+batch is read again, not lost.
 
 ## Audit Logging
 

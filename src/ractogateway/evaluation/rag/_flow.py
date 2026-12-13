@@ -1,10 +1,10 @@
 """A tiny step engine so every LLM metric is written once and runs sync *and* async.
 
-A metric implements :meth:`FlowMetric._flow` as a generator.  It ``yield``s a
+A metric implements :meth:`FlowMetric._flow` as a generator.  It yields a
 request (:class:`Ask` for a judge JSON verdict, :class:`Embed` for embeddings) or
 a ``list`` of requests, and receives the result (or list of results) back.  The
 sync driver runs requests one by one; the async driver runs a list concurrently
-with :func:`asyncio.gather`.  The generator finally ``return``s a
+with :func:`asyncio.gather`.  The generator finally returns a
 :class:`MetricResult`.
 """
 

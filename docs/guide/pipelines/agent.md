@@ -200,9 +200,11 @@ kit = Chat(model="gpt-4o")
 rag = RactoRAG(...)
 
 # SQL pipeline (connected to a database)
+from sqlalchemy import create_engine
+
 sql = SQLAnalystPipeline(
     kit=kit,
-    connection_string="postgresql://user:pass@localhost/sales",
+    engine=create_engine("postgresql://user:pass@localhost/sales"),
 )
 
 # Agent that can search docs AND query the database

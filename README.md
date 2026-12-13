@@ -11,6 +11,21 @@ RactoGateway is a unified AI SDK that gives you a single, clean interface to Ope
 
 ---
 
+## What's New in 0.4.2
+
+A stability and safety release: the library now does what the docs always said.
+
+- **Caches keep users apart**: keys cover the whole request plus `ChatConfig(cache_namespace=...)`; hits are marked `cache_hit=True` with `cost_usd=0.0`.
+- **Honest costs**: `usage` and `cost_usd` add up every retry and tool turn; `response.provider_calls` counts them. Update prices without a release via `RACTOGATEWAY_PRICE_TABLE`.
+- **No made-up values**: structured output raises `ResponseModelValidationError` instead of filling `0` / `False`; `allow_autofill=True` opts back in for text fields.
+- **Budgets hold under load** (reserve then settle) and unpriced models are no longer free.
+- **Safer tools**: arguments validated, results sent as native tool messages labelled untrusted, async tools run in parallel with timeouts.
+- **Locked-down HTTP gateway**: configured aliases only, refuses a public bind without `--api-key`, body/time/rate limits.
+- **SQL analyst** parses SQL with `sqlglot` and sets a database-side timeout.
+- **Fallback** only on provider failures, with a circuit breaker; Indian PII and obfuscated injection patterns in guardrails.
+
+Upgrading from 0.4.0? Read [docs/guide/whats_new_0_4_2.md](docs/guide/whats_new_0_4_2.md) (one-table checklist).
+
 ## What's New in 0.4.0
 
 - **One-string models**: `rg.chat("anthropic/claude-sonnet-5-5", "Hi")` or `rg.get_kit("groq/llama-3.3-70b-versatile")`, with presets for Groq, Mistral, DeepSeek, xAI, OpenRouter, Together, Fireworks, Perplexity, Cerebras and Azure OpenAI.
@@ -40,6 +55,7 @@ Full details: [CHANGELOG.md](CHANGELOG.md).
 
 ## Table of Contents
 
+- [What's New in 0.4.2](#whats-new-in-042)
 - [What's New in 0.4.0](#whats-new-in-040)
 - [What's New in 0.3.0](#whats-new-in-030)
 - [Why RactoGateway?](#why-ractogateway)
@@ -2255,7 +2271,7 @@ rag = RactoRAG(
 rag = RactoRAG(
     vector_store=InMemoryVectorStore(),
     embedder=OpenAIEmbedder(),
-    chunker=SentenceChunker(max_sentences=5),
+    chunker=SentenceChunker(sentences_per_chunk=5),
     llm_kit=kit,
 )
 
@@ -2335,10 +2351,10 @@ from ractogateway.rag.stores import (
 store = InMemoryVectorStore()
 
 # ChromaDB (local persistence)
-store = ChromaStore(collection="my_docs", persist_directory="./chroma_db")
+store = ChromaStore(collection="my_docs", path="./chroma_db")
 
 # FAISS (fast local search)
-store = FAISSStore(index_path="./faiss.index", dimension=1536)
+store = FAISSStore(dimension=1536)
 
 # Pinecone (cloud)
 store = PineconeStore(index_name="my-index", api_key="...")
@@ -2347,7 +2363,7 @@ store = PineconeStore(index_name="my-index", api_key="...")
 store = QdrantStore(collection="my_docs", url="http://localhost:6333")
 
 # PostgreSQL pgvector
-store = PGVectorStore(connection_string="postgresql://user:pass@localhost/db", table="embeddings")
+store = PGVectorStore(dsn="postgresql://user:pass@localhost/db", table="embeddings")
 ```
 
 **`BaseVectorStore` interface:**
@@ -2472,7 +2488,7 @@ rag_prompt = RactoPrompt(
 
 # 3. Assemble the pipeline
 rag = RactoRAG(
-    vector_store=ChromaStore(collection="company_docs", persist_directory="./db"),
+    vector_store=ChromaStore(collection="company_docs", path="./db"),
     embedder=OpenAIEmbedder(model="text-embedding-3-large"),
     chunker=RecursiveChunker(chunk_size=512, overlap=64),
     processors=[TextCleaner()],
@@ -2907,14 +2923,14 @@ def my_embedder(text: str) -> list[float]:
     resp = gpt.Chat(model="gpt-4o").embed(
         gpt.EmbeddingConfig(texts=[text])
     )
-    return resp.vectors[0].vector
+    return resp.vectors[0].embedding
 
 kit = gpt.Chat(
     model="gpt-4o",
     default_prompt=prompt,
     semantic_cache=SemanticCache(
-        embedder=my_embedder,
-        threshold=0.95,   # 95 % cosine similarity → cache hit
+        embed_fn=my_embedder,
+        similarity_threshold=0.95,   # 95 % cosine similarity → cache hit
         max_size=512,
         ttl_seconds=1800,
     ),
@@ -3265,7 +3281,7 @@ from ractogateway.truncation import TokenTruncator, TruncationConfig
 embed_kit = gpt.Chat(model="gpt-4o")
 
 def embedder(text: str) -> list[float]:
-    return embed_kit.embed(gpt.EmbeddingConfig(texts=[text])).vectors[0].vector
+    return embed_kit.embed(gpt.EmbeddingConfig(texts=[text])).vectors[0].embedding
 
 # --- Token counter (exact, via tiktoken) ---
 enc = tiktoken.encoding_for_model("gpt-4o")
@@ -3288,8 +3304,8 @@ kit = gpt.Chat(
         ttl_seconds=3600,                 # 1 h
     ),
     semantic_cache=SemanticCache(         # near-duplicate cache
-        embedder=embedder,
-        threshold=0.95,
+        embed_fn=embedder,
+        similarity_threshold=0.95,
         max_size=512,
         ttl_seconds=1800,                 # 30 min
     ),
@@ -3963,7 +3979,7 @@ celery_app = Celery(
 
 kit = gpt.Chat(model="gpt-4o")
 rag = RactoRAG(
-    vector_store=ChromaStore(collection="docs", persist_directory="./db"),
+    vector_store=ChromaStore(collection="docs", path="./db"),
     embedder=OpenAIEmbedder(model="text-embedding-3-large"),
     llm_kit=kit,
 )

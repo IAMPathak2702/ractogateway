@@ -121,6 +121,50 @@ worker.
   object, which a JSON broker cannot serialise; it now excludes `raw`. Tasks retry only
   transient errors (timeouts, 429, 5xx), not bad requests.
 
+### Dependencies
+
+- **Pinecone:** the `rag-pinecone` extra now installs `pinecone>=6.0,<12` instead of the
+  deprecated `pinecone-client` (renamed upstream; its last release, 6.0.0, is only a
+  deprecation notice). Run `pip uninstall pinecone-client` before upgrading: the two
+  packages conflict. `PineconeStore` code is unchanged; new `tests/test_pinecone_store.py`
+  checks its calls against the installed SDK's signatures.
+- **Qdrant:** `QdrantStore.search()` raised `AttributeError` with any current
+  `qdrant-client` (the client removed `search`; fresh installs got 1.20). It now uses
+  `query_points`, and `rag-qdrant` requires `qdrant-client>=1.10`. New
+  `tests/test_qdrant_store.py` runs the store end to end against Qdrant's in-memory mode.
+- The `server` extra requires `starlette>=1.3.1` (was `>=0.40`): older releases have Host
+  header, path and form-limit advisories (PYSEC-2026-161, -248, -249, -2280, -2281).
+- `pip-audit` of a full development install: 32 vulnerable packages before this release,
+  2 after (`chromadb` server-side issues and `orjson`, a transitive dependency; neither has
+  a fixed release yet). On Python 3.10, Pillow 13 is not available, so the image / OCR
+  extras stay on Pillow 12.3 there.
+- GitHub Actions updated to the latest majors: `actions/checkout@v7`,
+  `actions/setup-python@v7`, `actions/upload-artifact@v7`, `softprops/action-gh-release@v3`.
+
+### Documentation
+
+- New page **What's new in 0.4.2** (`docs/guide/whats_new_0_4_2.md`): a one-table upgrade
+  checklist plus a plain-language before/after for each change.
+- Guides rewritten for 0.4.2 behaviour: caching (`cache_namespace`, what is never cached,
+  what a hit looks like), tools (validation, native tool messages, untrusted output),
+  gateway (retry table, fallback breaker, budgets step by step, price overrides, server
+  defaults), developer kits (`provider_calls`, `cache_hit`, `allow_autofill`), Redis
+  (fixed-window rate limiter, atomic).
+- Fixed doc examples that did not match the API: `SemanticCache(embedder=, threshold=)`
+  → `embed_fn=`, `similarity_threshold=`; `ChromaStore(persist_directory=)` → `path=`;
+  `PGVectorStore(connection_string=)` → `dsn=`; `RactoPrompt(system=)`; the Kafka stream
+  example; `PageIndexRAG(kit=)` → `llm_kit=`; `RactoRAG.add_documents` → `ingest`;
+  `.vectors[0].vector` → `.embedding`.
+- New `tests/test_docs.py`: every Python example in `README.md` and `docs/` must parse, and
+  its imports, module attributes and keyword arguments must exist in the code.
+- The Sphinx build had 54 warnings, so Read the Docs (`fail_on_warning: true`) failed:
+  autodoc's type-comment pass rewrote `pydantic.BaseModel.__annotations__`, which made every
+  `ractogateway.evaluation` module fail to import. Fixed in `docs/conf.py`; the build is
+  now warning-free, and a new CI `docs` job runs it with `-W`.
+- `pyproject.toml`: the `docs` extra now requires Sphinx 8.1+ (what `docs/conf.py` uses);
+  `pytest-cov` is in `dev`; the sdist ships `CHANGELOG.md`, `SECURITY.md` and
+  `CONTRIBUTING.md`; new `Security` project URL.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added
