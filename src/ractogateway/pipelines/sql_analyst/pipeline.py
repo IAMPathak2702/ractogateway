@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import time
 from typing import Any
 
@@ -83,6 +84,8 @@ from ractogateway.pipelines.sql_analyst._viz import (
     infer_spec,
 )
 from ractogateway.prompts.engine import RactoPrompt
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Sentinel — distinguishes "not passed" from "explicitly None"
@@ -346,7 +349,16 @@ class SQLAnalystPipeline:
         :class:`~ractogateway.pipelines.ChartSpec`, a plain ``dict``, or
         ``None`` to skip charts.  Default: ``"auto"``.
     force_read_only:
-        Block any non-SELECT SQL (default: ``True``).
+        Block any non-SELECT SQL (default: ``True``).  With sqlglot installed
+        (``pipelines-sql`` extra) the SQL is parsed for the engine's dialect and
+        checked structurally; otherwise a stricter keyword denylist applies.
+    statement_timeout_s:
+        Database-side deadline for the generated query (default ``30``):
+        PostgreSQL ``statement_timeout``, MySQL ``MAX_EXECUTION_TIME``, SQLite
+        progress-handler abort.  ``None`` disables it.
+    allow_recursive_sql:
+        Permit ``WITH RECURSIVE`` queries (default ``False``: they can run
+        unbounded work).
     tracer:
         Optional :class:`~ractogateway.telemetry.RactoTracer` instance.
     metrics:
@@ -451,6 +463,8 @@ class SQLAnalystPipeline:
         chart: ChartSpec | dict[str, Any] | str | None = "auto",
         # Security
         force_read_only: bool = True,
+        statement_timeout_s: float | None = 30.0,
+        allow_recursive_sql: bool = False,
         # Observability
         tracer: Any | None = None,
         metrics: Any | None = None,
@@ -498,6 +512,10 @@ class SQLAnalystPipeline:
         self._run_answer = run_answer
         self._chart = chart
         self._force_read_only = force_read_only
+        if statement_timeout_s is not None and statement_timeout_s <= 0:
+            raise ValueError("statement_timeout_s must be positive or None.")
+        self._statement_timeout_s = statement_timeout_s
+        self._allow_recursive_sql = allow_recursive_sql
         self._tracer = tracer
         self._metrics = metrics
         # Production
@@ -979,13 +997,13 @@ class SQLAnalystPipeline:
             usage.sql_input_tokens += sql_usg.get("prompt_tokens", 0)
             usage.sql_output_tokens += sql_usg.get("completion_tokens", 0)
 
-            self._check_generated_sql(sql, cfg)
+            self._check_generated_sql(sql, cfg, dialect=_engine_dialect(db_engine))
 
             final_sql = _inject_limit(sql, cfg["max_rows"])
 
             try:
                 with db_engine.connect() as conn:
-                    restore = _enter_read_only(conn, cfg["force_ro"])
+                    restore = _enter_read_only(conn, cfg["force_ro"], self._statement_timeout_s)
                     try:
                         rp = conn.execute(sa.text(final_sql))
                         columns = list(rp.keys())
@@ -1031,7 +1049,7 @@ class SQLAnalystPipeline:
             usage.sql_input_tokens += sql_usg.get("prompt_tokens", 0)
             usage.sql_output_tokens += sql_usg.get("completion_tokens", 0)
 
-            self._check_generated_sql(sql, cfg)
+            self._check_generated_sql(sql, cfg, dialect=_engine_dialect(db_engine))
 
             final_sql = _inject_limit(sql, cfg["max_rows"])
 
@@ -1041,7 +1059,9 @@ class SQLAnalystPipeline:
                     engine: Any = db_engine, fsql: str = final_sql
                 ) -> tuple[list[str], list[dict[str, Any]]]:
                     with engine.connect() as conn:
-                        restore = _enter_read_only(conn, cfg["force_ro"])
+                        restore = _enter_read_only(
+                            conn, cfg["force_ro"], self._statement_timeout_s
+                        )
                         try:
                             rp = conn.execute(sa.text(fsql))
                             cols = list(rp.keys())
@@ -1216,7 +1236,9 @@ class SQLAnalystPipeline:
     # Internal: memory helpers
     # ------------------------------------------------------------------
 
-    def _check_generated_sql(self, sql: str, cfg: dict[str, Any]) -> None:
+    def _check_generated_sql(
+        self, sql: str, cfg: dict[str, Any], *, dialect: str | None = None
+    ) -> None:
         """Validate LLM-generated SQL before it reaches the database.
 
         The read-only guard runs when ``force_read_only`` is on; the table /
@@ -1226,7 +1248,7 @@ class SQLAnalystPipeline:
         querying it.
         """
         if cfg["force_ro"]:
-            ReadOnlySQLGuard.check(sql)
+            ReadOnlySQLGuard.check(sql, dialect=dialect, allow_recursive=self._allow_recursive_sql)
         SQLAccessPolicy(
             allowed_tables=self._allowed_tables,
             blocked_columns=self._blocked_columns,
@@ -1270,8 +1292,8 @@ class SQLAnalystPipeline:
             self._memory.append(session_id, "user", user_query)
             if answer:
                 self._memory.append(session_id, "assistant", answer[:1000])
-        except Exception:  # noqa: BLE001
-            pass  # Memory persistence errors are non-fatal
+        except Exception as exc:  # noqa: BLE001 - memory persistence is non-fatal
+            logger.warning("SQL analyst memory write failed for session %r: %s", session_id, exc)
 
     # ------------------------------------------------------------------
     # Internal: sync step helpers
@@ -1557,8 +1579,8 @@ class SQLAnalystPipeline:
             try:
                 if isinstance(target, pd_module.DataFrame):
                     return target.to_string(index=False, max_rows=50)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - fall back to str() below
+                logger.debug("DataFrame.to_string failed, using str(): %s", exc)
         return str(target)
 
     @staticmethod
@@ -1699,39 +1721,69 @@ class AsyncSQLAnalystPipeline(SQLAnalystPipeline):
         return await self.arun(user_query, **kwargs)
 
 
-def _enter_read_only(conn: Any, enabled: bool) -> Any:
-    """Put *conn* into a database-enforced read-only mode (defence in depth).
+def _engine_dialect(engine: Any) -> str | None:
+    """sqlglot dialect name for a SQLAlchemy engine (``None`` when unknown)."""
+    from ractogateway.pipelines.sql_analyst._ast_guard import to_sqlglot_dialect
 
-    PostgreSQL / MySQL / MariaDB: a read-only transaction (rolled back when
-    the connection is released). SQLite: ``PRAGMA query_only`` (connection
-    level, reset afterwards to keep pooled connections clean). Other
-    dialects: no-op; the lexical guard still applies. Returns a callable
-    that undoes the change.
+    return to_sqlglot_dialect(getattr(getattr(engine, "dialect", None), "name", None))
+
+
+def _enter_read_only(conn: Any, enabled: bool, timeout_s: float | None = None) -> Any:
+    """Put *conn* into read-only mode and apply a statement deadline.
+
+    Read-only (when *enabled*): PostgreSQL / MySQL / MariaDB use a read-only
+    transaction (rolled back when the connection is released); SQLite uses
+    ``PRAGMA query_only``.  Deadline (when *timeout_s*): PostgreSQL
+    ``SET LOCAL statement_timeout``, MySQL ``MAX_EXECUTION_TIME`` (SELECTs),
+    SQLite a progress handler that aborts the query.  Other dialects: no-op;
+    the SQL guard still applies.  Returns a callable that undoes the changes.
     """
+    undo: list[Any] = []
 
-    def _noop() -> None:
-        return None
+    def _restore() -> None:
+        for fn in reversed(undo):
+            # The connection may already be closed.
+            with contextlib.suppress(Exception):
+                fn()
 
-    if not enabled:
-        return _noop
     name = getattr(getattr(conn, "dialect", None), "name", "") or ""
+    ms = int(timeout_s * 1000) if timeout_s else 0
     try:
         if name == "postgresql":
-            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            if enabled:
+                conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            if ms:
+                conn.exec_driver_sql(f"SET LOCAL statement_timeout = {ms}")
         elif name in ("mysql", "mariadb"):
-            conn.exec_driver_sql("START TRANSACTION READ ONLY")
+            if ms:
+                conn.exec_driver_sql(f"SET SESSION MAX_EXECUTION_TIME = {ms}")
+                undo.append(lambda: conn.exec_driver_sql("SET SESSION MAX_EXECUTION_TIME = 0"))
+            if enabled:
+                conn.exec_driver_sql("START TRANSACTION READ ONLY")
         elif name == "sqlite":
-            conn.exec_driver_sql("PRAGMA query_only = ON")
+            if enabled:
+                conn.exec_driver_sql("PRAGMA query_only = ON")
+                undo.append(lambda: conn.exec_driver_sql("PRAGMA query_only = OFF"))
+            if ms:
+                _sqlite_deadline(conn, timeout_s or 0.0, undo)
+    except Exception:  # noqa: BLE001 - unsupported variant; the SQL guard still applies
+        logger.debug("Could not apply read-only mode / timeout on %s", name, exc_info=True)
+    return _restore
 
-            def _reset() -> None:
-                # The connection may already be closed.
-                with contextlib.suppress(Exception):
-                    conn.exec_driver_sql("PRAGMA query_only = OFF")
 
-            return _reset
-    except Exception:  # noqa: BLE001 - unsupported variant; lexical guard still applies
-        return _noop
-    return _noop
+def _sqlite_deadline(conn: Any, timeout_s: float, undo: list[Any]) -> None:
+    """Abort a running SQLite query after *timeout_s* via the progress handler."""
+    raw = getattr(getattr(conn, "connection", None), "dbapi_connection", None)
+    setter = getattr(raw, "set_progress_handler", None)
+    if setter is None:
+        return
+    deadline = time.monotonic() + timeout_s
+
+    def _check() -> int:
+        return 1 if time.monotonic() > deadline else 0
+
+    setter(_check, 10_000)
+    undo.append(lambda: setter(None, 0))
 
 
 def _fetch_capped(result: Any, max_rows: int) -> list[Any]:

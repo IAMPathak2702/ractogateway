@@ -280,6 +280,10 @@ class TestMakeSqlTool:
 
 
 class TestMakeHttpTool:
+    @pytest.fixture(autouse=True)
+    def _needs_httpx(self) -> None:
+        pytest.importorskip("httpx")  # pipelines-agent-http extra
+
     def test_http_get_success(self) -> None:
         name, fn = make_http_tool()
         assert name == "http_get"

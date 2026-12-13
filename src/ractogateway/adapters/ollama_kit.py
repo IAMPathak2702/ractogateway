@@ -52,6 +52,8 @@ class OllamaLLMKit(BaseLLMAdapter):
     """
 
     provider: str = "ollama"
+    #: Receives ``tool_exchanges=`` and sends tool results as native messages.
+    supports_native_tool_messages: bool = True
 
     def __init__(
         self,
@@ -69,8 +71,10 @@ class OllamaLLMKit(BaseLLMAdapter):
 
     def _make_client(self, *, async_: bool = False) -> Any:
         """Return a sync or async Ollama client bound to *base_url*."""
+        from ractogateway.adapters._client_cache import request_timeout
+
         ollama = _require_ollama()
-        params: dict[str, Any] = {"host": self.base_url}
+        params: dict[str, Any] = {"host": self.base_url, "timeout": request_timeout()}
         if async_:
             return ollama.AsyncClient(**params)
         return ollama.Client(**params)
@@ -181,6 +185,9 @@ class OllamaLLMKit(BaseLLMAdapter):
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Build the kwargs dict for ``client.chat(**request)``."""
+        from ractogateway.adapters._tool_messages import ollama_tool_messages, pop_tool_kwargs
+
+        exchanges, followup = pop_tool_kwargs(kwargs)
         _atts = list(kwargs.pop("attachments", None) or [])
         messages = prompt.to_messages(user_message, attachments=_atts, provider="ollama")
         if history:
@@ -190,6 +197,9 @@ class OllamaLLMKit(BaseLLMAdapter):
                 messages[-1],
             ]
 
+        messages = [*messages, *ollama_tool_messages(exchanges)]
+        if followup:
+            messages.append({"role": "user", "content": followup})
         request: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -216,7 +226,7 @@ class OllamaLLMKit(BaseLLMAdapter):
         **kwargs: Any,
     ) -> LLMResponse:
         """Execute a chat request synchronously."""
-        client = self._make_client()
+        client = self._shared_client()
         request = self._build_request(
             prompt,
             user_message,
@@ -246,7 +256,7 @@ class OllamaLLMKit(BaseLLMAdapter):
         **kwargs: Any,
     ) -> LLMResponse:
         """Execute a chat request asynchronously."""
-        client = self._make_client(async_=True)
+        client = self._shared_client(async_=True)
         request = self._build_request(
             prompt,
             user_message,

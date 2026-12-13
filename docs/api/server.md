@@ -23,7 +23,8 @@
 ractogateway chat MODEL [MESSAGE] [--system TEXT] [--temperature T] [--max-tokens N]
                                   [--retries N] [--stream] [--json]
 ractogateway serve [--host H] [--port P] [--config FILE] [--model ALIAS=SPEC[,SPEC...]]
-                   [--only-aliases] [--api-key KEY] [--retries N] [--pii]
+                   [--only-aliases | --allow-any-model] [--allow-unauthenticated]
+                   [--api-key KEY] [--retries N] [--pii]
                    [--block-injection] [--prompt-caching] [--budget-usd-per-day USD]
 ractogateway providers
 ractogateway version

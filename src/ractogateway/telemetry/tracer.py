@@ -30,8 +30,8 @@ import time
 from typing import Any
 
 from ractogateway._model_caps import lookup_model
+from ractogateway.pricing import active_cost_table
 from ractogateway.telemetry._models import ModelPricing, SpanRecord
-from ractogateway.telemetry._pricing import DEFAULT_COST_TABLE
 
 
 def _require_otel_sdk() -> Any:
@@ -172,10 +172,7 @@ class RactoTracer:
         self._console = console
         self._in_memory = in_memory
         self._custom_exporter = custom_exporter
-        self._price_table: dict[str, ModelPricing] = {
-            **DEFAULT_COST_TABLE,
-            **(price_table or {}),
-        }
+        self._price_table: dict[str, ModelPricing] = active_cost_table(price_table)
         self._in_memory_exporter: _InMemoryExporter | None = (
             _InMemoryExporter() if in_memory else None
         )

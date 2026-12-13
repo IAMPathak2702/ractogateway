@@ -155,10 +155,22 @@ class TestRetryPolicy:
         for _ in range(50):
             assert 1.0 <= policy.delay_for(1) <= 2.0
 
-    def test_retry_after_wins_and_is_capped(self) -> None:
-        policy = RetryPolicy(max_delay=10)
+    def test_retry_after_is_honoured_up_to_max_retry_after(self) -> None:
+        """F-24: Retry-After is not clamped to max_delay; beyond the cap we fail fast."""
+        policy = RetryPolicy(max_delay=10, max_retry_after=90)
         assert policy.delay_for(1, RactoGatewayRateLimitError("x", retry_after=3)) == 3
-        assert policy.delay_for(1, RactoGatewayRateLimitError("x", retry_after=60)) == 10
+        assert policy.delay_for(1, RactoGatewayRateLimitError("x", retry_after=60)) == 60
+        too_long = RactoGatewayRateLimitError("x", retry_after=300)
+        assert policy.waits_too_long(too_long)
+        assert not policy.should_retry(1, too_long)
+
+    def test_409_and_425_not_retried_by_default(self) -> None:
+        from ractogateway.exceptions import RactoGatewayAPIError
+
+        policy = RetryPolicy()
+        assert not policy.is_retryable(RactoGatewayAPIError("x", status_code=409))
+        assert not policy.is_retryable(RactoGatewayAPIError("x", status_code=425))
+        assert policy.is_retryable(RactoGatewayAPIError("x", status_code=503))
 
     def test_retry_call_succeeds_after_transient_errors(self, sleeps: list[float]) -> None:
         attempts = iter([RactoGatewayRateLimitError("x"), RactoGatewayTimeoutError("y"), "ok"])
@@ -668,7 +680,7 @@ class TestGuardrails:
 
     def test_pii_rejects_unknown_entity(self) -> None:
         with pytest.raises(ValueError):
-            PIIRedactor(["PASSPORT"])
+            PIIRedactor(["NOT_AN_ENTITY"])
 
     @pytest.mark.parametrize(
         "text",

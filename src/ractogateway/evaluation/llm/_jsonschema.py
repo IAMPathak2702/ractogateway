@@ -65,6 +65,122 @@ def _resolve(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str,
     return node if isinstance(node, Mapping) else schema
 
 
+class _Ctx:
+    """Shared arguments for one validation walk."""
+
+    __slots__ = ("coerce", "root")
+
+    def __init__(self, coerce: bool, root: Mapping[str, Any]) -> None:
+        self.coerce = coerce
+        self.root = root
+
+    def sub(self, instance: Any, schema: Mapping[str, Any], path: str) -> list[str]:
+        return validate_json_schema(
+            instance, schema, coerce=self.coerce, path=path, root=self.root
+        )
+
+
+def _check_enum_const(
+    instance: Any, schema: Mapping[str, Any], path: str, coerce: bool
+) -> list[str]:
+    errors: list[str] = []
+    if "enum" in schema and instance not in schema["enum"]:
+        allowed = schema["enum"]
+        if not (coerce and str(instance).strip().lower() in {str(a).lower() for a in allowed}):
+            errors.append(f"{path}: {instance!r} is not one of {allowed!r}")
+    if "const" in schema and instance != schema["const"]:
+        errors.append(f"{path}: expected constant {schema['const']!r}")
+    return errors
+
+
+def _check_combinators(
+    instance: Any, schema: Mapping[str, Any], path: str, ctx: _Ctx
+) -> list[str]:
+    errors: list[str] = []
+    for key in ("allOf", "anyOf", "oneOf"):
+        subs = schema.get(key)
+        if not isinstance(subs, list):
+            continue
+        results = [ctx.sub(instance, s, path) for s in subs]
+        n_ok = sum(1 for r in results if not r)
+        if key == "allOf":
+            for r in results:
+                errors.extend(r)
+        elif key == "anyOf" and n_ok == 0:
+            errors.append(f"{path}: does not match any allowed schema")
+        elif key == "oneOf" and n_ok != 1:
+            errors.append(f"{path}: must match exactly one schema (matched {n_ok})")
+    return errors
+
+
+def _check_object(
+    instance: Mapping[str, Any], schema: Mapping[str, Any], path: str, ctx: _Ctx
+) -> list[str]:
+    props: Mapping[str, Any] = schema.get("properties") or {}
+    errors = [
+        f"{path}.{name}: required property missing"
+        for name in schema.get("required") or []
+        if name not in instance
+    ]
+    extra = schema.get("additionalProperties", True)
+    for name, value in instance.items():
+        sub_path = f"{path}.{name}"
+        if name in props:
+            errors.extend(ctx.sub(value, props[name], sub_path))
+        elif extra is False:
+            errors.append(f"{sub_path}: unexpected property")
+        elif isinstance(extra, Mapping):
+            errors.extend(ctx.sub(value, extra, sub_path))
+    return errors
+
+
+def _check_array(
+    instance: list[Any] | tuple[Any, ...], schema: Mapping[str, Any], path: str, ctx: _Ctx
+) -> list[str]:
+    errors: list[str] = []
+    items = schema.get("items")
+    if isinstance(items, Mapping):
+        for i, value in enumerate(instance):
+            errors.extend(ctx.sub(value, items, f"{path}[{i}]"))
+    if "minItems" in schema and len(instance) < schema["minItems"]:
+        errors.append(f"{path}: fewer than {schema['minItems']} items")
+    if "maxItems" in schema and len(instance) > schema["maxItems"]:
+        errors.append(f"{path}: more than {schema['maxItems']} items")
+    if schema.get("uniqueItems"):
+        seen = [repr(v) for v in instance]
+        if len(set(seen)) != len(seen):
+            errors.append(f"{path}: items are not unique")
+    return errors
+
+
+def _check_string(instance: str, schema: Mapping[str, Any], path: str) -> list[str]:
+    errors: list[str] = []
+    if "minLength" in schema and len(instance) < schema["minLength"]:
+        errors.append(f"{path}: shorter than {schema['minLength']}")
+    if "maxLength" in schema and len(instance) > schema["maxLength"]:
+        errors.append(f"{path}: longer than {schema['maxLength']}")
+    pattern = schema.get("pattern")
+    if isinstance(pattern, str) and re.search(pattern, instance) is None:
+        errors.append(f"{path}: does not match pattern {pattern!r}")
+    return errors
+
+
+def _check_number(instance: Any, schema: Mapping[str, Any], path: str) -> list[str]:
+    num = _as_number(instance)
+    checks: tuple[tuple[str, Callable[[float], bool], str], ...] = (
+        ("minimum", lambda b: num < b, "<"),
+        ("maximum", lambda b: num > b, ">"),
+        ("exclusiveMinimum", lambda b: num <= b, "<="),
+        ("exclusiveMaximum", lambda b: num >= b, ">="),
+    )
+    errors: list[str] = []
+    for key, bad, op in checks:
+        bound = schema.get(key)
+        if isinstance(bound, (int, float)) and not isinstance(bound, bool) and bad(bound):
+            errors.append(f"{path}: {num} {op} {key} {bound}")
+    return errors
+
+
 def validate_json_schema(
     instance: Any,
     schema: Mapping[str, Any],
@@ -76,9 +192,8 @@ def validate_json_schema(
     """Return a list of human-readable errors (empty list = valid)."""
     root = root if root is not None else schema
     schema = _resolve(schema, root)
-    errors: list[str] = []
     if instance is None and schema.get("nullable"):
-        return errors
+        return []
 
     typ = schema.get("type")
     if typ is not None:
@@ -86,87 +201,17 @@ def validate_json_schema(
         if not any(_type_ok(instance, t, coerce) for t in types):
             return [f"{path}: expected {'/'.join(types)}, got {type(instance).__name__}"]
 
-    if "enum" in schema and instance not in schema["enum"]:
-        allowed = schema["enum"]
-        if not (coerce and str(instance).strip().lower() in {str(a).lower() for a in allowed}):
-            errors.append(f"{path}: {instance!r} is not one of {allowed!r}")
-    if "const" in schema and instance != schema["const"]:
-        errors.append(f"{path}: expected constant {schema['const']!r}")
-
-    for key in ("allOf", "anyOf", "oneOf"):
-        subs = schema.get(key)
-        if not isinstance(subs, list):
-            continue
-        results = [
-            validate_json_schema(instance, s, coerce=coerce, path=path, root=root) for s in subs
-        ]
-        n_ok = sum(1 for r in results if not r)
-        if key == "allOf":
-            for r in results:
-                errors.extend(r)
-        elif key == "anyOf" and n_ok == 0:
-            errors.append(f"{path}: does not match any allowed schema")
-        elif key == "oneOf" and n_ok != 1:
-            errors.append(f"{path}: must match exactly one schema (matched {n_ok})")
-
+    ctx = _Ctx(coerce, root)
+    errors = _check_enum_const(instance, schema, path, coerce)
+    errors += _check_combinators(instance, schema, path, ctx)
     if isinstance(instance, Mapping):
-        props: Mapping[str, Any] = schema.get("properties") or {}
-        for name in schema.get("required") or []:
-            if name not in instance:
-                errors.append(f"{path}.{name}: required property missing")
-        extra = schema.get("additionalProperties", True)
-        for name, value in instance.items():
-            sub_path = f"{path}.{name}"
-            if name in props:
-                errors.extend(
-                    validate_json_schema(
-                        value, props[name], coerce=coerce, path=sub_path, root=root
-                    )
-                )
-            elif extra is False:
-                errors.append(f"{sub_path}: unexpected property")
-            elif isinstance(extra, Mapping):
-                errors.extend(
-                    validate_json_schema(value, extra, coerce=coerce, path=sub_path, root=root)
-                )
+        errors += _check_object(instance, schema, path, ctx)
     elif isinstance(instance, (list, tuple)):
-        items = schema.get("items")
-        if isinstance(items, Mapping):
-            for i, value in enumerate(instance):
-                errors.extend(
-                    validate_json_schema(
-                        value, items, coerce=coerce, path=f"{path}[{i}]", root=root
-                    )
-                )
-        if "minItems" in schema and len(instance) < schema["minItems"]:
-            errors.append(f"{path}: fewer than {schema['minItems']} items")
-        if "maxItems" in schema and len(instance) > schema["maxItems"]:
-            errors.append(f"{path}: more than {schema['maxItems']} items")
-        if schema.get("uniqueItems"):
-            seen = [repr(v) for v in instance]
-            if len(set(seen)) != len(seen):
-                errors.append(f"{path}: items are not unique")
+        errors += _check_array(instance, schema, path, ctx)
     elif isinstance(instance, str):
-        if "minLength" in schema and len(instance) < schema["minLength"]:
-            errors.append(f"{path}: shorter than {schema['minLength']}")
-        if "maxLength" in schema and len(instance) > schema["maxLength"]:
-            errors.append(f"{path}: longer than {schema['maxLength']}")
-        pattern = schema.get("pattern")
-        if isinstance(pattern, str) and re.search(pattern, instance) is None:
-            errors.append(f"{path}: does not match pattern {pattern!r}")
-
+        errors += _check_string(instance, schema, path)
     if _is_number(instance, coerce) and not isinstance(instance, bool):
-        num = _as_number(instance)
-        checks: tuple[tuple[str, Callable[[float], bool], str], ...] = (
-            ("minimum", lambda b: num < b, "<"),
-            ("maximum", lambda b: num > b, ">"),
-            ("exclusiveMinimum", lambda b: num <= b, "<="),
-            ("exclusiveMaximum", lambda b: num >= b, ">="),
-        )
-        for key, bad, op in checks:
-            bound = schema.get(key)
-            if isinstance(bound, (int, float)) and not isinstance(bound, bool) and bad(bound):
-                errors.append(f"{path}: {num} {op} {key} {bound}")
+        errors += _check_number(instance, schema, path)
     return errors
 
 

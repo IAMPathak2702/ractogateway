@@ -74,7 +74,9 @@ pipeline = SQLAnalystPipeline(
 
 `SQLAnalystPipeline` includes controls designed for production access patterns:
 
-- `force_read_only=True` blocks non-SELECT SQL
+- `force_read_only=True` blocks non-SELECT SQL (parsed with sqlglot for the engine's
+  dialect: no catalogs, introspection functions, recursive CTEs or cartesian joins)
+- `statement_timeout_s=30` sets a database-side deadline for the generated query
 - `allowed_tables=[...]` hides all other tables from the LLM
 - `blocked_columns=[...]` removes sensitive columns from schema context
 - `mask_columns=[...]` masks values in returned rows and answer context

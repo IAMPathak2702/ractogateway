@@ -225,8 +225,15 @@ client.chat.completions.create(model="smart", messages=[{"role": "user", "conten
 | `GET /health` | Liveness probe (no auth) |
 
 - An alias with several comma-separated models is a fallback chain.
-- `--only-aliases` rejects model names that are not configured aliases.
-  Without it, any `provider/model` string is accepted.
+- Only configured aliases are accepted by default (`allow_any_model: false`).
+  `--allow-any-model` also accepts any `provider/model` string.
+- With `--api-key`, the client identity used for budgets comes from the key;
+  the request body's `user` field cannot change it.
+- Bodies over `max_body_bytes` (1 MB) get 413; non-streaming requests time out
+  after `request_timeout_s` (300 s) with 504; `max_requests_per_minute` adds a
+  per-client request limit.
+- Upstream (5xx) errors return a generic message, so provider error text does
+  not reach clients.
 - Responses add `ractogateway.cost_usd` beside the standard fields.
 - Upstream errors map to OpenAI error codes: 429 for rate limits and budgets,
   400 for guardrail blocks, 404 for unknown models, 502 when every provider

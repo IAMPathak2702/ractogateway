@@ -26,6 +26,14 @@ read-only transaction:
    `query_to_xml`, `pg_sleep`, `load_file`, …) are rejected. The query is analysed
    twice, once with standard SQL string rules and once with MySQL backslash escapes,
    so a payload that hides inside a string for one dialect is still seen by the other.
+   **Since 0.4.2**, when `sqlglot` is installed (it ships with the `pipelines-sql`
+   extras) the query is also parsed for the engine's dialect and checked on the
+   syntax tree: no write/DDL node anywhere (`SELECT … INTO`, data-modifying CTEs),
+   no system catalogs (`pg_catalog`, `information_schema`, `pg_*`, `sqlite_master`),
+   no introspection functions (`version()`, `current_setting()`, `pg_*()`, `lo_*()`),
+   no `WITH RECURSIVE` unless `allow_recursive_sql=True`, and at most one join
+   without `ON`/`USING`. Parsing also removes the keyword-denylist false positives,
+   so `SELECT REPLACE(name, …)` or a column named `comment` / `release` / `lock` works.
 2. **Access policy** (`SQLAccessPolicy`): `allowed_tables`, `blocked_columns` and
    `mask_columns` are enforced on the SQL itself, not only on the schema shown to the
    model. Blocked columns are stripped from `SELECT *` results. Masked columns can't
@@ -34,6 +42,9 @@ read-only transaction:
    MariaDB `START TRANSACTION READ ONLY`, SQLite `PRAGMA query_only`.
 4. **Row cap**: `max_rows` is enforced client-side with `fetchmany`, even if the
    query has its own `LIMIT` in a subquery, string or comment.
+5. **Statement timeout** (0.4.2): `statement_timeout_s=30` by default. PostgreSQL
+   `SET LOCAL statement_timeout`, MySQL `MAX_EXECUTION_TIME`, SQLite a progress
+   handler that aborts the query. `None` disables it.
 
 ```python
 from ractogateway.pipelines import SQLAnalystPipeline
@@ -45,6 +56,7 @@ pipeline = SQLAnalystPipeline(
     mask_columns=["email"],
     max_rows=5_000,
     force_read_only=True,      # default
+    statement_timeout_s=30,    # default; database-side deadline
 )
 ```
 
@@ -147,11 +159,17 @@ app = server.get_asgi_app(auth_token="s3cret", allowed_hosts=["mcp.example.com"]
 `ractogateway serve` spends your provider credits on behalf of whoever can
 reach it.
 
-- It binds `127.0.0.1` by default. Binding another address without
-  `--api-key` prints a warning; always set keys for shared deployments.
-- API keys are compared in constant time.
-- Use `--only-aliases` (`allow_any_model: false`) to stop clients from
-  requesting arbitrary, possibly expensive, models.
+- It binds `127.0.0.1` by default. It **refuses** to bind another address
+  without `--api-key`, unless you pass `--allow-unauthenticated` (for a proxy
+  that enforces auth itself).
+- API keys are compared in constant time. With keys set, a client's identity
+  (for budgets and rate limits) is derived from its key, never from the
+  request body.
+- Only configured aliases are served by default (`allow_any_model: false`), so
+  clients cannot request arbitrary, possibly expensive, models.
+- Request bodies are capped (`max_body_bytes`), non-streaming requests have a
+  deadline (`request_timeout_s`) and `max_requests_per_minute` limits each
+  client. Upstream error text is not returned to clients.
 - Remote image URLs are refused, so clients cannot make the server fetch
   internal addresses (SSRF). Images must be base64 `data:` URLs.
 - Combine `--budget-usd-per-day`, `--pii` and `--block-injection` for

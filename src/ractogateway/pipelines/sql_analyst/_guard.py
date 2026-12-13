@@ -9,7 +9,16 @@ schema shown to the LLM, which a prompt-injected model can ignore):
 * :class:`SQLAccessPolicy` — best-effort table and column RBAC
   (``allowed_tables`` / ``blocked_columns`` / ``mask_columns``).
 
-These are lexical checks — they are defence in depth. The authoritative
+When sqlglot is installed (``pipelines-sql`` extra) :class:`ReadOnlySQLGuard`
+first parses the SQL for the target dialect (:mod:`._ast_guard`): query shape,
+write/DDL nodes, system catalogs, introspection functions, recursive CTEs and
+cartesian joins are checked on the syntax tree, and the keyword denylist (which
+rejects ordinary queries such as ``SELECT REPLACE(name, ...)`` or a column named
+``comment``) is skipped.  The lexical statement-count, first-keyword and
+dangerous-function checks always run.  Without sqlglot, or if it cannot parse
+the SQL, the stricter lexical denylist applies.
+
+These are defence in depth. The authoritative
 control is always a least-privilege, read-only database role (and views for
 column-level restrictions). The pipeline additionally opens a read-only
 transaction where the dialect supports it.
@@ -20,6 +29,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
+from ractogateway.pipelines.sql_analyst._ast_guard import check_sql_ast
 from ractogateway.pipelines.sql_analyst._models import ReadOnlyViolationError
 
 # ---------------------------------------------------------------------------
@@ -134,17 +144,40 @@ class ReadOnlySQLGuard:
     """
 
     @staticmethod
-    def check(sql: str) -> None:
-        """Raise :exc:`ReadOnlyViolationError` unless *sql* is one read-only query."""
+    def check(
+        sql: str,
+        *,
+        dialect: str | None = None,
+        allow_recursive: bool = False,
+        max_unconditioned_joins: int = 1,
+    ) -> None:
+        """Raise :exc:`ReadOnlyViolationError` unless *sql* is one read-only query.
+
+        Parameters
+        ----------
+        dialect:
+            sqlglot dialect (``"postgres"``, ``"mysql"``, ``"sqlite"`` ...) for
+            the parser-based checks; ``None`` = generic SQL.
+        allow_recursive:
+            Permit ``WITH RECURSIVE`` (parser mode only).
+        max_unconditioned_joins:
+            Joins without ``ON`` / ``USING`` allowed (parser mode only).
+        """
         if not isinstance(sql, str) or not sql.strip():
             raise ReadOnlyViolationError("Generated SQL is empty.")
         if "\x00" in sql:
             raise ReadOnlyViolationError("Generated SQL contains a NUL byte.")
+        parsed_ok = check_sql_ast(
+            sql,
+            dialect=dialect,
+            allow_recursive=allow_recursive,
+            max_unconditioned_joins=max_unconditioned_joins,
+        )
         for stripped in _lexings(sql):
-            ReadOnlySQLGuard._check_lexed(stripped)
+            ReadOnlySQLGuard._check_lexed(stripped, keyword_check=not parsed_ok)
 
     @staticmethod
-    def _check_lexed(stripped: str) -> None:
+    def _check_lexed(stripped: str, *, keyword_check: bool = True) -> None:
         statements = [s for s in stripped.split(";") if s.strip()]
         if len(statements) != 1:
             raise ReadOnlyViolationError(
@@ -159,7 +192,7 @@ class ReadOnlySQLGuard:
                 f"Generated SQL must start with SELECT/WITH/VALUES, got {word!r}."
             )
 
-        match = _WRITE_PATTERN.search(stripped)
+        match = _WRITE_PATTERN.search(stripped) if keyword_check else None
         if match:
             raise ReadOnlyViolationError(
                 f"Generated SQL contains a disallowed write operation: "

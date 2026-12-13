@@ -384,7 +384,7 @@ class TestCli:
 
         captured: dict[str, Any] = {}
 
-        def fake_serve(cfg: GatewayServerConfig, *, host: str, port: int) -> None:
+        def fake_serve(cfg: GatewayServerConfig, *, host: str, port: int, **_: Any) -> None:
             captured.update(cfg=cfg, host=host, port=port)
 
         monkeypatch.setattr(server_pkg, "serve", fake_serve)
@@ -410,3 +410,75 @@ class TestCli:
         assert cfg.api_keys == ["k1"]
         assert cfg.pii_redaction and not cfg.allow_any_model
         assert captured["port"] == 9000
+
+
+# ---------------------------------------------------------------------------
+# Audit F-09 / F-25: secure defaults, identity, limits, error hygiene
+# ---------------------------------------------------------------------------
+
+
+class TestServerHardening:
+    def test_f09_any_model_off_by_default(self) -> None:
+        assert GatewayServerConfig().allow_any_model is False
+        client = TestClient(create_app(GatewayServerConfig(), kits={"echo": EchoKit()}))
+        response = client.post("/v1/chat/completions", json=_chat_body(model="openai/gpt-5.5"))
+        assert response.status_code == 404
+
+    def test_f09_identity_comes_from_key_not_body(self) -> None:
+        # $0.001 per call, $0.0015 budget: the 3rd call by the same key must be refused
+        # even though the body claims a different 'user' each time.
+        client = _client(api_keys=["k1"], budget_usd_per_day=0.0015)
+        headers = {"Authorization": "Bearer k1"}
+        codes = [
+            client.post(
+                "/v1/chat/completions", json=_chat_body(user=f"rotating-{i}"), headers=headers
+            ).status_code
+            for i in range(3)
+        ]
+        assert codes[:2] == [200, 200]
+        assert codes[2] == 429
+
+    def test_f09_body_size_limit(self) -> None:
+        client = _client(max_body_bytes=200)
+        big = _chat_body(messages=[{"role": "user", "content": "x" * 500}])
+        response = client.post("/v1/chat/completions", json=big)
+        assert response.status_code == 413
+
+    def test_f09_request_rate_limit(self) -> None:
+        client = _client(max_requests_per_minute=2)
+        codes = [
+            client.post("/v1/chat/completions", json=_chat_body()).status_code for _ in range(3)
+        ]
+        assert codes == [200, 200, 429]
+
+    def test_f09_serve_refuses_public_bind_without_keys(self) -> None:
+        from ractogateway.server import serve
+
+        with pytest.raises(ValueError, match="without api_keys"):
+            serve(GatewayServerConfig(), host="0.0.0.0", port=1)  # noqa: S104
+
+    def test_f25_dimensions_must_be_positive_int(self) -> None:
+        response = _client().post(
+            "/v1/embeddings", json={"model": "echo", "input": "a", "dimensions": "abc"}
+        )
+        assert response.status_code == 400
+
+    def test_f25_kit_without_embeddings_is_400_not_masked_bug(self) -> None:
+        class ChatOnly:
+            provider = "x"
+
+            async def achat(self, config: ChatConfig) -> LLMResponse:
+                return LLMResponse(content="hi")
+
+        client = TestClient(create_app(GatewayServerConfig(), kits={"c": ChatOnly()}))
+        response = client.post("/v1/embeddings", json={"model": "c", "input": "a"})
+        assert response.status_code == 400
+        assert "does not support embeddings" in response.json()["error"]["message"]
+
+    def test_f25_upstream_error_text_not_leaked(self) -> None:
+        from ractogateway.exceptions import RactoGatewayAPIError
+
+        kit = EchoKit(fail=RactoGatewayAPIError("secret upstream detail sk-123", status_code=503))
+        response = _client(kit).post("/v1/chat/completions", json=_chat_body())
+        assert response.status_code == 502
+        assert "secret" not in response.text

@@ -5,6 +5,6 @@ Provides a ``ToolRegistry`` that accepts standard Python functions (via a
 provider-specific tool/function-calling schemas.
 """
 
-from ractogateway.tools.registry import ToolRegistry, ToolSchema, tool
+from ractogateway.tools.registry import ToolArgumentError, ToolRegistry, ToolSchema, tool
 
-__all__ = ["ToolRegistry", "ToolSchema", "tool"]
+__all__ = ["ToolArgumentError", "ToolRegistry", "ToolSchema", "tool"]

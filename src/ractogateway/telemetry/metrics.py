@@ -39,8 +39,8 @@ import threading
 from typing import Any
 
 from ractogateway._model_caps import lookup_model
+from ractogateway.pricing import active_cost_table
 from ractogateway.telemetry._models import ModelPricing
-from ractogateway.telemetry._pricing import DEFAULT_COST_TABLE
 
 
 def _require_prometheus() -> Any:
@@ -80,10 +80,7 @@ class GatewayMetricsMiddleware:
         price_table: dict[str, ModelPricing] | None = None,
         registry: Any | None = None,
     ) -> None:
-        self._price_table: dict[str, ModelPricing] = {
-            **DEFAULT_COST_TABLE,
-            **(price_table or {}),
-        }
+        self._price_table: dict[str, ModelPricing] = active_cost_table(price_table)
         self._registry = registry
         self._lock: threading.Lock = threading.Lock()
         self._metrics: dict[str, Any] = self._build_metrics()

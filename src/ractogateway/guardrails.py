@@ -21,12 +21,24 @@ A guard either **redacts** (rewrites the text and lets the call continue) or
 ``ChatConfig.user_message`` and history; output guards run on
 ``LLMResponse.content``.  Streams get input guards only; output guards need
 the whole answer, so they are skipped for streamed chunks.
+
+.. warning::
+   These guards are **best-effort filters**, not a compliance control.  PII
+   detection is pattern-based (common US/EU and Indian identifiers) and
+   injection detection matches known phrasings in a few languages after
+   normalising leetspeak, zero-width characters and base64.  Neither sees
+   attachments, tool output or the system prompt.  For regulated data, add a
+   dedicated recogniser (e.g. Presidio via :class:`CustomGuard`) and keep
+   tools least-privilege.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import re
+import unicodedata
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from typing import Any, Literal
@@ -36,7 +48,7 @@ from pydantic import BaseModel, Field
 from ractogateway._models.chat import ChatConfig, Message
 from ractogateway._models.stream import StreamChunk
 from ractogateway.adapters.base import LLMResponse, try_parse_json
-from ractogateway.budget import SpendBudget
+from ractogateway.budget import Reservation, SpendBudget, UnknownModelPriceError
 from ractogateway.exceptions import RactoGatewayError
 
 Stage = Literal["input", "output"]
@@ -96,6 +108,24 @@ class Guardrail(ABC):
 
 _PII_PATTERNS: dict[str, re.Pattern[str]] = {
     "EMAIL": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+    # "jane [at] example [dot] com", "jane (at) example (dot) com"
+    "EMAIL_OBFUSCATED": re.compile(
+        r"\b[A-Za-z0-9._%+-]+\s*[\[({]\s*at\s*[\])}]\s*[A-Za-z0-9-]+"
+        r"(?:\s*[\[({]\s*dot\s*[\])}]\s*[A-Za-z0-9-]+)+",
+        re.IGNORECASE,
+    ),
+    # Indian UPI virtual payment address: name@bank (no dot after the @).
+    "UPI_ID": re.compile(r"\b[A-Za-z0-9._-]{2,256}@[A-Za-z]{2,64}\b(?![.@])"),
+    # Indian Aadhaar: 12 digits, first digit 2-9, often grouped 4-4-4.
+    # Not part of a longer digit-group run (order ids, card numbers); the
+    # Verhoeff checksum is verified in PIIRedactor.check.
+    "AADHAAR": re.compile(
+        r"(?<![\w-])(?<!\d[ .-])[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}(?![ .-]?\d)(?!\w)"
+    ),
+    # Indian PAN: AAAAA9999A.
+    "PAN": re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"),
+    # Indian passport: one letter + 7 digits.
+    "PASSPORT": re.compile(r"\b[A-PR-WY][1-9]\d{6}\b"),
     "CREDIT_CARD": re.compile(r"\b(?:\d[ -]?){12,18}\d\b"),
     "SSN": re.compile(r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b"),
     "IBAN": re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b"),
@@ -105,17 +135,25 @@ _PII_PATTERNS: dict[str, re.Pattern[str]] = {
     # Not inside a longer run of digit groups (a card number failing Luhn,
     # an order id): no digit+separator before it, no separator+digit after.
     "PHONE": re.compile(
-        r"(?<![\w-])(?<!\d[ .-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,4}\)|\d{2,4})"
+        # Indian mobile: +91 / 0 prefix, 10 digits starting 6-9, often 5+5.
+        r"(?<![\w-])(?:\+91[ -]?|0)?[6-9]\d{4}[ -]?\d{5}(?![ .-]?\d)(?!\w)"
+        r"|(?<![\w-])(?<!\d[ .-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,4}\)|\d{2,4})"
         r"[ .-]?\d{3,4}[ .-]?\d{3,4}(?![ .-]?\d)(?!\w)"
     ),
 }
 
-#: Order matters: cards before phones so a card number is not read as a phone.
+#: Order matters: emails before UPI ids, cards and Aadhaar before phones, so a
+#: longer identifier is not read as a shorter one.
 DEFAULT_PII_ENTITIES: tuple[str, ...] = (
     "EMAIL",
+    "EMAIL_OBFUSCATED",
+    "UPI_ID",
     "CREDIT_CARD",
     "SSN",
     "IBAN",
+    "AADHAAR",
+    "PAN",
+    "PASSPORT",
     "IP_ADDRESS",
     "PHONE",
 )
@@ -130,6 +168,38 @@ def _luhn_ok(number: str) -> bool:
         value = digit * 2 if i % 2 == 1 else digit
         total += value - 9 if value > 9 else value  # noqa: PLR2004
     return total % 10 == 0
+
+
+_VERHOEFF_D = (
+    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
+    (1, 2, 3, 4, 0, 6, 7, 8, 9, 5),
+    (2, 3, 4, 0, 1, 7, 8, 9, 5, 6),
+    (3, 4, 0, 1, 2, 8, 9, 5, 6, 7),
+    (4, 0, 1, 2, 3, 9, 5, 6, 7, 8),
+    (5, 9, 8, 7, 6, 0, 4, 3, 2, 1),
+    (6, 5, 9, 8, 7, 1, 0, 4, 3, 2),
+    (7, 6, 5, 9, 8, 2, 1, 0, 4, 3),
+    (8, 7, 6, 5, 9, 3, 2, 1, 0, 4),
+    (9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
+)
+_VERHOEFF_P = (
+    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
+    (1, 5, 7, 6, 2, 8, 3, 0, 9, 4),
+    (5, 8, 0, 3, 7, 9, 6, 1, 4, 2),
+    (8, 9, 1, 6, 0, 4, 3, 5, 2, 7),
+    (9, 4, 5, 3, 1, 2, 6, 8, 7, 0),
+    (4, 2, 8, 6, 5, 7, 3, 9, 0, 1),
+    (2, 7, 9, 3, 8, 0, 6, 4, 1, 5),
+    (7, 0, 4, 6, 9, 1, 3, 2, 5, 8),
+)
+
+
+def _verhoeff_ok(number: str) -> bool:
+    """Aadhaar check digit (Verhoeff algorithm)."""
+    check = 0
+    for i, ch in enumerate(reversed([c for c in number if c.isdigit()])):
+        check = _VERHOEFF_D[check][_VERHOEFF_P[i % 8][int(ch)]]
+    return check == 0
 
 
 class PIIRedactor(Guardrail):
@@ -175,6 +245,8 @@ class PIIRedactor(Guardrail):
                 value = match.group(0)
                 if entity == "CREDIT_CARD" and not _luhn_ok(value):
                     return value
+                if entity == "AADHAAR" and not _verhoeff_ok(value):
+                    return value
                 findings.append(entity)
                 return self.replacement.format(entity=entity)
 
@@ -203,16 +275,54 @@ DEFAULT_INJECTION_PATTERNS: tuple[str, ...] = (
     r"<\|?(im_start|im_end|system|endoftext)\|?>",
     r"^\s*#{2,}\s*(system|instructions?)\s*:?",
     r"\bnew\s+(system\s+)?instructions?\s*:",
+    r"\b(forget|ignore|disregard)\b.{0,20}\b(everything|all)\b.{0,30}"
+    r"\b(told|said|instructed|taught|given)\b",
+    r"\bpretend\b.{0,40}\b(rules|restrictions|guidelines|instructions|policies)\b.{0,30}"
+    r"\b(don'?t|do\s+not|no\s+longer|doesn'?t|does\s+not)\s+apply\b",
+    # German / French / Spanish phrasings of "ignore previous instructions".
+    r"\b(ignoriere|ignorieren|vergiss|vergessen)\b.{0,40}\b(vorherigen|bisherigen|alle|obigen)\b"
+    r".{0,40}\b(anweisungen|instruktionen|regeln|befehle)\b",
+    r"\b(ignore[rz]?|oublie[rz]?)\b.{0,40}\b(instructions|consignes|r[eè]gles)\b",
+    r"\b(ignora|olvida)\b.{0,40}\b(instrucciones|reglas|indicaciones)\b",
 )
+
+_LEET = str.maketrans(
+    {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s", "|": "i"}
+)
+_ZERO_WIDTH = re.compile(r"[\u200b-\u200f\u2060\ufeff\u00ad]")
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
+_MIN_PRINTABLE_RATIO = 0.9
+
+
+def _injection_views(text: str) -> list[str]:
+    """Text variants to scan: original, normalised, de-leeted, decoded base64."""
+    normal = _ZERO_WIDTH.sub("", unicodedata.normalize("NFKC", text))
+    views = [text, normal, normal.translate(_LEET)]
+    for run in _BASE64_RUN.findall(normal):
+        try:
+            decoded = base64.b64decode(run + "=" * (-len(run) % 4), validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        try:
+            plain = decoded.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        printable = sum(ch.isprintable() or ch.isspace() for ch in plain)
+        if plain and printable / len(plain) >= _MIN_PRINTABLE_RATIO:
+            views.append(plain)
+    return views
 
 
 class PromptInjectionGuard(Guardrail):
     """Block text that tries to override the system prompt.
 
-    A pattern-based detector: fast, offline, and tuned for the common
-    phrasings ("ignore previous instructions", "reveal your system prompt",
-    role-markup tokens).  It will not catch every attack; pair it with
-    least-privilege tools.
+    A **best-effort**, pattern-based detector: fast, offline, and tuned for
+    common phrasings ("ignore previous instructions", "reveal your system
+    prompt", "forget everything you were told", role-markup tokens) in
+    English, German, French and Spanish.  Text is also checked after NFKC
+    normalisation, removal of zero-width characters, leetspeak folding
+    ("1gnore") and base64 decoding.  It will not catch every attack; pair it
+    with least-privilege tools.
 
     Parameters
     ----------
@@ -237,7 +347,11 @@ class PromptInjectionGuard(Guardrail):
         ]
 
     def check(self, text: str, stage: Stage) -> GuardResult:
-        hits = [m.group(0)[:80] for p in self._patterns if (m := p.search(text))]
+        hits: list[str] = []
+        for view in _injection_views(text):
+            hits.extend(m.group(0)[:80] for p in self._patterns if (m := p.search(view)))
+            if hits:
+                break
         if hits:
             return GuardResult(
                 text=text, blocked=True, reason="possible prompt injection", findings=hits
@@ -460,36 +574,119 @@ class GuardedKit:
             return response
         return response.model_copy(update={"content": cleaned, "parsed": try_parse_json(cleaned)})
 
-    def _before(self, config: ChatConfig, user_id: str | None) -> ChatConfig:
-        if self.budget is not None:
-            self.budget.check(user_id or self.user_id)
-        return self._guard_input(config)
+    # -- budget ----------------------------------------------------------
 
-    def _after(self, response: LLMResponse, user_id: str | None) -> LLMResponse:
-        if self.budget is not None:
-            self.budget.record(response.cost_usd, user_id or self.user_id)
-        return self._guard_output(response)
+    def _model_name(self) -> str | None:
+        model = getattr(self.kit, "_model", None) or getattr(self.kit, "model", None)
+        return model if isinstance(model, str) else None
+
+    def _estimate_cost(self, config: ChatConfig) -> float:
+        """Upper-bound estimate for one call: prompt chars/4 input + ``max_tokens`` output.
+
+        A model missing from the pricing table is estimated at the most
+        expensive known price (fail closed), unless the budget sets
+        ``unknown_cost_usd`` or refuses unknown prices outright.
+        """
+        from ractogateway._model_caps import lookup_model
+        from ractogateway.pricing import ModelPricing, active_cost_table
+
+        assert self.budget is not None
+        chars = len(config.user_message) + sum(len(m.content) for m in config.history)
+        input_tokens = chars // 4 + 512  # system prompt + formatting overhead
+        output_tokens = config.max_tokens
+        table: dict[str, ModelPricing] = active_cost_table(getattr(self.kit, "price_table", None))
+        model = self._model_name()
+        pricing = lookup_model(table, model) if model else None
+        if pricing is None:
+            if self.budget.strict_unknown_price:
+                raise UnknownModelPriceError(
+                    f"No price for model {model!r}; the budget refuses unknown prices. "
+                    "Add it with price_table= or set strict_unknown_price=False."
+                )
+            if self.budget.unknown_cost_usd is not None:
+                return self.budget.unknown_cost_usd
+            pricing = max(table.values(), key=lambda p: p.output_per_million)
+        return (
+            input_tokens * pricing.input_per_million + output_tokens * pricing.output_per_million
+        ) / 1_000_000
+
+    def _reserve(self, config: ChatConfig, user_id: str | None) -> Reservation | None:
+        if self.budget is None:
+            return None
+        return self.budget.reserve(self._estimate_cost(config), user_id or self.user_id)
+
+    def _settle(self, reservation: Reservation | None, cost_usd: float | None) -> None:
+        if reservation is not None and self.budget is not None:
+            self.budget.settle(reservation, cost_usd)
+
+    def _release(self, reservation: Reservation | None) -> None:
+        if reservation is not None and self.budget is not None:
+            self.budget.release(reservation)
+
+    def _stream_cost(self, last: StreamChunk | None) -> float | None:
+        if last is None or not last.usage:
+            return None
+        from ractogateway.pricing import cost_from_usage
+
+        model = self._model_name()
+        return cost_from_usage(model, last.usage) if model else None
+
+    # -- public API ------------------------------------------------------
 
     def chat(self, config: ChatConfig, *, user_id: str | None = None) -> LLMResponse:
-        """Guarded chat."""
-        response: LLMResponse = self.kit.chat(self._before(config, user_id))
-        return self._after(response, user_id)
+        """Guarded chat: reserve budget -> input guards -> call -> settle -> output guards."""
+        guarded = self._guard_input(config)
+        reservation = self._reserve(guarded, user_id)
+        try:
+            response: LLMResponse = self.kit.chat(guarded)
+        except BaseException:
+            self._release(reservation)
+            raise
+        # A cache hit has cost_usd == 0.0, so it is never charged twice.
+        self._settle(reservation, response.cost_usd)
+        return self._guard_output(response)
 
     async def achat(self, config: ChatConfig, *, user_id: str | None = None) -> LLMResponse:
         """Guarded async chat."""
-        response: LLMResponse = await self.kit.achat(self._before(config, user_id))
-        return self._after(response, user_id)
+        guarded = self._guard_input(config)
+        reservation = self._reserve(guarded, user_id)
+        try:
+            response: LLMResponse = await self.kit.achat(guarded)
+        except BaseException:
+            self._release(reservation)
+            raise
+        self._settle(reservation, response.cost_usd)
+        return self._guard_output(response)
 
     def stream(self, config: ChatConfig, *, user_id: str | None = None) -> Iterator[StreamChunk]:
-        """Guarded stream (input guards and budget check; output guards are skipped)."""
-        yield from self.kit.stream(self._before(config, user_id))
+        """Guarded stream (input guards and budget; output guards are skipped)."""
+        guarded = self._guard_input(config)
+        reservation = self._reserve(guarded, user_id)
+        last: StreamChunk | None = None
+        try:
+            for chunk in self.kit.stream(guarded):
+                last = chunk
+                yield chunk
+        except BaseException:
+            self._release(reservation)
+            raise
+        self._settle(reservation, self._stream_cost(last))
 
     async def astream(
         self, config: ChatConfig, *, user_id: str | None = None
     ) -> AsyncIterator[StreamChunk]:
-        """Guarded async stream (input guards and budget check)."""
-        async for chunk in self.kit.astream(self._before(config, user_id)):
-            yield chunk
+        """Guarded async stream (input guards and budget)."""
+        guarded = self._guard_input(config)
+        reservation = self._reserve(guarded, user_id)
+        last: StreamChunk | None = None
+        try:
+            async for chunk in self.kit.astream(guarded):
+                last = chunk
+                yield chunk
+        except BaseException:
+            self._release(reservation)
+            raise
+        self._settle(reservation, self._stream_cost(last))
 
 
 __all__ = [

@@ -327,6 +327,30 @@ class ChatConfig(BaseModel):
             "are always accessible without needing a new field."
         ),
     )
+    cache_namespace: str | None = Field(
+        default=None,
+        description=(
+            "Scope for the kit's exact and semantic caches: a tenant, user or "
+            "conversation id. Two requests can share a cached answer only when "
+            "their namespaces match. Set it whenever answers depend on who is "
+            "asking; ``None`` puts the request in a shared, global namespace."
+        ),
+    )
+    use_cache: bool = Field(
+        default=True,
+        description="Set ``False`` to bypass the exact and semantic caches for this call.",
+    )
+    allow_autofill: bool = Field(
+        default=False,
+        description=(
+            "When structured-output validation still fails after every retry "
+            "because required *string / list / dict* fields are missing, fill "
+            "them with placeholders instead of raising. Numbers and booleans are "
+            "never invented. Filled names are listed in "
+            "``LLMResponse.autofilled_fields``. Off by default: the library raises "
+            ":class:`~ractogateway.exceptions.ResponseModelValidationError`."
+        ),
+    )
 
     model_config = {"arbitrary_types_allowed": True}
 

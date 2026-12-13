@@ -16,8 +16,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, ClassVar
 
-import numpy as np
 import pytest
+
+np = pytest.importorskip("numpy")
 
 from ractogateway.rag.embedders import (
     MULTILINGUAL_EMBEDDERS,

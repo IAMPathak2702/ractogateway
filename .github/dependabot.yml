@@ -1,0 +1,15 @@
+# Weekly dependency update PRs (audit 7.2, risk R8: wide dependency surface).
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      provider-sdks:
+        patterns: ["openai", "anthropic", "google-genai", "boto3", "ollama", "huggingface_hub"]
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

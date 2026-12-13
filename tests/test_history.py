@@ -161,6 +161,11 @@ class TestAnthropicHistoryInMessages:
 
 
 class TestBuildGoogleContents:
+    @pytest.fixture(autouse=True)
+    def _needs_google_genai(self) -> None:
+        # Optional dependency: skip (not fail) when the google extra is absent.
+        pytest.importorskip("google.genai")
+
     def test_no_history_returns_plain_string(self) -> None:
         result = build_google_contents(None, "Hello")
         assert result == "Hello"

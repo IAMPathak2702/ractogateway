@@ -12,7 +12,13 @@ Validation strategy
 3. Call ``adapter_run(correction_msg)`` to get a fresh LLM response.
 4. Repeat up to ``config.max_validation_retries`` times.
 5. If still failing, raise :class:`~ractogateway.exceptions.ResponseModelValidationError`
-   with the last error and raw response attached.
+   with the last error and raw response attached.  Only when the caller opted in
+   with ``ChatConfig(allow_autofill=True)`` are missing *string / list / dict*
+   fields filled with placeholders instead; numbers and booleans are never
+   invented, and the filled names are reported in ``LLMResponse.autofilled_fields``.
+
+Usage and ``cost_usd`` of every retry are summed into the returned response
+(see :func:`~ractogateway.adapters.base.accumulate_response`).
 
 Streaming note
 --------------
@@ -26,13 +32,15 @@ from __future__ import annotations
 
 import json
 import re
+import types
+import typing
 from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
 from typing import Any, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
 
-from ractogateway.adapters.base import LLMResponse, try_parse_json
+from ractogateway.adapters.base import LLMResponse, accumulate_response, try_parse_json
 from ractogateway.exceptions import ResponseModelValidationError
 
 # ---------------------------------------------------------------------------
@@ -175,11 +183,13 @@ def _infer_number_default(field_info: Any, *, as_int: bool) -> int | float:
 
 
 def _unwrap_optional_annotation(annotation: Any) -> Any:
-    """Unwrap Optional[T] / T | None into T when possible."""
-    origin = get_origin(annotation)
-    args = get_args(annotation)
-    if origin is not None and args:
-        non_none = [a for a in args if a is not type(None)]
+    """Unwrap ``Optional[T]`` / ``T | None`` into ``T``.
+
+    Only unions are unwrapped; ``list[str]``, ``dict[str, int]`` and other
+    generics are returned unchanged.
+    """
+    if get_origin(annotation) in (typing.Union, types.UnionType):
+        non_none = [a for a in get_args(annotation) if a is not type(None)]
         if len(non_none) == 1:
             return non_none[0]
     return annotation
@@ -215,33 +225,34 @@ def _list_placeholder(field_info: Any, item_annotation: Any) -> list[Any]:
     return [{} for _ in range(min_len)]
 
 
+class _NoPlaceholderError(Exception):
+    """Raised when a field must not be invented (numbers, booleans, unknown types)."""
+
+
 def _placeholder_for_field(
     field_name: str,
     field_info: Any,
     user_message: str,
 ) -> Any:
-    """Build a best-effort placeholder for one missing required field."""
+    """Build a placeholder for one missing required *string / list / dict* field.
+
+    Numbers, booleans and any other type raise :class:`_NoPlaceholderError`: a
+    made-up ``0.0`` or ``False`` is indistinguishable from real data.
+    """
     annotation = _unwrap_optional_annotation(getattr(field_info, "annotation", Any))
     origin = get_origin(annotation)
     args = get_args(annotation)
 
     if annotation is str:
         return _string_placeholder(field_name, field_info, user_message)
-    if annotation in (bool, int, float):
-        numeric_or_bool: dict[Any, Any] = {
-            bool: False,
-            int: _infer_number_default(field_info, as_int=True),
-            float: _infer_number_default(field_info, as_int=False),
-        }
-        return numeric_or_bool[annotation]
     if annotation is list or origin is list:
         item_ann = _unwrap_optional_annotation(args[0]) if args else str
+        if item_ann is not str and _field_min_length(field_info) > 0:
+            raise _NoPlaceholderError(field_name)
         return _list_placeholder(field_info, item_ann)
     if annotation is dict or origin is dict:
         return {}
-
-    # Last resort for unknown annotations.
-    return "unknown"
+    raise _NoPlaceholderError(field_name)
 
 
 def _top_level_missing_key(error: Mapping[str, Any]) -> str | None:
@@ -259,7 +270,7 @@ def _try_autofill_missing_required_fields(
     response_model: Any,
     user_message: str,
     exc: ValidationError,
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any], list[str]] | None:
     """Attempt deterministic autofill for missing top-level required fields.
 
     This fallback is intentionally conservative:
@@ -281,9 +292,14 @@ def _try_autofill_missing_required_fields(
             return None
         missing_keys.append(key)
 
+    filled: list[str] = []
     for key in missing_keys:
         if key not in patched:
-            patched[key] = _placeholder_for_field(key, fields[key], user_message)
+            try:
+                patched[key] = _placeholder_for_field(key, fields[key], user_message)
+            except _NoPlaceholderError:
+                return None
+            filled.append(key)
 
     try:
         validated = response_model.model_validate(patched)
@@ -291,7 +307,7 @@ def _try_autofill_missing_required_fields(
         return None
     dumped = validated.model_dump()
     if isinstance(dumped, dict):
-        return dumped
+        return dumped, filled
     return None
 
 
@@ -326,6 +342,7 @@ def _build_correction_message(
     model_name: str | None = None,
     required_fields: list[str] | None = None,
     missing_fields: list[str] | None = None,
+    original_request: str | None = None,
 ) -> str:
     """Return the user message sent on each retry attempt.
 
@@ -338,7 +355,11 @@ def _build_correction_message(
     missing_hint = ""
     if missing_fields:
         missing_hint = f"Missing required fields to add now: {', '.join(missing_fields)}.\n"
+    request_hint = ""
+    if original_request:
+        request_hint = f"Original request:\n{original_request}\n\n"
     return (
+        f"{request_hint}"
         f"Your previous JSON response (attempt {attempt}) failed schema validation.\n"
         "Correct ONLY the fields listed below. If a required field is missing, add it.\n"
         f"{requirements_hint}"
@@ -348,6 +369,29 @@ def _build_correction_message(
         f"Validation errors:\n{error_text}\n\n"
         f"Your previous response:\n{bad_json}"
     )
+
+
+def _maybe_autofill(current: LLMResponse, config: Any, last_exc: Exception) -> LLMResponse | None:
+    """Opt-in placeholder fill for missing string / list / dict fields."""
+    if not getattr(config, "allow_autofill", False) or not isinstance(last_exc, ValidationError):
+        return None
+    payload = _ensure_dict_payload(current)
+    if payload is None:
+        return None
+    result = _try_autofill_missing_required_fields(
+        payload,
+        response_model=config.response_model,
+        user_message=getattr(config, "user_message", ""),
+        exc=last_exc,
+    )
+    if result is None:
+        return None
+    recovered, filled = result
+    current.parsed = recovered
+    current.autofilled_fields = filled
+    if current.content is None:
+        current.content = json.dumps(recovered)
+    return current
 
 
 # ---------------------------------------------------------------------------
@@ -424,13 +468,15 @@ def validate_and_retry(
                 model_name=model_name,
                 required_fields=required_fields,
                 missing_fields=missing_fields,
+                original_request=getattr(config, "user_message", None),
             )
 
-            retry_response = adapter_run(correction)
+            retry_response = accumulate_response(current, adapter_run(correction))
             if _ensure_dict_payload(retry_response) is not None:
                 current = retry_response
             else:
-                # Retry returned non-JSON - give up early.
+                # Retry returned non-JSON - give up early (its cost is kept).
+                current = retry_response
                 break
 
     if last_exc is None:
@@ -438,19 +484,9 @@ def validate_and_retry(
             "response_model validation failed because the response was not a JSON object."
         )
 
-    payload = _ensure_dict_payload(current)
-    if payload is not None and isinstance(last_exc, ValidationError):
-        recovered = _try_autofill_missing_required_fields(
-            payload,
-            response_model=config.response_model,
-            user_message=getattr(config, "user_message", ""),
-            exc=last_exc,
-        )
-        if recovered is not None:
-            current.parsed = recovered
-            if current.content is None:
-                current.content = json.dumps(recovered)
-            return current
+    recovered = _maybe_autofill(current, config, last_exc)
+    if recovered is not None:
+        return recovered
 
     raise ResponseModelValidationError(
         f"response_model validation failed after "
@@ -514,12 +550,14 @@ async def async_validate_and_retry(
                 model_name=model_name,
                 required_fields=required_fields,
                 missing_fields=missing_fields,
+                original_request=getattr(config, "user_message", None),
             )
 
-            retry_response = await adapter_arun(correction)
+            retry_response = accumulate_response(current, await adapter_arun(correction))
             if _ensure_dict_payload(retry_response) is not None:
                 current = retry_response
             else:
+                current = retry_response
                 break
 
     if last_exc is None:
@@ -527,19 +565,9 @@ async def async_validate_and_retry(
             "response_model validation failed because the response was not a JSON object."
         )
 
-    payload = _ensure_dict_payload(current)
-    if payload is not None and isinstance(last_exc, ValidationError):
-        recovered = _try_autofill_missing_required_fields(
-            payload,
-            response_model=config.response_model,
-            user_message=getattr(config, "user_message", ""),
-            exc=last_exc,
-        )
-        if recovered is not None:
-            current.parsed = recovered
-            if current.content is None:
-                current.content = json.dumps(recovered)
-            return current
+    recovered = _maybe_autofill(current, config, last_exc)
+    if recovered is not None:
+        return recovered
 
     raise ResponseModelValidationError(
         f"response_model validation failed after "

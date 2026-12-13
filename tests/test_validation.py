@@ -148,11 +148,28 @@ def test_validate_and_retry_recovers_when_parsed_is_none_but_content_has_json() 
     assert validated.parsed["title"] == "Inception"
 
 
-def test_validate_and_retry_autofills_missing_title_after_retries_exhausted() -> None:
+def test_validate_and_retry_raises_by_default_when_fields_missing() -> None:
+    """F-04: no silent placeholder data unless the caller opts in."""
+    from ractogateway.exceptions import ResponseModelValidationError
+
     config = ChatConfig(
         user_message="Review the movie Inception.",
         response_model=MovieReview,
         max_validation_retries=0,
+    )
+    invalid = _missing_title_payload()
+    response = LLMResponse(content=json.dumps(invalid), parsed=invalid)
+
+    with pytest.raises(ResponseModelValidationError):
+        validate_and_retry(response, config, adapter_run=lambda _: pytest.fail("no retry"))
+
+
+def test_validate_and_retry_autofills_missing_title_when_opted_in() -> None:
+    config = ChatConfig(
+        user_message="Review the movie Inception.",
+        response_model=MovieReview,
+        max_validation_retries=0,
+        allow_autofill=True,
     )
     invalid = _missing_title_payload()
     response = LLMResponse(content=json.dumps(invalid), parsed=invalid)
@@ -165,13 +182,17 @@ def test_validate_and_retry_autofills_missing_title_after_retries_exhausted() ->
     assert isinstance(validated.parsed, dict)
     assert validated.parsed["title"] == "Inception"
     assert validated.parsed["rating"] == 9
+    assert validated.autofilled_fields == ["title"]
 
 
-def test_validate_and_retry_autofills_missing_constrained_int_from_bounds() -> None:
+def test_validate_and_retry_never_invents_numbers_even_when_opted_in() -> None:
+    from ractogateway.exceptions import ResponseModelValidationError
+
     config = ChatConfig(
         user_message="Review the movie Inception.",
         response_model=MovieReview,
         max_validation_retries=0,
+        allow_autofill=True,
     )
     invalid = {
         "title": "Inception",
@@ -181,20 +202,16 @@ def test_validate_and_retry_autofills_missing_constrained_int_from_bounds() -> N
     }
     response = LLMResponse(content=json.dumps(invalid), parsed=invalid)
 
-    def adapter_run(_: str) -> LLMResponse:
-        pytest.fail("adapter_run should not be called when max_validation_retries=0")
-
-    validated = validate_and_retry(response, config, adapter_run=adapter_run)
-
-    assert isinstance(validated.parsed, dict)
-    assert validated.parsed["rating"] == 1
+    with pytest.raises(ResponseModelValidationError):
+        validate_and_retry(response, config, adapter_run=lambda _: pytest.fail("no retry"))
 
 
-def test_validate_and_retry_autofills_after_all_retries_exhausted() -> None:
+def test_validate_and_retry_autofills_after_all_retries_exhausted_when_opted_in() -> None:
     config = ChatConfig(
         user_message="Review the movie Inception.",
         response_model=MovieReview,
         max_validation_retries=2,
+        allow_autofill=True,
     )
     invalid = _missing_title_payload()
     response = LLMResponse(content=json.dumps(invalid), parsed=invalid)
@@ -210,6 +227,7 @@ def test_validate_and_retry_autofills_after_all_retries_exhausted() -> None:
     assert call_count == 2
     assert isinstance(validated.parsed, dict)
     assert validated.parsed["title"] == "Inception"
+    assert validated.provider_calls == 3
 
 
 def test_with_inferred_response_model_uses_prompt_output_model_when_unset() -> None:

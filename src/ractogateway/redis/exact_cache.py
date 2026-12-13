@@ -14,9 +14,15 @@ additional locking is required across processes.
 
 Cache key
 ---------
-``"{key_prefix}:{sha256_hex}"`` where the SHA-256 digest is computed from
-``(user_message, system_prompt, model, temperature, max_tokens)`` — identical
-hashing logic to :func:`~ractogateway.cache.exact_cache._make_key`.
+``"{key_prefix}:{sha256_hex}"``.  Developer kits call :meth:`get_key` /
+:meth:`put_key` with a fingerprint of the **whole request** (namespace,
+history, tools, attachments, response model, every generation parameter);
+set ``ChatConfig.cache_namespace`` to a tenant / user id when answers depend on
+who is asking.  The positional ``get(user_message, ...)`` API is kept for
+backward compatibility only.
+
+Hits return a fresh object with ``cost_usd=0.0`` and ``cache_hit=True``.
+One Redis client (and connection pool) is created per instance and reused.
 
 Example::
 
@@ -37,7 +43,7 @@ import threading
 from typing import Any
 
 from ractogateway.adapters.base import LLMResponse
-from ractogateway.cache._models import CacheStats
+from ractogateway.cache._models import CacheStats, hit_copy, stored_copy
 
 
 def _require_redis() -> Any:
@@ -98,6 +104,7 @@ class RedisExactCache:
         self._lock = threading.Lock()
         self._hits = 0
         self._misses = 0
+        self._cached_client: Any | None = None
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -107,15 +114,47 @@ class RedisExactCache:
         """Return the Redis client, creating from URL if needed."""
         if self._provided_client is not None:
             return self._provided_client
-        redis_lib = _require_redis()
-        # decode_responses=False so we get raw bytes back (safe for JSON payloads)
-        return redis_lib.from_url(self._url, decode_responses=False)
+        if self._cached_client is None:
+            with self._lock:
+                if self._cached_client is None:
+                    redis_lib = _require_redis()
+                    # decode_responses=False: raw bytes back (safe for JSON payloads).
+                    # One client = one connection pool, reused by every call.
+                    self._cached_client = redis_lib.from_url(self._url, decode_responses=False)
+        return self._cached_client
 
     def _full_key(self, digest: str) -> str:
         return f"{self._key_prefix}:{digest}"
 
     # ------------------------------------------------------------------
-    # Public API (identical signatures to ExactMatchCache)
+    # Key-based API (used by the developer kits)
+    # ------------------------------------------------------------------
+
+    def get_key(self, key: str) -> LLMResponse | None:
+        """Return a fresh copy of the cached response for *key*, or ``None``."""
+        raw = self._client().get(self._full_key(key))
+        with self._lock:
+            if raw is None:
+                self._misses += 1
+                return None
+            self._hits += 1
+        return hit_copy(LLMResponse.model_validate_json(raw))
+
+    def put_key(self, key: str, response: LLMResponse) -> None:
+        """Store *response* under *key* (``SET [EX ttl]``)."""
+        payload = stored_copy(response).model_dump_json()
+        cli = self._client()
+        if self._ttl_seconds is not None:
+            cli.set(self._full_key(key), payload, ex=int(self._ttl_seconds))
+        else:
+            cli.set(self._full_key(key), payload)
+
+    def invalidate_key(self, key: str) -> bool:
+        """Remove the entry for *key*.  Returns ``True`` if it was present."""
+        return bool(self._client().delete(self._full_key(key)))
+
+    # ------------------------------------------------------------------
+    # Legacy positional API (same signatures as ExactMatchCache)
     # ------------------------------------------------------------------
 
     def get(
@@ -126,18 +165,8 @@ class RedisExactCache:
         temperature: float,
         max_tokens: int,
     ) -> LLMResponse | None:
-        """Return a cached response or ``None`` on a miss.
-
-        O(1) Redis GET.
-        """
-        digest = _make_key(user_message, system_prompt, model, temperature, max_tokens)
-        raw = self._client().get(self._full_key(digest))
-        with self._lock:
-            if raw is None:
-                self._misses += 1
-                return None
-            self._hits += 1
-        return LLMResponse.model_validate_json(raw)
+        """Legacy lookup by 5 fields.  Prefer :meth:`get_key`."""
+        return self.get_key(_make_key(user_message, system_prompt, model, temperature, max_tokens))
 
     def put(
         self,
@@ -148,17 +177,10 @@ class RedisExactCache:
         max_tokens: int,
         response: LLMResponse,
     ) -> None:
-        """Store a response in Redis.
-
-        O(1) Redis SET [EX ttl].
-        """
-        digest = _make_key(user_message, system_prompt, model, temperature, max_tokens)
-        payload = response.model_dump_json()
-        cli = self._client()
-        if self._ttl_seconds is not None:
-            cli.set(self._full_key(digest), payload, ex=int(self._ttl_seconds))
-        else:
-            cli.set(self._full_key(digest), payload)
+        """Legacy store by 5 fields.  Prefer :meth:`put_key`."""
+        self.put_key(
+            _make_key(user_message, system_prompt, model, temperature, max_tokens), response
+        )
 
     def invalidate(
         self,
@@ -168,10 +190,10 @@ class RedisExactCache:
         temperature: float,
         max_tokens: int,
     ) -> bool:
-        """Remove a specific entry.  Returns ``True`` if it was present."""
-        digest = _make_key(user_message, system_prompt, model, temperature, max_tokens)
-        deleted = self._client().delete(self._full_key(digest))
-        return bool(deleted)
+        """Remove a specific legacy-keyed entry.  Returns ``True`` if it was present."""
+        return self.invalidate_key(
+            _make_key(user_message, system_prompt, model, temperature, max_tokens)
+        )
 
     def clear(self) -> None:
         """Delete all entries matching this instance's key prefix.

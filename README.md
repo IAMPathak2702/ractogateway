@@ -2821,7 +2821,7 @@ Five production-grade features that reduce latency, token spend, and API cost �
 
 | Feature | What it does | Cost saving |
 | --- | --- | --- |
-| **Exact-match cache** | Returns cached response for identical requests (SHA-256 key) | 100 % API cost for repeats |
+| **Exact-match cache** | Returns cached response for identical requests (SHA-256 of the whole request + `cache_namespace`) | 100 % API cost for repeats |
 | **Semantic cache** | Returns cached response for semantically similar queries | 100 % API cost for near-duplicates |
 | **Cost-aware routing** | Picks cheapest model based on request complexity | 50–90 % on simple requests |
 | **Token truncation** | Trims history before context-window overflow | Prevents 400 errors + wasted tokens |
@@ -2835,7 +2835,11 @@ All four middleware features (`exact_cache`, `semantic_cache`, `router`, `trunca
 
 ### Exact-Match Cache
 
-An in-memory LRU cache keyed on `SHA-256(user_message + system_prompt + model + temperature + max_tokens)`. Identical requests return instantly — no API call, no latency, no cost.
+An in-memory LRU cache keyed on a SHA-256 fingerprint of the **whole request**: `cache_namespace`, model, system prompt, history, tools, attachments, response model, every generation parameter and `extra`. Identical requests return instantly — no API call, no latency, no cost.
+
+> **Multi-user apps: set `cache_namespace`.** Two requests share a cached answer only when their namespaces match. Pass a tenant, user or conversation id (`ChatConfig(cache_namespace=f"user:{user_id}")`) whenever the answer depends on who is asking. Requests that carry history, tools or attachments are **not cached at all** unless a namespace is set. Pass `use_cache=False` to skip the cache for one call.
+>
+> A hit returns a fresh copy with `cache_hit=True`, `cost_usd=0.0` and `provider_calls=0`, so callers cannot modify the stored entry and budgets are not charged twice. A cache error (e.g. Redis down) is logged and treated as a miss.
 
 ```python
 from ractogateway import openai_developer_kit as gpt
@@ -2848,6 +2852,7 @@ kit = gpt.Chat(
 )
 
 config = gpt.ChatConfig(user_message="What is the capital of France?")
+# Per-user answers? Scope them: gpt.ChatConfig(user_message=..., cache_namespace="user:42")
 
 r1 = kit.chat(config)
 print(r1.content)
@@ -2879,9 +2884,9 @@ print(stats.size)        # 1   (entries stored)
 
 | Method | Description |
 | --- | --- |
-| `get(key)` | Returns `LLMResponse` if hit, `None` if miss |
-| `put(key, response)` | Store a response |
-| `invalidate(key)` | Remove one entry |
+| `get_key(key)` | Returns a copy of the cached `LLMResponse` on a hit, `None` on a miss |
+| `put_key(key, response)` | Store a detached copy of a response |
+| `invalidate_key(key)` | Remove one entry |
 | `clear()` | Flush all entries |
 | `stats` | Returns `CacheStats(hits, misses, size)` |
 
@@ -2890,6 +2895,8 @@ print(stats.size)        # 1   (entries stored)
 ### Semantic Cache
 
 Embeds the query and compares against stored embeddings using cosine similarity. If any stored query is ≥ `threshold` similar, the cached answer is returned — no API call needed. You wire in any embedding function you like (your RAG embedder, OpenAI embeddings, etc.).
+
+Entries are partitioned by **scope**: the kit only compares against queries asked with the same `cache_namespace`, model, system prompt, history, tools and generation parameters, so a cached English answer is never served to a French prompt or to another tenant. The query is embedded once per miss, and in `achat()` the embedding and search run in a worker thread so the event loop is not blocked. Search is a linear scan, so keep `max_size` in the low thousands.
 
 ```python
 from ractogateway import openai_developer_kit as gpt
@@ -3378,7 +3385,7 @@ src/ractogateway/
 ├── redis/                               # Redis Infrastructure (pip install ractogateway[redis])
 │   ├── _models.py                       #   RateLimitConfig, ChatMemoryConfig
 │   ├── exact_cache.py                   #   RedisExactCache (drop-in for ExactMatchCache)
-│   ├── rate_limiter.py                  #   RedisRateLimiter (fleet-wide token-bucket)
+│   ├── rate_limiter.py                  #   RedisRateLimiter (fleet-wide fixed-window, atomic Lua)
 │   └── chat_memory.py                   #   RedisChatMemory (sliding-window conversation history)
 │
 ├── celery/                              # Celery Task Queue (pip install ractogateway[celery])
@@ -3615,7 +3622,7 @@ Three production-ready utilities that replace or complement the built-in in-proc
 | Class | What it does | Replaces |
 | --- | --- | --- |
 | `RedisExactCache` | Distributed response cache — shared across every server in your fleet | `ExactMatchCache` (in-process only) |
-| `RedisRateLimiter` | Fleet-wide token-budget rate limiting per user ID | Custom per-server solutions |
+| `RedisRateLimiter` | Fleet-wide token-budget rate limiting per user ID (fixed one-minute window, atomic Lua check-and-consume; bursts up to 2x at a window boundary) | Custom per-server solutions |
 | `RedisChatMemory` | Sliding-window conversation history in a Redis List | In-memory `dict` approaches |
 
 ```bash
@@ -3680,7 +3687,7 @@ print(stats.hit_rate)   # 0.5
 
 ### RedisRateLimiter — Fleet-Wide Rate Limiting
 
-Enforces a **token budget per user ID** across every server in your fleet simultaneously. Uses a sliding 1-minute window via `INCRBY + EXPIRE` in a Redis pipeline — no Lua script, no race conditions that matter for rate limiting.
+Enforces a **token budget per user ID** across every server in your fleet simultaneously. It is a **fixed one-minute window**: check-and-increment runs as one Lua script, so concurrent requests on any number of workers can never push a window past its limit. Because windows are fixed, a caller can spend the full budget at the end of one minute and again at the start of the next (bursts up to 2x across a boundary). One Redis client and connection pool is reused per limiter.
 
 ```python
 from ractogateway.redis import RedisRateLimiter, RateLimitConfig

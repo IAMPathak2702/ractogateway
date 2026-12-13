@@ -16,6 +16,7 @@ Endpoints: ``POST /v1/chat/completions`` (JSON or SSE stream),
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -59,6 +60,29 @@ def _require_starlette() -> Any:
 
 
 _HTTP_SERVER_ERROR = 500
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+class _RequestCounter:
+    """In-process fixed one-minute window request counter per client."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self._lock = threading.Lock()
+        self._window = 0
+        self._counts: dict[str, int] = {}
+
+    def allow(self, client: str) -> bool:
+        window = int(time.time()) // 60
+        with self._lock:
+            if window != self._window:
+                self._window = window
+                self._counts.clear()
+            count = self._counts.get(client, 0)
+            if count >= self.limit:
+                return False
+            self._counts[client] = count + 1
+            return True
 
 
 class ModelNotFoundError(LookupError):
@@ -137,11 +161,36 @@ def _error(status: int, message: str, err_type: str, code: str | None = None) ->
     )
 
 
-def _map_exception(exc: BaseException) -> tuple[int, str, str]:
+class _BodyTooLargeError(ValueError):
+    """The request body exceeds ``max_body_bytes``."""
+
+
+def _public_message(exc: BaseException, status: int) -> str:
+    """Message safe to return to the client.
+
+    Client errors (4xx) explain what was wrong.  Server and upstream errors
+    return a generic message, so provider error text (which can contain
+    upstream details) does not leak to callers.
+    """
+    if status < _HTTP_SERVER_ERROR:
+        return str(exc)
+    generic = {
+        502: "upstream provider error",
+        504: "upstream timeout",
+        501: "provider not installed on the gateway",
+    }
+    return generic.get(status, "internal error")
+
+
+def _map_exception(exc: BaseException) -> tuple[int, str, str]:  # noqa: PLR0912
     """HTTP status, OpenAI error type and code for an exception."""
     from ractogateway.fallback import AllProvidersFailedError
     from ractogateway.guardrails import GuardrailViolation
 
+    if isinstance(exc, _BodyTooLargeError):
+        return 413, "invalid_request_error", "request_too_large"
+    if isinstance(exc, asyncio.TimeoutError):
+        return 504, "api_error", "request_timeout"
     if isinstance(exc, RequestError):
         return 400, "invalid_request_error", "invalid_request"
     if isinstance(exc, ModelNotFoundError):
@@ -195,14 +244,30 @@ def create_app(
     registry = KitRegistry(cfg, kits)
     key_digests = [hashlib.sha256(k.encode()).digest() for k in cfg.api_keys]
 
+    counter = _RequestCounter(cfg.max_requests_per_minute) if cfg.max_requests_per_minute else None
+
     def _client_id(request: Request, body: dict[str, Any]) -> str | None:
+        """Identity used for budgets and rate limits.
+
+        With API keys configured it is always derived from the (verified) key,
+        so a caller cannot pick another identity through the body.  Without
+        keys there is no authentication, and the optional body ``user`` is used.
+        """
+        auth = request.headers.get("authorization", "")
+        if key_digests and auth.lower().startswith("bearer "):
+            return "key-" + hashlib.sha256(auth[7:].strip().encode()).hexdigest()[:12]
         user = body.get("user")
         if isinstance(user, str) and user:
-            return user
-        auth = request.headers.get("authorization", "")
-        if auth.lower().startswith("bearer "):
-            return "key-" + hashlib.sha256(auth[7:].encode()).hexdigest()[:12]
-        return None
+            return "user-" + user[:128]
+        client = request.client
+        return f"ip-{client.host}" if client is not None else None
+
+    def _rate_limited(request: Request) -> Response | None:
+        if counter is None:
+            return None
+        if counter.allow(_client_id(request, {}) or "anonymous"):
+            return None
+        return _error(429, "too many requests", "rate_limit_error", "rate_limit_exceeded")
 
     def _authorised(request: Request) -> bool:
         if not key_digests:
@@ -214,8 +279,14 @@ def create_app(
         return any(hmac.compare_digest(digest, d) for d in key_digests)
 
     async def _json_body(request: Request) -> dict[str, Any]:
+        declared = request.headers.get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > cfg.max_body_bytes:
+            raise _BodyTooLargeError(f"request body exceeds {cfg.max_body_bytes} bytes")
+        raw = await request.body()
+        if len(raw) > cfg.max_body_bytes:
+            raise _BodyTooLargeError(f"request body exceeds {cfg.max_body_bytes} bytes")
         try:
-            body = await request.json()
+            body = json.loads(raw)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise RequestError("request body must be JSON") from exc
         if not isinstance(body, dict):
@@ -224,12 +295,7 @@ def create_app(
 
     def _fail(exc: BaseException) -> Response:
         status, err_type, code = _map_exception(exc)
-        message = (
-            str(exc)
-            if status < _HTTP_SERVER_ERROR or isinstance(exc, RactoGatewayError)
-            else "internal error"
-        )
-        return _error(status, message, err_type, code)
+        return _error(status, _public_message(exc, status), err_type, code)
 
     async def health(_: Request) -> Response:
         return JSONResponse({"status": "ok"})
@@ -247,6 +313,9 @@ def create_app(
     async def chat_completions(request: Request) -> Response:
         if not _authorised(request):
             return _error(401, "invalid API key", "invalid_request_error", "invalid_api_key")
+        limited = _rate_limited(request)
+        if limited is not None:
+            return limited
         try:
             body = await _json_body(request)
             model = body.get("model")
@@ -258,7 +327,9 @@ def create_app(
             guarded = hasattr(kit, "guardrails")
             extra = {"user_id": user_id} if guarded else {}
             if not body.get("stream"):
-                response = await kit.achat(config, **extra)
+                response = await asyncio.wait_for(
+                    kit.achat(config, **extra), timeout=cfg.request_timeout_s
+                )
                 return JSONResponse(to_completion(response, model))
         except Exception as exc:
             return _fail(exc)
@@ -289,8 +360,9 @@ def create_app(
                 if chunk.is_final:
                     final = chunk
         except Exception as exc:
-            _status, err_type, code = _map_exception(exc)
-            yield frame({"error": {"message": str(exc), "type": err_type, "code": code}})
+            status, err_type, code = _map_exception(exc)
+            message = _public_message(exc, status)
+            yield frame({"error": {"message": message, "type": err_type, "code": code}})
             yield "data: [DONE]\n\n"
             return
         reason, usage = stream_finish(final) if final is not None else ("stop", None)
@@ -302,6 +374,9 @@ def create_app(
     async def embeddings(request: Request) -> Response:
         if not _authorised(request):
             return _error(401, "invalid API key", "invalid_request_error", "invalid_api_key")
+        limited = _rate_limited(request)
+        if limited is not None:
+            return limited
         try:
             body = await _json_body(request)
             model = body.get("model")
@@ -319,6 +394,10 @@ def create_app(
             from ractogateway.factory import parse_model_string
 
             kit = registry.get(model)
+            if not callable(getattr(kit, "aembed", None)):
+                return _error(
+                    400, f"{model!r} does not support embeddings", "invalid_request_error"
+                )
             target = cfg.models.get(model, model)
             emb_model: str | None = None
             if isinstance(target, str):
@@ -328,13 +407,18 @@ def create_app(
                     emb_model = None  # pre-built kit: let it use its own default
 
             fields: dict[str, Any] = {"texts": texts, "model": emb_model}
-            if body.get("dimensions"):
-                fields["dimensions"] = int(body["dimensions"])
-            result = await kit.aembed(EmbeddingConfig(**fields))
+            dims = body.get("dimensions")
+            if dims is not None:
+                if isinstance(dims, bool) or not isinstance(dims, int) or dims <= 0:
+                    raise RequestError(
+                        "'dimensions' must be a positive integer", param="dimensions"
+                    )
+                fields["dimensions"] = dims
+            result = await asyncio.wait_for(
+                kit.aembed(EmbeddingConfig(**fields)), timeout=cfg.request_timeout_s
+            )
             vectors = [v.embedding for v in sorted(result.vectors, key=lambda v: v.index)]
             return JSONResponse(to_embedding_list(vectors, result.model or model, result.usage))
-        except AttributeError:
-            return _error(400, f"{model!r} does not support embeddings", "invalid_request_error")
         except Exception as exc:
             return _fail(exc)
 
@@ -355,12 +439,24 @@ def serve(
     host: str = "127.0.0.1",
     port: int = 8000,
     kits: dict[str, Any] | None = None,
+    allow_unauthenticated: bool = False,
 ) -> None:
-    """Run the gateway with Uvicorn (blocking)."""
+    """Run the gateway with Uvicorn (blocking).
+
+    Refuses to bind a non-loopback *host* without ``api_keys`` (anyone who can
+    reach the port could spend your provider credits) unless
+    ``allow_unauthenticated=True`` (e.g. auth is enforced by a proxy in front).
+    """
+    cfg = config or GatewayServerConfig()
+    if host not in _LOOPBACK_HOSTS and not cfg.api_keys and not allow_unauthenticated:
+        raise ValueError(
+            f"Refusing to serve on {host!r} without api_keys. Set api_keys, bind "
+            "127.0.0.1, or pass allow_unauthenticated=True if a proxy enforces auth."
+        )
     try:
         import uvicorn
     except ImportError as exc:
         raise ImportError(
             "The gateway server needs Uvicorn. Install it with:  pip install ractogateway[server]"
         ) from exc
-    uvicorn.run(create_app(config, kits=kits), host=host, port=port)
+    uvicorn.run(create_app(cfg, kits=kits), host=host, port=port)

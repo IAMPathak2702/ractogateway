@@ -13,7 +13,7 @@ from collections.abc import Callable
 from enum import Enum
 from typing import Any, get_args, get_origin, get_type_hints
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, create_model
 
 # ---------------------------------------------------------------------------
 # Canonical parameter / tool schema models
@@ -29,6 +29,14 @@ class ParamSchema(BaseModel):
     required: bool = True
     enum: list[str] | None = None
     default: Any = None
+    json_schema: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Full JSON Schema for this parameter derived from its type annotation "
+            "(enum for Literal, items for list, anyOf for Union, format for datetime, "
+            "nested properties for models). Used by ``ToolSchema.to_json_schema``."
+        ),
+    )
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -48,10 +56,10 @@ class ToolSchema(BaseModel):
         required: list[str] = []
 
         for p in self.parameters:
-            prop: dict[str, Any] = {"type": p.type}
+            prop: dict[str, Any] = dict(p.json_schema) if p.json_schema else {"type": p.type}
             if p.description:
                 prop["description"] = p.description
-            if p.enum is not None:
+            if p.enum is not None and "enum" not in prop:
                 prop["enum"] = p.enum
             if not p.required and p.default is not None:
                 prop["default"] = p.default
@@ -122,6 +130,71 @@ def _resolve_json_type(annotation: Any) -> tuple[str, list[str] | None]:
     return json_type, None
 
 
+def _inline_refs(node: Any, defs: dict[str, Any], depth: int = 0) -> Any:
+    """Replace ``$ref`` pointers with their definitions and drop ``title`` keys."""
+    if depth > 20:
+        return {"type": "object"}
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/$defs/"):
+            target = defs.get(ref.split("/")[-1], {})
+            merged = {**target, **{k: v for k, v in node.items() if k != "$ref"}}
+            return _inline_refs(merged, defs, depth + 1)
+        return {
+            k: _inline_refs(v, defs, depth + 1)
+            for k, v in node.items()
+            if k not in ("title", "$defs")
+        }
+    if isinstance(node, list):
+        return [_inline_refs(v, defs, depth + 1) for v in node]
+    return node
+
+
+def _strip_optional(annotation: Any) -> Any:
+    origin = get_origin(annotation)
+    if origin is type(int | str) or origin is __import__("typing").Union:
+        args = [a for a in get_args(annotation) if a is not type(None)]
+        if len(args) == 1:
+            return args[0]
+    return annotation
+
+
+def _param_json_schema(annotation: Any) -> dict[str, Any] | None:
+    """Full JSON Schema for one annotation via pydantic, or ``None`` if unsupported."""
+    if annotation is inspect.Parameter.empty or annotation is Any:
+        return None
+    try:
+        raw = TypeAdapter(_strip_optional(annotation)).json_schema()
+    except Exception:
+        return None
+    inlined = _inline_refs(raw, raw.get("$defs", {}))
+    return inlined if isinstance(inlined, dict) else None
+
+
+def _arguments_model(fn: Callable[..., Any]) -> type[BaseModel] | None:
+    """Pydantic model mirroring *fn*'s keyword parameters, used to validate arguments."""
+    try:
+        sig = inspect.signature(fn)
+        hints = get_type_hints(fn)
+    except (TypeError, ValueError, NameError):
+        return None
+    fields: dict[str, Any] = {}
+    for pname, param in sig.parameters.items():
+        if pname in ("self", "cls"):
+            continue
+        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+            return None
+        if param.kind is inspect.Parameter.POSITIONAL_ONLY:
+            return None
+        ann = hints.get(pname, Any)
+        default = ... if param.default is inspect.Parameter.empty else param.default
+        fields[pname] = (ann, default)
+    try:
+        return create_model(f"{getattr(fn, '__name__', 'tool')}_args", **fields)
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Function introspection → ToolSchema
 # ---------------------------------------------------------------------------
@@ -154,6 +227,7 @@ def _schema_from_function(fn: Callable[..., Any]) -> ToolSchema:
                 required=not has_default,
                 enum=enum_values,
                 default=param.default if has_default else None,
+                json_schema=_param_json_schema(annotation),
             )
         )
 
@@ -179,6 +253,7 @@ def _schema_from_model(model: type[BaseModel]) -> ToolSchema:
         desc = field_info.get("description", "")
         enum_values = field_info.get("enum")
         default = field_info.get("default")
+        full = _inline_refs(field_info, schema.get("$defs", {}))
 
         params.append(
             ParamSchema(
@@ -188,6 +263,7 @@ def _schema_from_model(model: type[BaseModel]) -> ToolSchema:
                 required=field_name in required_set,
                 enum=enum_values,
                 default=default,
+                json_schema=full if isinstance(full, dict) else None,
             )
         )
 
@@ -305,6 +381,10 @@ def tool(
 # ---------------------------------------------------------------------------
 
 
+class ToolArgumentError(ValueError):
+    """Model-supplied tool arguments do not match the tool's signature."""
+
+
 class ToolRegistry:
     """A registry that collects tools and exposes them as canonical schemas.
 
@@ -328,6 +408,7 @@ class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, ToolSchema] = {}
         self._callables: dict[str, Callable[..., Any]] = {}
+        self._arg_models: dict[str, type[BaseModel] | None] = {}
 
     # ------------------------------------------------------------------
     # Registration
@@ -368,6 +449,7 @@ class ToolRegistry:
             self._tools[schema.name] = schema
             if callable(t) and not (isinstance(t, type) and issubclass(t, BaseModel)):
                 self._callables[schema.name] = t
+                self._arg_models[schema.name] = _arguments_model(t)
             return t
 
         if target is not None:
@@ -396,6 +478,30 @@ class ToolRegistry:
     def get_callable(self, name: str) -> Callable[..., Any] | None:
         """Look up the original callable by tool name."""
         return self._callables.get(name)
+
+    def validate_arguments(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Validate and coerce model-supplied *arguments* against the tool's signature.
+
+        Returns the coerced keyword arguments.  Raises
+        :class:`ToolArgumentError` with a readable message when they do not fit
+        (missing / unknown / wrongly typed arguments).  Tools whose signature
+        cannot be modelled (``*args``, ``**kwargs``) are passed through unchanged.
+        """
+        model = self._arg_models.get(name)
+        if model is None:
+            return dict(arguments)
+        unknown = set(arguments) - set(model.model_fields)
+        if unknown:
+            raise ToolArgumentError(f"unknown argument(s): {', '.join(sorted(unknown))}")
+        try:
+            validated = model.model_validate(arguments)
+        except ValidationError as exc:
+            parts = [
+                f"{'.'.join(str(x) for x in e.get('loc', ()))}: {e.get('msg')}"
+                for e in exc.errors()
+            ]
+            raise ToolArgumentError("; ".join(parts)) from exc
+        return {k: getattr(validated, k) for k in model.model_fields}
 
     def __len__(self) -> int:
         return len(self._tools)

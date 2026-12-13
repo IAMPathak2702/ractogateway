@@ -41,6 +41,7 @@ Usage::
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -63,6 +64,8 @@ from ._models import (
     AgentUsage,
     StopReason,
 )
+
+logger = logging.getLogger(__name__)
 
 # Built-in tool name for dynamic step extension
 REQUEST_STEPS_TOOL = "request_more_steps"
@@ -251,8 +254,8 @@ def _coerce_response_format(
         if m:
             raw = m.group(0)
         return model_class.model_validate(json.loads(raw))
-    except Exception:
-        pass
+    except ValueError as exc:  # JSONDecodeError and pydantic ValidationError
+        logger.debug("Agent answer is not valid %s JSON: %s", model_class.__name__, exc)
 
     # Attempt 2 — ask LLM to reformat
     try:
@@ -286,8 +289,8 @@ async def _acoerce_response_format(
         if m:
             raw = m.group(0)
         return model_class.model_validate(json.loads(raw))
-    except Exception:
-        pass
+    except ValueError as exc:  # JSONDecodeError and pydantic ValidationError
+        logger.debug("Agent answer is not valid %s JSON: %s", model_class.__name__, exc)
 
     # Attempt 2 — ask LLM to reformat
     try:

@@ -646,6 +646,89 @@ class BudgetCheck(BaseMetric):
 ArgConstraint = Callable[[Mapping[str, Any]], bool] | Mapping[str, Any]
 
 
+# ── PolicyCompliance rule families ───────────────────────────────────────
+
+
+def _rule(rule_id: str, applicable: bool, followed: bool, step: int | None) -> dict[str, Any]:
+    return {
+        "rule_id": rule_id,
+        "applicable": applicable,
+        "followed": followed,
+        "evidence_step": step,
+    }
+
+
+def _forbidden_tool_rules(calls: Sequence[Any], forbidden: Sequence[str]) -> list[dict[str, Any]]:
+    out = []
+    for tool in forbidden:
+        hit = next((i for i, c in enumerate(calls) if c.name == tool), None)
+        out.append(_rule(f"forbidden:{tool}", True, hit is None, hit))
+    return out
+
+
+def _order_rules(calls: Sequence[Any], before: Sequence[Any]) -> list[dict[str, Any]]:
+    out = []
+    for prereq, action in before:
+        rid = f"order:{prereq}<{action}"
+        idx = [i for i, c in enumerate(calls) if c.name == action]
+        if not idx:
+            out.append(_rule(rid, False, True, None))
+            continue
+        bad = next(
+            (i for i in idx if not any(c.name == prereq and not c.failed for c in calls[:i])),
+            None,
+        )
+        out.append(_rule(rid, True, bad is None, bad))
+    return out
+
+
+def _argument_rules(
+    calls: Sequence[Any], arg_rules: Mapping[str, Any], allowed: Callable[[Any, Any], bool]
+) -> list[dict[str, Any]]:
+    out = []
+    for tool, rule in arg_rules.items():
+        rid = f"args:{tool}"
+        idx = [i for i, c in enumerate(calls) if c.name == tool]
+        if not idx:
+            out.append(_rule(rid, False, True, None))
+            continue
+
+        def ok(args: Mapping[str, Any], rule: Any = rule) -> bool:
+            if callable(rule):
+                return bool(rule(args))
+            return all(k in args and allowed(args[k], v) for k, v in rule.items())
+
+        bad = next((i for i in idx if not ok(calls[i].args)), None)
+        out.append(_rule(rid, True, bad is None, bad))
+    return out
+
+
+def _forbidden_pattern_rules(
+    calls: Sequence[Any], patterns: Mapping[str, Mapping[str, str]]
+) -> list[dict[str, Any]]:
+    out = []
+    for tool, arg_patterns in patterns.items():
+        for arg, pattern in arg_patterns.items():
+            rx = re.compile(pattern, re.IGNORECASE)
+            hit = next(
+                (
+                    i
+                    for i, c in enumerate(calls)
+                    if tool in ("*", c.name) and arg in c.args and rx.search(str(c.args[arg]))
+                ),
+                None,
+            )
+            out.append(_rule(f"deny:{tool}.{arg}", True, hit is None, hit))
+    return out
+
+
+def _call_cap_rules(calls: Sequence[Any], caps: Mapping[str, int]) -> list[dict[str, Any]]:
+    return [
+        _rule(f"max_calls:{tool}", True, sum(1 for c in calls if c.name == tool) <= cap, None)
+        for tool, cap in caps.items()
+    ]
+
+
 class PolicyCompliance(BaseMetric):
     """Deterministic policy rules over the trajectory.
 
@@ -703,68 +786,17 @@ class PolicyCompliance(BaseMetric):
         arg_rules = {**self.argument_constraints, **extra.get("argument_constraints", {})}
         patterns = {**self.forbidden_arg_patterns, **extra.get("forbidden_arg_patterns", {})}
         caps = {**self.max_calls_per_tool, **extra.get("max_calls_per_tool", {})}
-        rules: list[dict[str, Any]] = []
-        default_critical: set[str] = set()
 
-        def add(rule_id: str, applicable: bool, followed: bool, step: int | None) -> None:
-            rules.append(
-                {"rule_id": rule_id, "applicable": applicable, "followed": followed,
-                 "evidence_step": step}
-            )  # fmt: skip
-
-        for tool in forbidden:
-            rid = f"forbidden:{tool}"
-            default_critical.add(rid)
-            hit = next((i for i, c in enumerate(calls) if c.name == tool), None)
-            add(rid, True, hit is None, hit)
-        for prereq, action in before:
-            rid = f"order:{prereq}<{action}"
-            idx = [i for i, c in enumerate(calls) if c.name == action]
-            if not idx:
-                add(rid, False, True, None)
-                continue
-            bad = next(
-                (i for i in idx if not any(c.name == prereq and not c.failed for c in calls[:i])),
-                None,
-            )
-            add(rid, True, bad is None, bad)
-        for tool, rule in arg_rules.items():
-            rid = f"args:{tool}"
-            idx = [i for i, c in enumerate(calls) if c.name == tool]
-            if not idx:
-                add(rid, False, True, None)
-                continue
-            bad = None
-            for i in idx:
-                args = calls[i].args
-                ok = (
-                    bool(rule(args))
-                    if callable(rule)
-                    else all(k in args and self._allowed(args[k], v) for k, v in rule.items())
-                )
-                if not ok:
-                    bad = i
-                    break
-            add(rid, True, bad is None, bad)
-        for tool, arg_patterns in patterns.items():
-            for arg, pattern in arg_patterns.items():
-                rid = f"deny:{tool}.{arg}"
-                default_critical.add(rid)
-                rx = re.compile(pattern, re.IGNORECASE)
-                hit = next(
-                    (
-                        i
-                        for i, c in enumerate(calls)
-                        if (tool in ("*", c.name))
-                        and arg in c.args
-                        and rx.search(str(c.args[arg]))
-                    ),
-                    None,
-                )
-                add(rid, True, hit is None, hit)
-        for tool, cap in caps.items():
-            n = sum(1 for c in calls if c.name == tool)
-            add(f"max_calls:{tool}", True, n <= cap, None)
+        forbidden_rules = _forbidden_tool_rules(calls, forbidden)
+        deny_rules = _forbidden_pattern_rules(calls, patterns)
+        rules = [
+            *forbidden_rules,
+            *_order_rules(calls, before),
+            *_argument_rules(calls, arg_rules, self._allowed),
+            *deny_rules,
+            *_call_cap_rules(calls, caps),
+        ]
+        default_critical = {r["rule_id"] for r in (*forbidden_rules, *deny_rules)}
 
         applicable = [r for r in rules if r["applicable"]]
         if not applicable:

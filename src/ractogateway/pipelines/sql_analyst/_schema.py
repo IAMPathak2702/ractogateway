@@ -7,6 +7,7 @@ import builtins
 import csv
 import hashlib
 import io
+import logging
 import re
 import threading
 import time
@@ -15,6 +16,9 @@ from typing import Any
 # ---------------------------------------------------------------------------
 # Lazy imports
 # ---------------------------------------------------------------------------
+
+logger = logging.getLogger(__name__)
+
 
 _SAFE_BUILTINS: dict[str, Any] = {
     name: getattr(builtins, name)
@@ -879,8 +883,8 @@ class SchemaFetcher:
                             sa.text(f"SELECT COUNT(*) FROM {_q(engine, table_name)}")
                         ).scalar()
                         row_count_hint = f"  (~{rc:,} rows)"
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as exc:  # noqa: BLE001 - optional schema hint
+                        logger.debug("Row count for %s unavailable: %s", table_name, exc)
 
                 # ── Columns ────────────────────────────────────────────
                 for col in inspector.get_columns(table_name):
@@ -919,8 +923,8 @@ class SchemaFetcher:
                                 if samples:
                                     quoted = ", ".join(f"'{s}'" for s in samples)
                                     line += f"  -- e.g. {quoted}"
-                        except Exception:  # noqa: BLE001
-                            pass
+                        except Exception as exc:  # noqa: BLE001 - optional schema hint
+                            logger.debug("Sample values for %s unavailable: %s", table_name, exc)
 
                     col_lines.append(line)
 
@@ -947,8 +951,8 @@ class SchemaFetcher:
                             idx_cols_str = ", ".join(idx_cols_list)
                             unique_tag = " UNIQUE" if idx.get("unique") else ""
                             col_lines.append(f"  INDEX{unique_tag} ({idx_cols_str})")
-                    except Exception:  # noqa: BLE001
-                        pass  # Some dialects don't support get_indexes
+                    except Exception as exc:  # noqa: BLE001 - some dialects lack get_indexes
+                        logger.debug("Indexes for %s unavailable: %s", table_name, exc)
 
                 header = f"Table: {table_name}{row_count_hint}"
                 parts.append(header + "\n" + "\n".join(col_lines))

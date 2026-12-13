@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from ractogateway._model_caps import is_openai_reasoning_model, openai_effort
 from ractogateway.adapters._openai_schema import build_response_format
+from ractogateway.adapters._tool_messages import openai_tool_messages, pop_tool_kwargs
 from ractogateway.adapters.base import (
     BaseLLMAdapter,
     ChatTurn,
@@ -46,6 +47,8 @@ class OpenAILLMKit(BaseLLMAdapter):
     """
 
     provider: str = "openai"
+    #: Receives ``tool_exchanges=`` and sends tool results as native messages.
+    supports_native_tool_messages: bool = True
 
     def __init__(
         self,
@@ -65,7 +68,7 @@ class OpenAILLMKit(BaseLLMAdapter):
     def _make_client(self, *, async_: bool = False) -> Any:
         openai = _require_openai()
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
-        params: dict[str, Any] = {}
+        params: dict[str, Any] = self._sdk_retry_kwargs()
         if key:
             params["api_key"] = key
         if self.base_url:
@@ -172,7 +175,7 @@ class OpenAILLMKit(BaseLLMAdapter):
         max_tokens: int = 4096,
         **kwargs: Any,
     ) -> LLMResponse:
-        client = self._make_client()
+        client = self._shared_client()
         request = self._build_request(
             prompt,
             user_message,
@@ -201,7 +204,7 @@ class OpenAILLMKit(BaseLLMAdapter):
         max_tokens: int = 4096,
         **kwargs: Any,
     ) -> LLMResponse:
-        client = self._make_client(async_=True)
+        client = self._shared_client(async_=True)
         request = self._build_request(
             prompt,
             user_message,
@@ -238,6 +241,7 @@ class OpenAILLMKit(BaseLLMAdapter):
         kwargs.pop("thinking_budget", None)
         effort = openai_effort(kwargs.pop("reasoning_effort", None))
         reasoning = is_openai_reasoning_model(self.model)
+        exchanges, followup = pop_tool_kwargs(kwargs)
         _atts = list(kwargs.pop("attachments", None) or [])
         messages = prompt.to_messages(user_message, attachments=_atts, provider="openai")
         if history:
@@ -247,6 +251,9 @@ class OpenAILLMKit(BaseLLMAdapter):
                 *[{"role": t["role"], "content": t["content"]} for t in history],
                 messages[-1],
             ]
+        messages = [*messages, *openai_tool_messages(exchanges)]
+        if followup:
+            messages.append({"role": "user", "content": followup})
         request: dict[str, Any] = {"model": self.model, "messages": messages}
         if reasoning:
             # o-series / GPT-5+: ``max_tokens`` is rejected (use

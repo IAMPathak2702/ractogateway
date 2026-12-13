@@ -6,6 +6,7 @@ import os
 from typing import Any
 
 from ractogateway._model_caps import gemini_thinking_level, gemini_uses_thinking_level
+from ractogateway.adapters._tool_messages import google_tool_contents, pop_tool_kwargs
 from ractogateway.adapters.base import (
     BaseLLMAdapter,
     ChatTurn,
@@ -67,6 +68,23 @@ def build_google_contents(
     return contents
 
 
+def _with_tool_turns(contents: Any, exchanges: list[Any], followup: str | None) -> Any:
+    """Append native function-call / function-response turns (and a follow-up text)."""
+    if not exchanges and not followup:
+        return contents
+    from google.genai import types
+
+    out: list[Any] = (
+        [types.Content(role="user", parts=[types.Part(text=contents)])]
+        if isinstance(contents, str)
+        else list(contents)
+    )
+    out.extend(google_tool_contents(exchanges))
+    if followup:
+        out.append(types.Content(role="user", parts=[types.Part(text=followup)]))
+    return out
+
+
 class GoogleLLMKit(BaseLLMAdapter):
     """Adapter for the Google Gemini API via ``google-genai``.
 
@@ -79,6 +97,8 @@ class GoogleLLMKit(BaseLLMAdapter):
     """
 
     provider: str = "google"
+    #: Receives ``tool_exchanges=`` and sends tool results as native messages.
+    supports_native_tool_messages: bool = True
 
     def __init__(
         self,
@@ -93,10 +113,16 @@ class GoogleLLMKit(BaseLLMAdapter):
     # Client helper
     # ------------------------------------------------------------------
 
-    def _make_client(self) -> Any:
+    def _make_client(self, *, async_: bool = False) -> Any:
+        """One ``genai.Client`` serves sync and async (``client.aio``) calls."""
+        from ractogateway.adapters._client_cache import request_timeout
+
         genai = _require_genai()
         key = self.api_key or os.environ.get("GEMINI_API_KEY")
-        return genai.Client(api_key=key)
+        timeout = request_timeout()
+        if timeout is None:
+            return genai.Client(api_key=key)
+        return genai.Client(api_key=key, http_options={"timeout": int(timeout * 1000)})
 
     # ------------------------------------------------------------------
     # Tool translation
@@ -115,6 +141,12 @@ class GoogleLLMKit(BaseLLMAdapter):
                     prop["description"] = p.description
                 if p.enum is not None:
                     prop["enum"] = p.enum
+                if p.type == "array":
+                    items = (p.json_schema or {}).get("items") or {}
+                    item_type = items.get("type") if isinstance(items, dict) else None
+                    prop["items"] = {
+                        "type": item_type.upper() if isinstance(item_type, str) else "STRING"
+                    }
                 properties[p.name] = prop
                 if p.required:
                     required.append(p.name)
@@ -213,8 +245,9 @@ class GoogleLLMKit(BaseLLMAdapter):
     ) -> LLMResponse:
         from google.genai import types
 
-        client = self._make_client()
+        client = self._shared_client()
         _atts = list(kwargs.pop("attachments", None) or [])
+        exchanges, followup = pop_tool_kwargs(kwargs)
         gen_config = self._build_config(
             tools=tools,
             temperature=temperature,
@@ -222,7 +255,9 @@ class GoogleLLMKit(BaseLLMAdapter):
             **kwargs,
         )
         system_prompt = prompt.compile()
-        contents = build_google_contents(history, user_message, attachments=_atts)
+        contents = _with_tool_turns(
+            build_google_contents(history, user_message, attachments=_atts), exchanges, followup
+        )
         try:
             response = client.models.generate_content(
                 model=self.model,
@@ -251,8 +286,9 @@ class GoogleLLMKit(BaseLLMAdapter):
     ) -> LLMResponse:
         from google.genai import types
 
-        client = self._make_client()
+        client = self._shared_client()
         _atts = list(kwargs.pop("attachments", None) or [])
+        exchanges, followup = pop_tool_kwargs(kwargs)
         gen_config = self._build_config(
             tools=tools,
             temperature=temperature,
@@ -260,7 +296,9 @@ class GoogleLLMKit(BaseLLMAdapter):
             **kwargs,
         )
         system_prompt = prompt.compile()
-        contents = build_google_contents(history, user_message, attachments=_atts)
+        contents = _with_tool_turns(
+            build_google_contents(history, user_message, attachments=_atts), exchanges, followup
+        )
         try:
             response = await client.aio.models.generate_content(
                 model=self.model,

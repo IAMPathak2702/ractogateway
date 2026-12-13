@@ -9,6 +9,118 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-13
+
+Fixes every finding of the 0.4.0 deep audit (ids F-xx) except the package split (F-22,
+a release decision). Regression tests: `tests/test_audit_regressions.py`,
+`TestServerHardening` in `tests/test_gateway_server.py`, plus new suites for kit streaming,
+the list classifier, the JSON-schema validator, Redis helpers, truncation and the Celery
+worker.
+
+### Security
+
+- **SQL guard parses the SQL (F-15).** With `sqlglot` (now in the `pipelines-sql*` extras)
+  `ReadOnlySQLGuard` checks the syntax tree for the engine's dialect: no write/DDL nodes,
+  system catalogs, introspection functions (`version()`, `current_setting()`, `pg_*`,
+  `lo_*`), recursive CTEs (`allow_recursive_sql=True` to permit) or more than one join
+  without `ON`/`USING`. Ordinary queries the keyword denylist used to reject
+  (`REPLACE(...)`, columns named `comment` / `release` / `lock`) now run. Without sqlglot
+  the lexical guard applies unchanged.
+- **Statement timeout (F-15).** `SQLAnalystPipeline(statement_timeout_s=30)` sets a
+  database-side deadline (PostgreSQL `statement_timeout`, MySQL `MAX_EXECUTION_TIME`,
+  SQLite progress-handler abort).
+- **Native tool messages (F-12).** After auto-executed tools, results go back as each
+  provider's own tool-result messages (OpenAI / Hugging Face `tool` role, Ollama `tool`,
+  Anthropic `tool_result`, Gemini `function_response`, Bedrock `toolResult`) instead of a
+  synthetic user message. The provider's raw assistant turn is replayed verbatim where
+  available, preserving thinking blocks and thought signatures. Every result is prefixed
+  as untrusted data. Custom adapters without `supports_native_tool_messages` keep the
+  delimited synthetic message.
+
+- **Cache isolation (F-01, F-02).** Exact and semantic caches key on a fingerprint of the
+  whole request (history, tools, attachments, response model, every generation parameter,
+  `extra`) plus the new `ChatConfig.cache_namespace`. Requests with history, tools or
+  attachments are not cached unless a namespace is set. The semantic cache only compares
+  queries inside the same scope. `ChatConfig.use_cache=False` bypasses caching per call.
+- **Gateway server (F-09, F-25).** `allow_any_model` now defaults to `False`. With API keys
+  set, client identity comes from the key, never from the body's `user`. New
+  `max_body_bytes` (413), `request_timeout_s` (504) and `max_requests_per_minute` (429).
+  `serve()` / `ractogateway serve` refuse a non-loopback host without keys
+  (`--allow-unauthenticated` to override). Upstream 5xx error text is no longer returned to
+  clients; embeddings check capability explicitly and validate `dimensions`.
+- **Guardrails (F-16).** `PIIRedactor` adds Indian phone, Aadhaar (Verhoeff-checked), PAN,
+  passport, UPI ids and obfuscated emails. `PromptInjectionGuard` scans after NFKC,
+  zero-width stripping, leetspeak folding and base64 decoding, and knows more phrasings
+  (German, French, Spanish). Both are documented as best-effort.
+- **Tools (F-11, F-12).** Arguments are validated against the function signature before the
+  call (`ToolRegistry.validate_arguments`, `ToolArgumentError`). Tool output is fed back
+  inside a block labelled as untrusted data.
+
+### Fixed
+
+- Cache hits return a copy with `cache_hit=True`, `cost_usd=0.0`, `provider_calls=0`; stored
+  entries cannot be mutated by callers and budgets are not charged twice (F-03, F-28).
+- `usage`, `cost_usd` and the new `provider_calls` sum every validation retry and tool turn
+  (F-05).
+- Validation retries resend attachments, reasoning settings and `extra`, and the
+  correction turn includes the original request (F-21).
+- `SpendBudget.reserve()` / `settle()` / `release()`: `GuardedKit` holds an estimate while a
+  call is in flight, so concurrent callers cannot all pass the check (F-06). Unknown model
+  prices fail closed: `unknown_cost_usd=` or the reserved estimate is charged, with a
+  warning; `strict_unknown_price=True` refuses such calls (F-07). Streams are charged too.
+- Provider SDK clients are reused (one sync client, one async client per event loop) with an
+  explicit timeout (300 s, `RACTOGATEWAY_REQUEST_TIMEOUT`); SDK retries are disabled when a
+  `RetryPolicy` owns retries (F-08).
+- `achat()` no longer blocks the event loop: semantic-cache embedding/search and sync tools
+  run in worker threads; independent tool calls run concurrently with a per-tool timeout
+  and output cap (F-10).
+- Tool JSON schemas keep `enum` (Literal), `items` (list), `anyOf` (Union), `format`
+  (datetime), value types (dict) and nested models (F-11).
+- `FallbackKit` falls back only on provider failures (timeouts, connection errors, 429, 5xx,
+  auth) and has a per-kit circuit breaker (`breaker_threshold`, `breaker_cooldown`) (F-13).
+- `RedisRateLimiter` check-and-consume is one atomic Lua script; Redis classes reuse one
+  client; docs now say "fixed window" (F-14, F-27).
+- `RetryPolicy` no longer retries 409/425 by default and honours `Retry-After` up to
+  `max_retry_after` (120 s) instead of clamping it to `max_delay` (F-24).
+- Coverage is measured on the whole package (was `ractogateway._models` only); optional
+  Google tests skip when the extra is missing (F-17).
+
+### Changed
+
+- **Structured output no longer invents data by default (F-04).** When required fields
+  stay missing after all retries, `ResponseModelValidationError` is raised.
+  `ChatConfig(allow_autofill=True)` restores placeholders for str / list / dict fields only
+  (never numbers or booleans) and lists them in `LLMResponse.autofilled_fields`.
+- **One chat and streaming pipeline (F-18, F-19).** The six developer kits share
+  `chat()`, `achat()`, `stream()`, `astream()`, `_resolve_prompt()` and `_resolve_model()`
+  from `ractogateway._chat_pipeline.ChatPipelineMixin`; a kit implements only its SDK
+  event loop (`_stream_events` / `_astream_events`). Kit code shrank from 5,840 to 2,706
+  lines (plus a 587-line shared pipeline) and no kit method on the chat/stream path is
+  above complexity C. Streams record telemetry once, after usage is known (OpenAI's
+  usage arrives in a trailing event).
+- Complexity hot spots split into single-purpose helpers with unchanged behaviour:
+  `validate_json_schema` (CC 58 → 13), `PolicyCompliance._score` (43), `check_layout`
+  (42), `ListClassifierPipeline` response parsing (41), the SQL AST guard.
+- New `LLMResponse` fields: `cache_hit`, `provider_calls`, `autofilled_fields`.
+
+### Added
+
+- **Price table maintenance (F-23).** `pricing.PRICING_AS_OF`, a one-time staleness warning
+  after 120 days, `RACTOGATEWAY_PRICE_TABLE=/path/prices.json` (or YAML) process-wide
+  overrides, `load_price_table()` and `active_cost_table()`. Telemetry and budgets use
+  the same effective table.
+- `SECURITY.md` (private disclosure via GitHub), `CONTRIBUTING.md` (checks and review
+  rules) and a Dependabot configuration.
+
+### Fixed (also)
+
+- Silent `except: pass` handlers in the agent, classifier, SQL-analyst and video pipelines
+  now log (warning for cache / memory / audit failures, debug for expected fallbacks)
+  (F-20).
+- `RactoCeleryWorker` returned `LLMResponse.model_dump()` including the provider SDK
+  object, which a JSON broker cannot serialise; it now excludes `raw`. Tasks retry only
+  transient errors (timeouts, 429, 5xx), not bad requests.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added
@@ -278,7 +390,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-[Unreleased]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.0...v0.4.2
 [0.4.0]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.1.4...v0.2.1

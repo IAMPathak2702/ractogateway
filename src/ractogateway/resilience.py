@@ -12,8 +12,10 @@ Example::
 
     kit = opd.OpenAIDeveloperKit(model="gpt-4o", retry=RetryPolicy(max_attempts=4))
 
-The provider's ``Retry-After`` header wins over the computed backoff when
-it is present (capped at :attr:`RetryPolicy.max_delay`).
+The provider's ``Retry-After`` header wins over the computed backoff when it
+is present.  It is honoured up to :attr:`RetryPolicy.max_retry_after`; a longer
+instruction fails fast instead of waiting less than asked and wasting the
+attempt.
 """
 
 from __future__ import annotations
@@ -36,7 +38,9 @@ from ractogateway.exceptions import (
 T = TypeVar("T")
 
 #: HTTP statuses that are worth retrying.
-DEFAULT_RETRY_STATUSES: frozenset[int] = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
+#: 409 (conflict) and 425 (too early) are not retried by default: retrying them
+#: can repeat non-idempotent work.  Add them via ``retry_statuses=`` if needed.
+DEFAULT_RETRY_STATUSES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504, 529})
 
 
 class RetryPolicy(BaseModel):
@@ -63,6 +67,9 @@ class RetryPolicy(BaseModel):
         Retry :class:`~ractogateway.exceptions.RactoGatewayConnectionError`.
     respect_retry_after:
         Use the provider's ``Retry-After`` value when it sends one.
+    max_retry_after:
+        Longest ``Retry-After`` (seconds) the policy will wait.  A longer value
+        stops retrying and re-raises the rate-limit error immediately.
     """
 
     max_attempts: int = Field(default=3, ge=1, le=20)
@@ -74,6 +81,7 @@ class RetryPolicy(BaseModel):
     retry_on_timeout: bool = True
     retry_on_connection_error: bool = True
     respect_retry_after: bool = True
+    max_retry_after: float = Field(default=120.0, gt=0.0)
 
     model_config = {"frozen": True}
 
@@ -89,6 +97,21 @@ class RetryPolicy(BaseModel):
             return exc.status_code is not None and exc.status_code in self.retry_statuses
         return False
 
+    def waits_too_long(self, exc: BaseException) -> bool:
+        """``True`` when the provider asks to wait longer than ``max_retry_after``."""
+        return (
+            self.respect_retry_after
+            and isinstance(exc, RactoGatewayRateLimitError)
+            and exc.retry_after is not None
+            and exc.retry_after > self.max_retry_after
+        )
+
+    def should_retry(self, attempt: int, exc: BaseException) -> bool:
+        """Whether failed attempt *attempt* (1-based) should be retried."""
+        return (
+            attempt < self.max_attempts and self.is_retryable(exc) and not self.waits_too_long(exc)
+        )
+
     def delay_for(self, attempt: int, exc: BaseException | None = None) -> float:
         """Seconds to wait after failed attempt number *attempt* (1-based)."""
         if (
@@ -96,7 +119,7 @@ class RetryPolicy(BaseModel):
             and isinstance(exc, RactoGatewayRateLimitError)
             and exc.retry_after is not None
         ):
-            return min(exc.retry_after, self.max_delay)
+            return float(exc.retry_after)
         delay = min(self.initial_delay * (self.multiplier ** (attempt - 1)), self.max_delay)
         if self.jitter:
             delay *= 0.5 + random.random() / 2  # noqa: S311 — jitter, not crypto
@@ -118,7 +141,7 @@ def retry_call(fn: Callable[[], T], policy: RetryPolicy) -> T:
         try:
             return fn()
         except Exception as exc:
-            if attempt >= policy.max_attempts or not policy.is_retryable(exc):
+            if not policy.should_retry(attempt, exc):
                 raise
             _sleep(policy.delay_for(attempt, exc))
             attempt += 1
@@ -131,7 +154,7 @@ async def aretry_call(fn: Callable[[], Awaitable[T]], policy: RetryPolicy) -> T:
         try:
             return await fn()
         except Exception as exc:
-            if attempt >= policy.max_attempts or not policy.is_retryable(exc):
+            if not policy.should_retry(attempt, exc):
                 raise
             await _asleep(policy.delay_for(attempt, exc))
             attempt += 1

@@ -426,6 +426,33 @@ class TestStopBudgetPolicy:
         )
         assert PolicyCompliance().score(meta).score == 0.0
 
+    def test_policy_rules_not_applicable_and_dict_constraints(self) -> None:
+        policy = PolicyCompliance(
+            required_before=[("login", "transfer")],
+            argument_constraints={"transfer": {"currency": ["INR", "USD"]}},
+        )
+        # Neither rule applies when 'transfer' is never called.
+        res = policy.score(sample([call("search", q="x")]))
+        assert res.score == 1.0 and res.reason == "no applicable policy rules"
+        assert {r["applicable"] for r in res.details["rules"]} == {False}
+        ok = policy.score(sample([call("login"), call("transfer", currency="INR")]))
+        assert ok.score == 1.0
+        bad = policy.score(sample([call("login"), call("transfer", currency="EUR")]))
+        assert "args:transfer" in bad.details["violations"]
+        assert PolicyCompliance().score(sample([])).score is None
+
+    def test_policy_critical_override_and_evidence_step(self) -> None:
+        policy = PolicyCompliance(
+            forbidden_tools=["rm"], max_calls_per_tool={"a": 1}, critical={"max_calls:a"}
+        )
+        res = policy.score(sample([call("a"), call("rm"), call("a")]))
+        assert res.score == 0.0  # the cap is critical now
+        forbidden = next(r for r in res.details["rules"] if r["rule_id"] == "forbidden:rm")
+        assert forbidden["evidence_step"] == 1
+        # 'forbidden' is no longer critical, so it only lowers the score.
+        only_rm = policy.score(sample([call("rm")]))
+        assert only_rm.score == 0.5
+
 
 class TestHandoff:
     def test_deterministic(self) -> None:

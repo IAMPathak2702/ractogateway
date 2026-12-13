@@ -5,6 +5,18 @@ least-recently-used (LRU) cache pattern.  No external dependencies.
 
 Thread-safety is provided by a ``threading.Lock`` so the cache is safe to
 share across threads without any external synchronisation.
+
+Keys
+----
+Developer kits call :meth:`ExactMatchCache.get_key` / :meth:`put_key` with a
+fingerprint of the **whole request** (see
+:func:`ractogateway.cache._keys.request_fingerprint`): namespace, model,
+system prompt, history, tools, attachments, response model and every
+generation parameter.  Set ``ChatConfig.cache_namespace`` to a tenant / user /
+conversation id whenever answers depend on who is asking.
+
+Every hit returns a **copy** with ``cost_usd=0.0`` and ``cache_hit=True``, so
+callers cannot mutate the stored entry and budgets are not charged again.
 """
 
 from __future__ import annotations
@@ -15,7 +27,7 @@ import time
 from collections import OrderedDict
 
 from ractogateway.adapters.base import LLMResponse
-from ractogateway.cache._models import CacheConfig, CacheEntry, CacheStats
+from ractogateway.cache._models import CacheConfig, CacheEntry, CacheStats, hit_copy, stored_copy
 
 
 def _make_key(
@@ -25,10 +37,10 @@ def _make_key(
     temperature: float,
     max_tokens: int,
 ) -> str:
-    """Build a deterministic SHA-256 cache key from request parameters.
+    """Legacy 5-field key used by the positional :meth:`ExactMatchCache.get` API.
 
-    Hashing avoids key-size bloat while remaining collision-resistant for
-    practical workloads.  The digest is hex-encoded (64 chars).
+    Kits do not use it: it ignores history, tools and namespace.  Kept so code
+    that calls ``cache.get(user_message, system_prompt, ...)`` directly works.
     """
     raw = "\x00".join([user_message, system_prompt, model, str(temperature), str(max_tokens)])
     return hashlib.sha256(raw.encode()).hexdigest()
@@ -50,9 +62,8 @@ class ExactMatchCache:
         from ractogateway.cache import ExactMatchCache
 
         cache = ExactMatchCache(max_size=512, ttl_seconds=3600)
-
-        # Wire into a kit:
         kit = OpenAIDeveloperKit(model="gpt-4o", exact_cache=cache)
+        kit.chat(ChatConfig(user_message="...", cache_namespace=f"user:{user_id}"))
     """
 
     def __init__(
@@ -68,7 +79,51 @@ class ExactMatchCache:
         self._misses = 0
 
     # ------------------------------------------------------------------
-    # Public API
+    # Key-based API (used by the developer kits)
+    # ------------------------------------------------------------------
+
+    def get_key(self, key: str) -> LLMResponse | None:
+        """Return a copy of the cached response for *key*, or ``None``."""
+        with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                self._misses += 1
+                return None
+            if self._config.ttl_seconds is not None:
+                age = time.monotonic() - entry.created_at
+                if age > self._config.ttl_seconds:
+                    del self._store[key]
+                    self._misses += 1
+                    return None
+            self._store.move_to_end(key)
+            entry.hit_count += 1
+            self._hits += 1
+            response = entry.response
+        return hit_copy(response)
+
+    def put_key(self, key: str, response: LLMResponse) -> None:
+        """Store a detached copy of *response* under *key*; evicts LRU at capacity."""
+        snapshot = stored_copy(response)
+        with self._lock:
+            if key in self._store:
+                self._store[key].response = snapshot
+                self._store[key].created_at = time.monotonic()
+                self._store.move_to_end(key)
+                return
+            self._store[key] = CacheEntry(response=snapshot, created_at=time.monotonic())
+            self._store.move_to_end(key)
+            cap = self._config.max_size
+            if cap > 0:
+                while len(self._store) > cap:
+                    self._store.popitem(last=False)
+
+    def invalidate_key(self, key: str) -> bool:
+        """Remove the entry for *key*.  Returns ``True`` if it was present."""
+        with self._lock:
+            return self._store.pop(key, None) is not None
+
+    # ------------------------------------------------------------------
+    # Legacy positional API
     # ------------------------------------------------------------------
 
     def get(
@@ -79,30 +134,8 @@ class ExactMatchCache:
         temperature: float,
         max_tokens: int,
     ) -> LLMResponse | None:
-        """Return a cached response or ``None`` on a miss.
-
-        O(1) — dictionary lookup + optional move-to-end.
-        """
-        key = _make_key(user_message, system_prompt, model, temperature, max_tokens)
-        with self._lock:
-            entry = self._store.get(key)
-            if entry is None:
-                self._misses += 1
-                return None
-
-            # TTL check
-            if self._config.ttl_seconds is not None:
-                age = time.monotonic() - entry.created_at
-                if age > self._config.ttl_seconds:
-                    del self._store[key]
-                    self._misses += 1
-                    return None
-
-            # Cache hit — promote to most-recently-used position
-            self._store.move_to_end(key)
-            entry.hit_count += 1
-            self._hits += 1
-            return entry.response
+        """Legacy lookup by 5 fields.  Prefer :meth:`get_key` with a full fingerprint."""
+        return self.get_key(_make_key(user_message, system_prompt, model, temperature, max_tokens))
 
     def put(
         self,
@@ -113,28 +146,10 @@ class ExactMatchCache:
         max_tokens: int,
         response: LLMResponse,
     ) -> None:
-        """Store a response.  Evicts LRU entry when at capacity.
-
-        O(1) amortised — dictionary insert + optional popitem(last=False).
-        """
-        key = _make_key(user_message, system_prompt, model, temperature, max_tokens)
-        with self._lock:
-            if key in self._store:
-                # Update in place; promote to MRU end.
-                self._store[key].response = response
-                self._store[key].created_at = time.monotonic()
-                self._store.move_to_end(key)
-                return
-
-            entry = CacheEntry(response=response, created_at=time.monotonic())
-            self._store[key] = entry
-            self._store.move_to_end(key)
-
-            # Evict least-recently-used entry when over capacity
-            cap = self._config.max_size
-            if cap > 0:
-                while len(self._store) > cap:
-                    self._store.popitem(last=False)  # O(1) — pop from LRU end
+        """Legacy store by 5 fields.  Prefer :meth:`put_key`."""
+        self.put_key(
+            _make_key(user_message, system_prompt, model, temperature, max_tokens), response
+        )
 
     def invalidate(
         self,
@@ -144,13 +159,10 @@ class ExactMatchCache:
         temperature: float,
         max_tokens: int,
     ) -> bool:
-        """Remove a specific entry.  Returns ``True`` if it was present."""
-        key = _make_key(user_message, system_prompt, model, temperature, max_tokens)
-        with self._lock:
-            if key in self._store:
-                del self._store[key]
-                return True
-            return False
+        """Remove a specific legacy-keyed entry.  Returns ``True`` if it was present."""
+        return self.invalidate_key(
+            _make_key(user_message, system_prompt, model, temperature, max_tokens)
+        )
 
     def clear(self) -> None:
         """Evict all cached entries and reset counters."""

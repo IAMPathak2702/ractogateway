@@ -32,23 +32,12 @@ import time
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
+from ractogateway._chat_pipeline import ChatPipelineMixin
 from ractogateway._models.chat import ChatConfig
 from ractogateway._models.embedding import EmbeddingConfig, EmbeddingResponse, EmbeddingVector
 from ractogateway._models.stream import StreamChunk, StreamDelta
-from ractogateway._tool_runtime import (
-    build_tool_followup_user_message,
-    execute_tool_calls_async,
-    execute_tool_calls_sync,
-)
-from ractogateway._validation import (
-    async_validate_and_retry,
-    validate_and_retry,
-    validate_stream_final,
-    with_inferred_response_model,
-)
-from ractogateway.adapters.base import ChatTurn, FinishReason, LLMResponse, ToolCallResult
+from ractogateway.adapters.base import ToolCallResult
 from ractogateway.adapters.huggingface_kit import HuggingFaceLLMKit
-from ractogateway.exceptions import RactoGatewayError, _wrap_provider_error
 from ractogateway.prompts.engine import RactoPrompt
 
 if TYPE_CHECKING:
@@ -72,7 +61,7 @@ def _require_huggingface_hub() -> Any:
     return huggingface_hub
 
 
-class HuggingFaceDeveloperKit:
+class HuggingFaceDeveloperKit(ChatPipelineMixin):
     """Complete HuggingFace developer kit — chat, stream, embeddings, and
     optional performance/cost optimisation middleware.
 
@@ -179,6 +168,18 @@ class HuggingFaceDeveloperKit:
     # ------------------------------------------------------------------
 
     def _sync_client(self) -> Any:
+        """Cached sync SDK client (one connection pool reused across calls)."""
+        from ractogateway.adapters._client_cache import cache_for
+
+        return cache_for(self).sync(self._new_sync_client)
+
+    def _async_client(self) -> Any:
+        """Cached async SDK client, one per event loop."""
+        from ractogateway.adapters._client_cache import cache_for
+
+        return cache_for(self).async_(self._new_async_client)
+
+    def _new_sync_client(self) -> Any:
         import os
 
         hf = _require_huggingface_hub()
@@ -190,7 +191,7 @@ class HuggingFaceDeveloperKit:
             params["base_url"] = self._base_url
         return hf.InferenceClient(**params)
 
-    def _async_client(self) -> Any:
+    def _new_async_client(self) -> Any:
         import os
 
         hf = _require_huggingface_hub()
@@ -206,594 +207,51 @@ class HuggingFaceDeveloperKit:
     # Prompt resolution
     # ------------------------------------------------------------------
 
-    def _resolve_prompt(self, config: ChatConfig) -> RactoPrompt:
-        if not isinstance(config, ChatConfig):
-            raise TypeError(
-                f"chat() expects a ChatConfig object, got {type(config).__name__!r}. "
-                "Example: kit.chat(ChatConfig(user_message='Hello'))"
-            )
-        prompt = config.prompt or self._default_prompt
-        if prompt is None:
-            return RactoPrompt(
-                role="You are a helpful AI assistant.",
-                aim="Answer the user's question accurately and helpfully.",
-                constraints=["Be accurate, clear, and concise."],
-                tone="Helpful and professional.",
-                output_format="text",
-            )
-        return prompt
-
     # ------------------------------------------------------------------
     # Middleware helpers
     # ------------------------------------------------------------------
-
-    def _resolve_model(self, user_message: str) -> str:
-        if self._router is not None:
-            return self._router.route(user_message)
-        return self._model
-
-    def _apply_truncation(self, config: ChatConfig, model: str) -> ChatConfig:
-        if self._truncator is None:
-            return config
-        return self._truncator.truncate(config, model)
 
     # ------------------------------------------------------------------
     # Chat  (sync / async)
     # ------------------------------------------------------------------
 
-    def chat(self, config: ChatConfig) -> LLMResponse:
-        """Synchronous chat completion with optional middleware pipeline.
-
-        Middleware order: truncate → exact cache → semantic cache →
-        route model → API call → write caches → record telemetry.
-        """
-        t0 = time.perf_counter()
-        prompt = self._resolve_prompt(config)
-        if config.chain_of_thought:
-            from ractogateway._cot import apply_chain_of_thought
-
-            prompt = apply_chain_of_thought(prompt)
-        model = self._resolve_model(config.user_message)
-        config = self._apply_truncation(config, model)
-        validation_config = with_inferred_response_model(config, prompt)
-        system_prompt = prompt.compile()
-
-        if self._exact_cache is not None:
-            cached = self._exact_cache.get(
-                config.user_message, system_prompt, model, config.temperature, config.max_tokens
-            )
-            if cached is not None:
-                _lat = (time.perf_counter() - t0) * 1000
-                if self._metrics is not None:
-                    self._metrics.record_cache_hit("exact")
-                if self._tracer is not None:
-                    self._tracer.record_chat_span(
-                        provider=self.provider, model=model, latency_ms=_lat, cache_hit="exact"
-                    )
-                return cached
-
-        if self._semantic_cache is not None:
-            sem_cached = self._semantic_cache.get(config.user_message)
-            if sem_cached is not None:
-                _lat = (time.perf_counter() - t0) * 1000
-                if self._metrics is not None:
-                    self._metrics.record_cache_hit("semantic")
-                if self._tracer is not None:
-                    self._tracer.record_chat_span(
-                        provider=self.provider,
-                        model=model,
-                        latency_ms=_lat,
-                        cache_hit="semantic",
-                    )
-                return sem_cached
-
-        if self._metrics is not None:
-            if self._exact_cache is not None:
-                self._metrics.record_cache_miss("exact")
-            if self._semantic_cache is not None:
-                self._metrics.record_cache_miss("semantic")
-
-        adapter = self._get_adapter(model)
-        original_user_message = config.user_message
-        history_turns: list[ChatTurn] | None = (
-            [ChatTurn(role=m.role.value, content=m.content) for m in config.history]
-            if config.history
-            else None
-        )
-
-        def _run_validated(user_message: str) -> LLMResponse:
-            raw = adapter.run(
-                prompt,
-                user_message,
-                history=history_turns,
-                tools=config.tools,
-                temperature=config.temperature,
-                max_tokens=config.max_tokens,
-                attachments=config.attachments,
-                **config.extra,
-            )
-            return validate_and_retry(
-                raw,
-                validation_config,
-                adapter_run=lambda msg: adapter.run(
-                    prompt,
-                    msg,
-                    history=history_turns,
-                    tools=config.tools,
-                    temperature=config.temperature,
-                    max_tokens=config.max_tokens,
-                    **config.extra,
-                ),
-            )
-
-        try:
-            response = _run_validated(config.user_message)
-
-            if config.auto_execute_tools and config.tools is not None:
-                for _ in range(config.max_tool_turns):
-                    if (
-                        response.finish_reason is not FinishReason.TOOL_CALL
-                        or not response.tool_calls
-                    ):
-                        break
-                    results = execute_tool_calls_sync(response.tool_calls, config.tools)
-                    follow_up = build_tool_followup_user_message(
-                        original_user_message=original_user_message,
-                        tool_calls=response.tool_calls,
-                        results=results,
-                    )
-                    response = _run_validated(follow_up)
-
-            if self._exact_cache is not None:
-                self._exact_cache.put(
-                    config.user_message,
-                    system_prompt,
-                    model,
-                    config.temperature,
-                    config.max_tokens,
-                    response,
-                )
-            if self._semantic_cache is not None:
-                self._semantic_cache.put(config.user_message, response)
-
-            _lat = (time.perf_counter() - t0) * 1000
-            _in = response.usage.get("prompt_tokens", 0) if response.usage else 0
-            _out = response.usage.get("completion_tokens", 0) if response.usage else 0
-            _tcs = response.tool_calls or []
-            if self._tracer is not None:
-                self._tracer.record_chat_span(
-                    provider=self.provider,
-                    model=model,
-                    latency_ms=_lat,
-                    input_tokens=_in,
-                    output_tokens=_out,
-                    tool_calls=len(_tcs),
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=model,
-                    operation="chat",
-                    status="ok",
-                    latency_s=_lat / 1000,
-                    input_tokens=_in,
-                    output_tokens=_out,
-                    tool_calls=_tcs,
-                )
-            return response
-
-        except Exception as _exc:
-            _lat = (time.perf_counter() - t0) * 1000
-            _etype = type(_exc).__name__
-            if self._tracer is not None:
-                self._tracer.record_chat_span(
-                    provider=self.provider,
-                    model=model,
-                    latency_ms=_lat,
-                    status="error",
-                    error_type=_etype,
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=model,
-                    operation="chat",
-                    status="error",
-                    latency_s=_lat / 1000,
-                )
-            raise
-
-    async def achat(self, config: ChatConfig) -> LLMResponse:
-        """Async chat completion with optional middleware pipeline."""
-        t0 = time.perf_counter()
-        prompt = self._resolve_prompt(config)
-        if config.chain_of_thought:
-            from ractogateway._cot import apply_chain_of_thought
-
-            prompt = apply_chain_of_thought(prompt)
-        model = self._resolve_model(config.user_message)
-        config = self._apply_truncation(config, model)
-        validation_config = with_inferred_response_model(config, prompt)
-        system_prompt = prompt.compile()
-
-        if self._exact_cache is not None:
-            cached = self._exact_cache.get(
-                config.user_message, system_prompt, model, config.temperature, config.max_tokens
-            )
-            if cached is not None:
-                _lat = (time.perf_counter() - t0) * 1000
-                if self._metrics is not None:
-                    self._metrics.record_cache_hit("exact")
-                if self._tracer is not None:
-                    self._tracer.record_chat_span(
-                        provider=self.provider, model=model, latency_ms=_lat, cache_hit="exact"
-                    )
-                return cached
-
-        if self._semantic_cache is not None:
-            sem_cached = self._semantic_cache.get(config.user_message)
-            if sem_cached is not None:
-                _lat = (time.perf_counter() - t0) * 1000
-                if self._metrics is not None:
-                    self._metrics.record_cache_hit("semantic")
-                if self._tracer is not None:
-                    self._tracer.record_chat_span(
-                        provider=self.provider,
-                        model=model,
-                        latency_ms=_lat,
-                        cache_hit="semantic",
-                    )
-                return sem_cached
-
-        if self._metrics is not None:
-            if self._exact_cache is not None:
-                self._metrics.record_cache_miss("exact")
-            if self._semantic_cache is not None:
-                self._metrics.record_cache_miss("semantic")
-
-        adapter = self._get_adapter(model)
-        original_user_message = config.user_message
-        history_turns: list[ChatTurn] | None = (
-            [ChatTurn(role=m.role.value, content=m.content) for m in config.history]
-            if config.history
-            else None
-        )
-
-        async def _arun_validated(user_message: str) -> LLMResponse:
-            raw = await adapter.arun(
-                prompt,
-                user_message,
-                history=history_turns,
-                tools=config.tools,
-                temperature=config.temperature,
-                max_tokens=config.max_tokens,
-                attachments=config.attachments,
-                **config.extra,
-            )
-            return await async_validate_and_retry(
-                raw,
-                validation_config,
-                adapter_arun=lambda msg: adapter.arun(
-                    prompt,
-                    msg,
-                    history=history_turns,
-                    tools=config.tools,
-                    temperature=config.temperature,
-                    max_tokens=config.max_tokens,
-                    **config.extra,
-                ),
-            )
-
-        try:
-            response = await _arun_validated(config.user_message)
-
-            if config.auto_execute_tools and config.tools is not None:
-                for _ in range(config.max_tool_turns):
-                    if (
-                        response.finish_reason is not FinishReason.TOOL_CALL
-                        or not response.tool_calls
-                    ):
-                        break
-                    results = await execute_tool_calls_async(response.tool_calls, config.tools)
-                    follow_up = build_tool_followup_user_message(
-                        original_user_message=original_user_message,
-                        tool_calls=response.tool_calls,
-                        results=results,
-                    )
-                    response = await _arun_validated(follow_up)
-
-            if self._exact_cache is not None:
-                self._exact_cache.put(
-                    config.user_message,
-                    system_prompt,
-                    model,
-                    config.temperature,
-                    config.max_tokens,
-                    response,
-                )
-            if self._semantic_cache is not None:
-                self._semantic_cache.put(config.user_message, response)
-
-            _lat = (time.perf_counter() - t0) * 1000
-            _in = response.usage.get("prompt_tokens", 0) if response.usage else 0
-            _out = response.usage.get("completion_tokens", 0) if response.usage else 0
-            _tcs = response.tool_calls or []
-            if self._tracer is not None:
-                self._tracer.record_chat_span(
-                    provider=self.provider,
-                    model=model,
-                    latency_ms=_lat,
-                    input_tokens=_in,
-                    output_tokens=_out,
-                    tool_calls=len(_tcs),
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=model,
-                    operation="chat",
-                    status="ok",
-                    latency_s=_lat / 1000,
-                    input_tokens=_in,
-                    output_tokens=_out,
-                    tool_calls=_tcs,
-                )
-            return response
-
-        except Exception as _exc:
-            _lat = (time.perf_counter() - t0) * 1000
-            _etype = type(_exc).__name__
-            if self._tracer is not None:
-                self._tracer.record_chat_span(
-                    provider=self.provider,
-                    model=model,
-                    latency_ms=_lat,
-                    status="error",
-                    error_type=_etype,
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=model,
-                    operation="chat",
-                    status="error",
-                    latency_s=_lat / 1000,
-                )
-            raise
+    def _chat_run_kwargs(self, config: ChatConfig) -> dict[str, Any]:
+        """Hugging Face has no reasoning-effort / thinking-budget controls."""
+        return {
+            "tools": config.tools,
+            "temperature": config.temperature,
+            "max_tokens": config.max_tokens,
+            "attachments": config.attachments,
+            **config.extra,
+        }
 
     # ------------------------------------------------------------------
     # Stream  (sync / async)
     # ------------------------------------------------------------------
 
-    def stream(self, config: ChatConfig) -> Iterator[StreamChunk]:
-        """Synchronous streaming — yields ``StreamChunk`` objects.
-
-        Example::
-
-            for chunk in kit.stream(config):
-                print(chunk.delta.text, end="", flush=True)
-                if chunk.is_final:
-                    print(f"\\nTokens: {chunk.usage}")
-        """
-        t0 = time.perf_counter()
-        prompt = self._resolve_prompt(config)
-        if config.chain_of_thought:
-            from ractogateway._cot import apply_chain_of_thought
-
-            prompt = apply_chain_of_thought(prompt)
-        model = self._resolve_model(config.user_message)
-        config = self._apply_truncation(config, model)
-        validation_config = with_inferred_response_model(config, prompt)
-        adapter = self._get_adapter(model)
+    def _stream_events(self, request: Any, model: str) -> Iterator[StreamChunk]:
+        """Hugging Face ``chat_completion`` stream (OpenAI-compatible events)."""
+        request = {**request, "stream": True}
         client = self._sync_client()
-        history_turns: list[ChatTurn] | None = (
-            [ChatTurn(role=m.role.value, content=m.content) for m in config.history]
-            if config.history
-            else None
-        )
-        request = adapter._build_request(
-            prompt,
-            config.user_message,
-            history=history_turns,
-            tools=config.tools,
-            temperature=config.temperature,
-            max_tokens=config.max_tokens,
-            attachments=config.attachments,
-            **config.extra,
-        )
-        request["stream"] = True
-
         accumulated = ""
         tc_acc: dict[int, dict[str, Any]] = {}
-        _span_recorded = False
+        for event in client.chat_completion(**request):
+            chunk = self._process_hf_event(event, accumulated, tc_acc)
+            if chunk is not None:
+                accumulated = chunk.accumulated_text
+                yield chunk
 
-        try:
-            for event in client.chat_completion(**request):
-                chunk = self._process_hf_event(event, accumulated, tc_acc)
-                if chunk is not None:
-                    accumulated = chunk.accumulated_text
-                    if chunk.is_final and validation_config.response_model is not None:
-                        chunk.parsed = validate_stream_final(
-                            chunk.accumulated_text, validation_config
-                        )
-                    if chunk.is_final and not _span_recorded:
-                        _span_recorded = True
-                        _lat = (time.perf_counter() - t0) * 1000
-                        _in = chunk.usage.get("prompt_tokens", 0) if chunk.usage else 0
-                        _out = chunk.usage.get("completion_tokens", 0) if chunk.usage else 0
-                        _tcs = chunk.tool_calls or []
-                        if self._tracer is not None:
-                            self._tracer.record_chat_span(
-                                provider=self.provider,
-                                model=model,
-                                latency_ms=_lat,
-                                input_tokens=_in,
-                                output_tokens=_out,
-                                tool_calls=len(_tcs),
-                            )
-                        if self._metrics is not None:
-                            self._metrics.record_request(
-                                provider=self.provider,
-                                model=model,
-                                operation="stream",
-                                status="ok",
-                                latency_s=_lat / 1000,
-                                input_tokens=_in,
-                                output_tokens=_out,
-                                tool_calls=_tcs,
-                            )
-                    yield chunk
-        except RactoGatewayError:
-            if not _span_recorded:
-                _lat = (time.perf_counter() - t0) * 1000
-                if self._tracer is not None:
-                    self._tracer.record_chat_span(
-                        provider=self.provider,
-                        model=model,
-                        latency_ms=_lat,
-                        status="error",
-                        error_type="RactoGatewayError",
-                    )
-                if self._metrics is not None:
-                    self._metrics.record_request(
-                        provider=self.provider,
-                        model=model,
-                        operation="stream",
-                        status="error",
-                        latency_s=(time.perf_counter() - t0),
-                    )
-            raise
-        except Exception as exc:
-            if not _span_recorded:
-                _lat = (time.perf_counter() - t0) * 1000
-                if self._tracer is not None:
-                    self._tracer.record_chat_span(
-                        provider=self.provider,
-                        model=model,
-                        latency_ms=_lat,
-                        status="error",
-                        error_type=type(exc).__name__,
-                    )
-                if self._metrics is not None:
-                    self._metrics.record_request(
-                        provider=self.provider,
-                        model=model,
-                        operation="stream",
-                        status="error",
-                        latency_s=(time.perf_counter() - t0),
-                    )
-            raise _wrap_provider_error(exc, "huggingface") from exc
-
-    async def astream(self, config: ChatConfig) -> AsyncIterator[StreamChunk]:
-        """Async streaming — yields ``StreamChunk`` objects."""
-        t0 = time.perf_counter()
-        prompt = self._resolve_prompt(config)
-        if config.chain_of_thought:
-            from ractogateway._cot import apply_chain_of_thought
-
-            prompt = apply_chain_of_thought(prompt)
-        model = self._resolve_model(config.user_message)
-        config = self._apply_truncation(config, model)
-        validation_config = with_inferred_response_model(config, prompt)
-        adapter = self._get_adapter(model)
+    async def _astream_events(self, request: Any, model: str) -> AsyncIterator[StreamChunk]:
+        """Async Hugging Face ``chat_completion`` stream."""
+        request = {**request, "stream": True}
         client = self._async_client()
-        history_turns: list[ChatTurn] | None = (
-            [ChatTurn(role=m.role.value, content=m.content) for m in config.history]
-            if config.history
-            else None
-        )
-        request = adapter._build_request(
-            prompt,
-            config.user_message,
-            history=history_turns,
-            tools=config.tools,
-            temperature=config.temperature,
-            max_tokens=config.max_tokens,
-            attachments=config.attachments,
-            **config.extra,
-        )
-        request["stream"] = True
-
         accumulated = ""
         tc_acc: dict[int, dict[str, Any]] = {}
-        _span_recorded = False
-
-        try:
-            async for event in await client.chat_completion(**request):
-                chunk = self._process_hf_event(event, accumulated, tc_acc)
-                if chunk is not None:
-                    accumulated = chunk.accumulated_text
-                    if chunk.is_final and validation_config.response_model is not None:
-                        chunk.parsed = validate_stream_final(
-                            chunk.accumulated_text, validation_config
-                        )
-                    if chunk.is_final and not _span_recorded:
-                        _span_recorded = True
-                        _lat = (time.perf_counter() - t0) * 1000
-                        _in = chunk.usage.get("prompt_tokens", 0) if chunk.usage else 0
-                        _out = chunk.usage.get("completion_tokens", 0) if chunk.usage else 0
-                        _tcs = chunk.tool_calls or []
-                        if self._tracer is not None:
-                            self._tracer.record_chat_span(
-                                provider=self.provider,
-                                model=model,
-                                latency_ms=_lat,
-                                input_tokens=_in,
-                                output_tokens=_out,
-                                tool_calls=len(_tcs),
-                            )
-                        if self._metrics is not None:
-                            self._metrics.record_request(
-                                provider=self.provider,
-                                model=model,
-                                operation="stream",
-                                status="ok",
-                                latency_s=_lat / 1000,
-                                input_tokens=_in,
-                                output_tokens=_out,
-                                tool_calls=_tcs,
-                            )
-                    yield chunk
-        except RactoGatewayError:
-            if not _span_recorded:
-                _lat = (time.perf_counter() - t0) * 1000
-                if self._tracer is not None:
-                    self._tracer.record_chat_span(
-                        provider=self.provider,
-                        model=model,
-                        latency_ms=_lat,
-                        status="error",
-                        error_type="RactoGatewayError",
-                    )
-                if self._metrics is not None:
-                    self._metrics.record_request(
-                        provider=self.provider,
-                        model=model,
-                        operation="stream",
-                        status="error",
-                        latency_s=(time.perf_counter() - t0),
-                    )
-            raise
-        except Exception as exc:
-            if not _span_recorded:
-                _lat = (time.perf_counter() - t0) * 1000
-                if self._tracer is not None:
-                    self._tracer.record_chat_span(
-                        provider=self.provider,
-                        model=model,
-                        latency_ms=_lat,
-                        status="error",
-                        error_type=type(exc).__name__,
-                    )
-                if self._metrics is not None:
-                    self._metrics.record_request(
-                        provider=self.provider,
-                        model=model,
-                        operation="stream",
-                        status="error",
-                        latency_s=(time.perf_counter() - t0),
-                    )
-            raise _wrap_provider_error(exc, "huggingface") from exc
+        async for event in await client.chat_completion(**request):
+            chunk = self._process_hf_event(event, accumulated, tc_acc)
+            if chunk is not None:
+                accumulated = chunk.accumulated_text
+                yield chunk
 
     # ------------------------------------------------------------------
     # Embeddings  (sync / async)

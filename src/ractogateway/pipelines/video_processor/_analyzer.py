@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import io
+import logging
 import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
@@ -24,6 +25,9 @@ from ._models import FrameAnalysisMode, FrameEntry, VideoProcessorUsage
 # ---------------------------------------------------------------------------
 # Lazy imports
 # ---------------------------------------------------------------------------
+
+
+logger = logging.getLogger(__name__)
 
 
 def _require_pil():  # type: ignore[return]
@@ -107,7 +111,8 @@ def _build_attachment_config(
                 ):
                     try:
                         return config_cls(**payload)
-                    except Exception:  # noqa: BLE001
+                    except Exception as exc:  # noqa: BLE001 - try the next config shape
+                        logger.debug("ChatConfig shape %s rejected: %s", sorted(payload), exc)
                         continue
         except ImportError:  # noqa: S110
             continue

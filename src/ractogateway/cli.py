@@ -54,7 +54,17 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--only-aliases",
         action="store_true",
-        help="Reject model names that are not configured aliases.",
+        help="Reject model names that are not configured aliases (the default).",
+    )
+    serve.add_argument(
+        "--allow-any-model",
+        action="store_true",
+        help="Also accept any 'provider/model' string, not only the aliases.",
+    )
+    serve.add_argument(
+        "--allow-unauthenticated",
+        action="store_true",
+        help="Allow a non-local --host without --api-key (auth enforced by a proxy).",
     )
     serve.add_argument(
         "--api-key",
@@ -143,6 +153,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         updates["models"] = {**cfg.models, **dict(_parse_alias(m) for m in args.model)}
     if args.only_aliases:
         updates["allow_any_model"] = False
+    elif args.allow_any_model:
+        updates["allow_any_model"] = True
     if args.api_key:
         updates["api_keys"] = [*cfg.api_keys, *args.api_key]
     if args.retries is not None:
@@ -158,12 +170,21 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if updates:
         cfg = GatewayServerConfig.model_validate({**cfg.model_dump(), **updates})
     if args.host not in ("127.0.0.1", "localhost", "::1") and not cfg.api_keys:
-        print(
-            "warning: serving on a non-local address without --api-key; anyone who can "
-            "reach this port can spend your provider credits.",
-            file=sys.stderr,
-        )
-    serve(cfg, host=args.host, port=args.port)
+        if not args.allow_unauthenticated:
+            print(
+                "error: refusing to serve on a non-local address without --api-key; anyone "
+                "who can reach this port could spend your provider credits. Pass "
+                "--allow-unauthenticated if a proxy in front enforces auth.",
+                file=sys.stderr,
+            )
+            return 2
+        print("warning: serving without authentication.", file=sys.stderr)
+    serve(
+        cfg,
+        host=args.host,
+        port=args.port,
+        allow_unauthenticated=bool(args.allow_unauthenticated),
+    )
     return 0
 
 

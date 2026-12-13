@@ -74,6 +74,7 @@ import asyncio
 import difflib
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -94,6 +95,9 @@ from ractogateway.prompts.engine import RactoPrompt
 # ---------------------------------------------------------------------------
 # Sentinel — distinguishes "caller passed None" from "not provided"
 # ---------------------------------------------------------------------------
+
+logger = logging.getLogger(__name__)
+
 
 _UNSET: Any = object()
 
@@ -390,7 +394,109 @@ def _build_classifier_message(  # noqa: PLR0913
 # ---------------------------------------------------------------------------
 
 
-def _parse_and_validate(  # noqa: PLR0912, PLR0913
+def _load_json_object(raw_content: str) -> dict[str, Any]:
+    json_text = _extract_json(raw_content)
+    try:
+        data = json.loads(json_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"LLM response is not valid JSON: {exc}. Received: {json_text[:300]!r}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected a JSON object, got {type(data).__name__}.")
+    return data
+
+
+def _raw_selection(data: dict[str, Any], selection_mode: str) -> list[str]:
+    raw_selected = data.get("selected")
+    if raw_selected is None:
+        raise ValueError(f"LLM response missing 'selected' field. Keys found: {list(data.keys())}")
+    if isinstance(raw_selected, str):
+        raw_list = [raw_selected]
+    elif isinstance(raw_selected, list):
+        raw_list = [str(x) for x in raw_selected]
+    else:
+        raise ValueError(f"'selected' must be string or list, got {type(raw_selected).__name__}.")
+    if not raw_list:
+        raise ValueError("'selected' is empty — LLM must choose at least one option.")
+    return raw_list[:1] if selection_mode == "single" else raw_list
+
+
+def _validate_options(
+    raw_list: list[str],
+    options: list[str],
+    options_enum: type[Enum],
+    case_sensitive: bool,
+    fuzzy_fallback: bool,
+) -> tuple[list[str], bool]:
+    """Map raw choices onto *options* (exact, then optional fuzzy); returns (choices, fuzzy?)."""
+    validated: list[str] = []
+    fuzzy_corrected = False
+    for raw in raw_list:
+        matched = _match_exact(raw, options, case_sensitive)
+        if matched is None and fuzzy_fallback:
+            matched = _match_fuzzy(raw, options, case_sensitive)
+            fuzzy_corrected = fuzzy_corrected or matched is not None
+        if matched is None:
+            close = difflib.get_close_matches(raw, options, n=3, cutoff=0.4)
+            hint = f"  Closest: {close}" if close else ""
+            raise ValueError(
+                f"LLM returned {raw!r} which does not match any option.{hint} "
+                f"Valid options: {options}"
+            )
+        try:
+            options_enum(matched)  # belt-and-suspenders
+        except ValueError as exc:
+            raise ValueError(f"Option {matched!r} not in options Enum.") from exc
+        if matched not in validated:
+            validated.append(matched)
+    return validated, fuzzy_corrected
+
+
+def _clamp(value: Any) -> float:
+    return max(0.0, min(1.0, float(value)))
+
+
+def _confidences(data: dict[str, Any], selection_mode: str, count: int) -> list[float]:
+    if selection_mode == "single":
+        raw_conf = data.get("confidence")
+        return [_clamp(raw_conf if raw_conf is not None else 1.0)]
+    raw_confs = data.get("confidences")
+    if not (isinstance(raw_confs, list) and raw_confs):
+        return [1.0] * count
+    confidences = [_clamp(c) for c in raw_confs[:count]]
+    return confidences + [1.0] * (count - len(confidences))
+
+
+def _apply_threshold(
+    validated: list[str], confidences: list[float], threshold: float | None
+) -> tuple[list[str], list[float]]:
+    """Keep choices at or above *threshold*; if none qualify keep the single best."""
+    if threshold is None or not confidences:
+        return validated, confidences
+    kept = [(o, c) for o, c in zip(validated, confidences, strict=False) if c >= threshold]
+    if not kept:
+        kept = [max(zip(validated, confidences, strict=False), key=lambda x: x[1])]
+    return [o for o, _ in kept], [c for _, c in kept]
+
+
+def _all_scores(data: dict[str, Any], options: list[str]) -> dict[str, float] | None:
+    raw_scores = data.get("all_scores") or {}
+    if not isinstance(raw_scores, dict):
+        return None
+    scores: dict[str, float] = {}
+    for opt in options:
+        score_raw = raw_scores.get(opt)
+        if score_raw is None:  # case-insensitive fallback
+            score_raw = next(
+                (v for k, v in raw_scores.items() if _norm(k, False) == _norm(opt, False)),
+                None,
+            )
+        scores[opt] = _clamp(score_raw) if score_raw is not None else 0.0
+    return scores
+
+
+def _parse_and_validate(  # noqa: PLR0913
     raw_content: str,
     options: list[str],
     options_enum: type[Enum],
@@ -408,114 +514,23 @@ def _parse_and_validate(  # noqa: PLR0912, PLR0913
     -------
     selected, confidences, all_scores, reasoning, fuzzy_corrected
     """
-    json_text = _extract_json(raw_content)
-    try:
-        data = json.loads(json_text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(
-            f"LLM response is not valid JSON: {exc}. Received: {json_text[:300]!r}"
-        ) from exc
-
-    if not isinstance(data, dict):
-        raise ValueError(f"Expected a JSON object, got {type(data).__name__}.")
-
-    # ── selected ─────────────────────────────────────────────────────────
-    raw_selected = data.get("selected")
-    if raw_selected is None:
-        raise ValueError(f"LLM response missing 'selected' field. Keys found: {list(data.keys())}")
-
-    raw_list: list[str]
-    if isinstance(raw_selected, str):
-        raw_list = [raw_selected]
-    elif isinstance(raw_selected, list):
-        raw_list = [str(x) for x in raw_selected]
-    else:
-        raise ValueError(f"'selected' must be string or list, got {type(raw_selected).__name__}.")
-
-    if not raw_list:
-        raise ValueError("'selected' is empty — LLM must choose at least one option.")
-
-    if selection_mode == "single":
-        raw_list = raw_list[:1]
-
-    # ── Enum validation with optional fuzzy fallback ──────────────────────
-    validated: list[str] = []
-    fuzzy_corrected = False
-
-    for raw in raw_list:
-        matched = _match_exact(raw, options, case_sensitive)
-
-        if matched is None and fuzzy_fallback:
-            matched = _match_fuzzy(raw, options, case_sensitive)
-            if matched is not None:
-                fuzzy_corrected = True
-
-        if matched is None:
-            close = difflib.get_close_matches(raw, options, n=3, cutoff=0.4)
-            hint = f"  Closest: {close}" if close else ""
-            raise ValueError(
-                f"LLM returned {raw!r} which does not match any option.{hint} "
-                f"Valid options: {options}"
-            )
-
-        # Confirm against the Enum (belt-and-suspenders)
-        try:
-            options_enum(matched)
-        except ValueError as exc:
-            raise ValueError(f"Option {matched!r} not in options Enum.") from exc
-
-        if matched not in validated:
-            validated.append(matched)
-
-    # ── confidences ───────────────────────────────────────────────────────
+    data = _load_json_object(raw_content)
+    validated, fuzzy_corrected = _validate_options(
+        _raw_selection(data, selection_mode),
+        options,
+        options_enum,
+        case_sensitive,
+        fuzzy_fallback,
+    )
     confidences: list[float] | None = None
     if include_confidence:
-        if selection_mode == "single":
-            raw_conf = data.get("confidence")
-            c = float(raw_conf) if raw_conf is not None else 1.0
-            confidences = [max(0.0, min(1.0, c))]
-        else:
-            raw_confs = data.get("confidences")
-            if isinstance(raw_confs, list) and raw_confs:
-                confidences = [max(0.0, min(1.0, float(c))) for c in raw_confs[: len(validated)]]
-                while len(confidences) < len(validated):
-                    confidences.append(1.0)
-            else:
-                confidences = [1.0] * len(validated)
-
-        if confidence_threshold is not None and confidences:
-            paired = list(zip(validated, confidences))
-            filtered = [(o, c) for o, c in paired if c >= confidence_threshold]
-            if filtered:
-                validated = [p[0] for p in filtered]
-                confidences = [p[1] for p in filtered]
-            else:
-                best = max(zip(validated, confidences), key=lambda x: x[1])
-                validated, confidences = [best[0]], [best[1]]
-
-    # ── all_scores ────────────────────────────────────────────────────────
-    all_scores: dict[str, float] | None = None
-    if score_all:
-        raw_scores = data.get("all_scores") or {}
-        if isinstance(raw_scores, dict):
-            all_scores = {}
-            for opt in options:
-                # Try exact key first, then case-insensitive fallback
-                score_raw = raw_scores.get(opt)
-                if score_raw is None:
-                    score_raw = next(
-                        (v for k, v in raw_scores.items() if _norm(k, False) == _norm(opt, False)),
-                        None,
-                    )
-                all_scores[opt] = (
-                    max(0.0, min(1.0, float(score_raw))) if score_raw is not None else 0.0
-                )
-
-    # ── reasoning ─────────────────────────────────────────────────────────
-    reasoning: str | None = None
-    if include_reasoning:
-        reasoning = str(data.get("reasoning", "")).strip() or None
-
+        validated, confidences = _apply_threshold(
+            validated,
+            _confidences(data, selection_mode, len(validated)),
+            confidence_threshold,
+        )
+    all_scores = _all_scores(data, options) if score_all else None
+    reasoning = (str(data.get("reasoning", "")).strip() or None) if include_reasoning else None
     return validated, confidences, all_scores, reasoning, fuzzy_corrected
 
 
@@ -1428,8 +1443,8 @@ class ListClassifierPipeline:
         )
         try:
             self._exact_cache.put(*key, _result_to_llm_response(result))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - cache is optional
+            logger.warning("Classifier exact-cache write failed: %s", exc)
 
     def _lookup_semantic_cache(self, user_query: str) -> ClassifierResult | None:
         """Return a cached :class:`ClassifierResult` on a semantic hit, else ``None``."""
@@ -1452,8 +1467,8 @@ class ListClassifierPipeline:
             return
         try:
             self._semantic_cache.put(user_query, _result_to_llm_response(result))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - cache is optional
+            logger.warning("Classifier semantic-cache write failed: %s", exc)
 
     # ------------------------------------------------------------------
     # Audit logging
@@ -1479,8 +1494,8 @@ class ListClassifierPipeline:
                 latency_ms=latency_ms,
             )
             self._audit_logger.log(entry)
-        except Exception:  # noqa: BLE001
-            pass  # audit errors must never break the pipeline
+        except Exception as exc:  # noqa: BLE001 - audit errors must never break the pipeline
+            logger.warning("Classifier audit log write failed: %s", exc, exc_info=True)
 
     # ------------------------------------------------------------------
     # Rate limiting
@@ -1531,8 +1546,8 @@ class ListClassifierPipeline:
             self._memory.append(session_id, "user", user_query)
             if answer:
                 self._memory.append(session_id, "assistant", answer)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - memory is optional
+            logger.warning("Classifier memory write failed for session %r: %s", session_id, exc)
 
     # ------------------------------------------------------------------
     # Telemetry

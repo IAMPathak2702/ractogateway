@@ -89,7 +89,12 @@ class RedisChatMemory:
     def _client(self) -> Any:
         if self._provided_client is not None:
             return self._provided_client
-        return _require_redis().from_url(self._url, decode_responses=True)
+        cached: Any | None = getattr(self, "_cached_client", None)
+        if cached is None:
+            # One client (one connection pool) per instance, reused by every call.
+            cached = _require_redis().from_url(self._url, decode_responses=True)
+            self._cached_client = cached
+        return cached
 
     def _key(self, conversation_id: str) -> str:
         return f"{self._config.key_prefix}:{conversation_id}"

@@ -108,8 +108,49 @@ class LLMResponse(BaseModel):
         default=None,
         description="The raw, unmodified provider response for debugging.",
     )
+    cache_hit: bool = Field(
+        default=False,
+        description=(
+            "``True`` when this response was served from an exact or semantic cache. "
+            "Cache hits have ``cost_usd == 0.0`` and ``provider_calls == 0``."
+        ),
+    )
+    provider_calls: int = Field(
+        default=1,
+        ge=0,
+        description=(
+            "Number of provider API calls behind this response, including "
+            "validation retries and tool turns. ``usage`` and ``cost_usd`` are the "
+            "sum over all of them."
+        ),
+    )
+    autofilled_fields: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Required fields the library filled with placeholders because the model "
+            "omitted them (only when ``ChatConfig.allow_autofill=True``). Non-empty "
+            "means ``parsed`` is partial and must not be trusted as model output."
+        ),
+    )
 
     model_config = {"arbitrary_types_allowed": True}
+
+
+def accumulate_response(prev: LLMResponse | None, nxt: LLMResponse) -> LLMResponse:
+    """Return *nxt* with usage, cost and call count summed with *prev*.
+
+    Used after every validation retry and tool turn so the final
+    :class:`LLMResponse` reports what was actually billed, not only the last
+    call.  *nxt* is modified in place and returned.
+    """
+    if prev is None:
+        return nxt
+    keys = set(prev.usage) | set(nxt.usage)
+    nxt.usage = {k: int(prev.usage.get(k, 0)) + int(nxt.usage.get(k, 0)) for k in keys}
+    if prev.cost_usd is not None or nxt.cost_usd is not None:
+        nxt.cost_usd = (prev.cost_usd or 0.0) + (nxt.cost_usd or 0.0)
+    nxt.provider_calls = prev.provider_calls + nxt.provider_calls
+    return nxt
 
 
 # ---------------------------------------------------------------------------
@@ -172,6 +213,11 @@ class BaseLLMAdapter(ABC):
     #: Optional pricing overrides used to compute ``LLMResponse.cost_usd``.
     price_table: dict[str, ModelPricing] | None = None
 
+    #: ``True`` when the adapter accepts ``tool_exchanges=`` and sends tool
+    #: results back as native tool messages (see ``adapters._tool_messages``).
+    #: Kits fall back to a synthetic user message otherwise.
+    supports_native_tool_messages: bool = False
+
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Wrap every concrete ``run`` / ``arun`` with the retry policy."""
         super().__init_subclass__(**kwargs)
@@ -194,6 +240,42 @@ class BaseLLMAdapter(ABC):
         self.model = model
         self.api_key = api_key
         self._extra = kwargs
+
+    # ------------------------------------------------------------------
+    # Client reuse
+    # ------------------------------------------------------------------
+
+    def _make_client(self, *, async_: bool = False) -> Any:  # pragma: no cover
+        """Build a new provider SDK client.  Concrete adapters override this."""
+        raise NotImplementedError
+
+    def _shared_client(self, *, async_: bool = False) -> Any:
+        """Cached SDK client: one sync client, one async client per event loop.
+
+        Avoids a new connection pool and TLS handshake per request.
+        """
+        from ractogateway.adapters._client_cache import cache_for
+
+        cache = cache_for(self)
+        if async_:
+            return cache.async_(lambda: self._make_client(async_=True))
+        return cache.sync(lambda: self._make_client(async_=False))
+
+    def _sdk_retry_kwargs(self) -> dict[str, Any]:
+        """``timeout`` and, when a RetryPolicy owns retries, ``max_retries=0``.
+
+        Without this, SDK-level retries (2 by default for OpenAI / Anthropic)
+        multiply with :class:`~ractogateway.resilience.RetryPolicy` attempts.
+        """
+        from ractogateway.adapters._client_cache import request_timeout
+
+        kw: dict[str, Any] = {}
+        timeout = request_timeout()
+        if timeout is not None:
+            kw["timeout"] = timeout
+        if self.retry_policy is not None:
+            kw["max_retries"] = 0
+        return kw
 
     # ------------------------------------------------------------------
     # Tool translation

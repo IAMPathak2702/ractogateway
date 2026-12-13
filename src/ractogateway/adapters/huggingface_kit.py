@@ -62,6 +62,8 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
     """
 
     provider: str = "huggingface"
+    #: Receives ``tool_exchanges=`` and sends tool results as native messages.
+    supports_native_tool_messages: bool = True
 
     def __init__(
         self,
@@ -84,8 +86,10 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
 
     def _make_client(self, *, async_: bool = False) -> Any:
         """Return a sync or async HuggingFace InferenceClient."""
+        from ractogateway.adapters._client_cache import request_timeout
+
         hf = _require_huggingface_hub()
-        params: dict[str, Any] = {}
+        params: dict[str, Any] = {"timeout": request_timeout()}
         token = self._resolve_token()
         if token:
             params["token"] = token
@@ -195,6 +199,9 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Build the kwargs dict for ``client.chat_completion(**request)``."""
+        from ractogateway.adapters._tool_messages import openai_tool_messages, pop_tool_kwargs
+
+        exchanges, followup = pop_tool_kwargs(kwargs)
         _atts = list(kwargs.pop("attachments", None) or [])
         messages = prompt.to_messages(user_message, attachments=_atts, provider="openai")
         if history:
@@ -204,6 +211,9 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
                 messages[-1],
             ]
 
+        messages = [*messages, *openai_tool_messages(exchanges)]
+        if followup:
+            messages.append({"role": "user", "content": followup})
         request: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -231,7 +241,7 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
         **kwargs: Any,
     ) -> LLMResponse:
         """Execute a chat request synchronously."""
-        client = self._make_client()
+        client = self._shared_client()
         request = self._build_request(
             prompt,
             user_message,
@@ -261,7 +271,7 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
         **kwargs: Any,
     ) -> LLMResponse:
         """Execute a chat request asynchronously."""
-        client = self._make_client(async_=True)
+        client = self._shared_client(async_=True)
         request = self._build_request(
             prompt,
             user_message,

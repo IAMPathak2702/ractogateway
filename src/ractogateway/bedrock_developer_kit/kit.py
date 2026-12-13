@@ -21,30 +21,20 @@ from __future__ import annotations
 import asyncio
 import base64
 import json as _json
-import time
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
+from ractogateway._chat_pipeline import ChatPipelineMixin
 from ractogateway._models.chat import ChatConfig
 from ractogateway._models.embedding import EmbeddingConfig, EmbeddingResponse, EmbeddingVector
 from ractogateway._models.stream import StreamChunk, StreamDelta
-from ractogateway._tool_runtime import (
-    build_tool_followup_user_message,
-    execute_tool_calls_async,
-    execute_tool_calls_sync,
-)
-from ractogateway._validation import (
-    async_validate_and_retry,
-    validate_and_retry,
-    validate_stream_final,
-    with_inferred_response_model,
-)
-from ractogateway.adapters.base import ChatTurn, FinishReason, LLMResponse, ToolCallResult
+from ractogateway.adapters.base import FinishReason, ToolCallResult
 from ractogateway.adapters.bedrock_kit import (
     DEFAULT_BEDROCK_MODEL,
     BedrockLLMKit,
     BedrockStreamState,
     raise_bedrock_error,
+    wrap_bedrock_error,
 )
 from ractogateway.bedrock_developer_kit._models import (
     BedrockModelInfo,
@@ -74,7 +64,7 @@ _MAX_IMAGE_BYTES = 50 * 1024 * 1024
 _COHERE_BATCH = 96
 
 
-class BedrockDeveloperKit:
+class BedrockDeveloperKit(ChatPipelineMixin):
     """Amazon Bedrock developer kit — chat, streaming, embeddings and the
     full RactoGateway middleware stack.
 
@@ -179,45 +169,6 @@ class BedrockDeveloperKit:
     # Resolution helpers
     # ------------------------------------------------------------------
 
-    def _resolve_prompt(self, config: ChatConfig) -> RactoPrompt:
-        if not isinstance(config, ChatConfig):
-            raise TypeError(
-                f"chat() expects a ChatConfig object, got {type(config).__name__!r}. "
-                "Example: kit.chat(ChatConfig(user_message='Hello'))"
-            )
-        prompt = config.prompt or self._default_prompt
-        if prompt is None:
-            return RactoPrompt(
-                role="You are a helpful AI assistant.",
-                aim="Answer the user's question accurately and helpfully.",
-                constraints=["Be accurate, clear, and concise."],
-                tone="Helpful and professional.",
-                output_format="text",
-            )
-        return prompt
-
-    def _resolve_model(self, user_message: str) -> str:
-        if self._router is not None:
-            return self._router.route(user_message)
-        return self._model
-
-    def _prepare(self, config: ChatConfig) -> tuple[RactoPrompt, str, ChatConfig, ChatConfig]:
-        prompt = self._resolve_prompt(config)
-        if config.chain_of_thought:
-            from ractogateway._cot import apply_chain_of_thought
-
-            prompt = apply_chain_of_thought(prompt)
-        model = self._resolve_model(config.user_message)
-        if self._truncator is not None:
-            config = self._truncator.truncate(config, model)
-        return prompt, model, config, with_inferred_response_model(config, prompt)
-
-    @staticmethod
-    def _history(config: ChatConfig) -> list[ChatTurn] | None:
-        if not config.history:
-            return None
-        return [ChatTurn(role=m.role.value, content=m.content) for m in config.history]
-
     @staticmethod
     def _run_kwargs(config: ChatConfig, *, first: bool) -> dict[str, Any]:
         kw: dict[str, Any] = {
@@ -238,266 +189,43 @@ class BedrockDeveloperKit:
     # Telemetry helpers
     # ------------------------------------------------------------------
 
-    def _cache_lookup(
-        self, config: ChatConfig, system_prompt: str, model: str, t0: float
-    ) -> LLMResponse | None:
-        if self._exact_cache is not None:
-            cached = self._exact_cache.get(
-                config.user_message, system_prompt, model, config.temperature, config.max_tokens
-            )
-            if cached is not None:
-                self._record_cache_hit("exact", model, t0)
-                return cached
-        if self._semantic_cache is not None:
-            sem = self._semantic_cache.get(config.user_message)
-            if sem is not None:
-                self._record_cache_hit("semantic", model, t0)
-                return sem
-        if self._metrics is not None:
-            if self._exact_cache is not None:
-                self._metrics.record_cache_miss("exact")
-            if self._semantic_cache is not None:
-                self._metrics.record_cache_miss("semantic")
-        return None
-
-    def _cache_store(
-        self, config: ChatConfig, system_prompt: str, model: str, response: LLMResponse
-    ) -> None:
-        if self._exact_cache is not None:
-            self._exact_cache.put(
-                config.user_message,
-                system_prompt,
-                model,
-                config.temperature,
-                config.max_tokens,
-                response,
-            )
-        if self._semantic_cache is not None:
-            self._semantic_cache.put(config.user_message, response)
-
-    def _record_cache_hit(self, kind: str, model: str, t0: float) -> None:
-        lat = (time.perf_counter() - t0) * 1000
-        if self._metrics is not None:
-            self._metrics.record_cache_hit(kind)
-        if self._tracer is not None:
-            self._tracer.record_chat_span(
-                provider=self.provider, model=model, latency_ms=lat, cache_hit=kind
-            )
-
-    def _record_ok(
-        self,
-        operation: str,
-        model: str,
-        t0: float,
-        usage: dict[str, int],
-        tool_calls: list[ToolCallResult],
-    ) -> None:
-        lat = (time.perf_counter() - t0) * 1000
-        inp = usage.get("prompt_tokens", 0)
-        out = usage.get("completion_tokens", 0)
-        if self._tracer is not None:
-            self._tracer.record_chat_span(
-                provider=self.provider,
-                model=model,
-                latency_ms=lat,
-                input_tokens=inp,
-                output_tokens=out,
-                tool_calls=len(tool_calls),
-            )
-        if self._metrics is not None:
-            self._metrics.record_request(
-                provider=self.provider,
-                model=model,
-                operation=operation,
-                status="ok",
-                latency_s=lat / 1000,
-                input_tokens=inp,
-                output_tokens=out,
-                tool_calls=tool_calls,
-            )
-
-    def _record_error(self, operation: str, model: str, t0: float, exc: BaseException) -> None:
-        lat = (time.perf_counter() - t0) * 1000
-        if self._tracer is not None:
-            self._tracer.record_chat_span(
-                provider=self.provider,
-                model=model,
-                latency_ms=lat,
-                status="error",
-                error_type=type(exc).__name__,
-            )
-        if self._metrics is not None:
-            self._metrics.record_request(
-                provider=self.provider,
-                model=model,
-                operation=operation,
-                status="error",
-                latency_s=lat / 1000,
-            )
-
     # ------------------------------------------------------------------
     # Chat
     # ------------------------------------------------------------------
 
-    def chat(self, config: ChatConfig) -> LLMResponse:
-        """Synchronous chat with the full middleware pipeline."""
-        t0 = time.perf_counter()
-        prompt, model, config, validation_config = self._prepare(config)
-        system_prompt = prompt.compile()
-        cached = self._cache_lookup(config, system_prompt, model, t0)
-        if cached is not None:
-            return cached
-
-        adapter = self._get_adapter(model)
-        history = self._history(config)
-
-        def _run(message: str, *, first: bool) -> LLMResponse:
-            raw = adapter.run(
-                prompt, message, history=history, **self._run_kwargs(config, first=first)
-            )
-            return validate_and_retry(
-                raw,
-                validation_config,
-                adapter_run=lambda msg: adapter.run(
-                    prompt, msg, history=history, **self._run_kwargs(config, first=False)
-                ),
-            )
-
-        try:
-            response = _run(config.user_message, first=True)
-            if config.auto_execute_tools and config.tools is not None:
-                for _ in range(config.max_tool_turns):
-                    if response.finish_reason is not FinishReason.TOOL_CALL or not (
-                        response.tool_calls
-                    ):
-                        break
-                    results = execute_tool_calls_sync(response.tool_calls, config.tools)
-                    follow_up = build_tool_followup_user_message(
-                        original_user_message=config.user_message,
-                        tool_calls=response.tool_calls,
-                        results=results,
-                    )
-                    response = _run(follow_up, first=False)
-            self._cache_store(config, system_prompt, model, response)
-            self._record_ok("chat", model, t0, response.usage, response.tool_calls)
-            return response
-        except Exception as exc:
-            self._record_error("chat", model, t0, exc)
-            raise
-
-    async def achat(self, config: ChatConfig) -> LLMResponse:
-        """Async chat with the full middleware pipeline."""
-        t0 = time.perf_counter()
-        prompt, model, config, validation_config = self._prepare(config)
-        system_prompt = prompt.compile()
-        cached = self._cache_lookup(config, system_prompt, model, t0)
-        if cached is not None:
-            return cached
-
-        adapter = self._get_adapter(model)
-        history = self._history(config)
-
-        async def _arun(message: str, *, first: bool) -> LLMResponse:
-            raw = await adapter.arun(
-                prompt, message, history=history, **self._run_kwargs(config, first=first)
-            )
-            return await async_validate_and_retry(
-                raw,
-                validation_config,
-                adapter_arun=lambda msg: adapter.arun(
-                    prompt, msg, history=history, **self._run_kwargs(config, first=False)
-                ),
-            )
-
-        try:
-            response = await _arun(config.user_message, first=True)
-            if config.auto_execute_tools and config.tools is not None:
-                for _ in range(config.max_tool_turns):
-                    if response.finish_reason is not FinishReason.TOOL_CALL or not (
-                        response.tool_calls
-                    ):
-                        break
-                    results = await execute_tool_calls_async(response.tool_calls, config.tools)
-                    follow_up = build_tool_followup_user_message(
-                        original_user_message=config.user_message,
-                        tool_calls=response.tool_calls,
-                        results=results,
-                    )
-                    response = await _arun(follow_up, first=False)
-            self._cache_store(config, system_prompt, model, response)
-            self._record_ok("chat", model, t0, response.usage, response.tool_calls)
-            return response
-        except Exception as exc:
-            self._record_error("chat", model, t0, exc)
-            raise
+    def _chat_run_kwargs(self, config: ChatConfig) -> dict[str, Any]:
+        """Same request context for the first call, validation retries and tool turns."""
+        return self._run_kwargs(config, first=True)
 
     # ------------------------------------------------------------------
     # Stream
     # ------------------------------------------------------------------
 
-    def _stream_request(self, config: ChatConfig) -> tuple[str, dict[str, Any], ChatConfig]:
-        prompt, model, config, validation_config = self._prepare(config)
-        adapter = self._get_adapter(model)
-        request = adapter._build_request(
-            prompt,
-            config.user_message,
-            history=self._history(config),
-            **self._run_kwargs(config, first=True),
-        )
-        return model, request, validation_config
-
-    def _finalise_chunk(
-        self, chunk: StreamChunk, validation_config: ChatConfig, model: str, t0: float
-    ) -> None:
-        if validation_config.response_model is not None:
-            chunk.parsed = validate_stream_final(chunk.accumulated_text, validation_config)
-        self._record_ok("stream", model, t0, chunk.usage, chunk.tool_calls)
-
-    def stream(self, config: ChatConfig) -> Iterator[StreamChunk]:
-        """Synchronous streaming via ``converse_stream``."""
-        t0 = time.perf_counter()
-        model, request, validation_config = self._stream_request(config)
+    def _stream_events(self, request: Any, model: str) -> Iterator[StreamChunk]:
+        """Converse ``converse_stream`` events -> chunks (always ends with a final chunk)."""
         adapter = self._get_adapter(model)
         state = BedrockStreamState()
-        try:
-            for event in adapter.iter_stream_events(request):
-                chunk = self._process_bedrock_event(event, state)
-                if chunk is None:
-                    continue
-                if chunk.is_final:
-                    self._finalise_chunk(chunk, validation_config, model, t0)
+        for event in adapter.iter_stream_events(request):
+            chunk = self._process_bedrock_event(event, state)
+            if chunk is not None:
                 yield chunk
-            if not state.final_emitted:
-                chunk = self._final_chunk(state, raw=None)
-                self._finalise_chunk(chunk, validation_config, model, t0)
-                yield chunk
-        except Exception as exc:
-            if not state.final_emitted:
-                self._record_error("stream", model, t0, exc)
-            raise_bedrock_error(exc)
+        if not state.final_emitted:
+            yield self._final_chunk(state, raw=None)
 
-    async def astream(self, config: ChatConfig) -> AsyncIterator[StreamChunk]:
-        """Async streaming via ``converse_stream`` (driven from a worker thread)."""
-        t0 = time.perf_counter()
-        model, request, validation_config = self._stream_request(config)
+    async def _astream_events(self, request: Any, model: str) -> AsyncIterator[StreamChunk]:
+        """Async Converse stream (driven from a worker thread by the adapter)."""
         adapter = self._get_adapter(model)
         state = BedrockStreamState()
-        try:
-            async for event in adapter.aiter_stream_events(request):
-                chunk = self._process_bedrock_event(event, state)
-                if chunk is None:
-                    continue
-                if chunk.is_final:
-                    self._finalise_chunk(chunk, validation_config, model, t0)
+        async for event in adapter.aiter_stream_events(request):
+            chunk = self._process_bedrock_event(event, state)
+            if chunk is not None:
                 yield chunk
-            if not state.final_emitted:
-                chunk = self._final_chunk(state, raw=None)
-                self._finalise_chunk(chunk, validation_config, model, t0)
-                yield chunk
-        except Exception as exc:
-            if not state.final_emitted:
-                self._record_error("stream", model, t0, exc)
-            raise_bedrock_error(exc)
+        if not state.final_emitted:
+            yield self._final_chunk(state, raw=None)
+
+    def _wrap_stream_error(self, exc: Exception) -> Exception:
+        """botocore-aware error mapping."""
+        return wrap_bedrock_error(exc)
 
     # ------------------------------------------------------------------
     # Stream event processing

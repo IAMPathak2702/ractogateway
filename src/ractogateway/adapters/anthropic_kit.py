@@ -10,6 +10,7 @@ from ractogateway._model_caps import (
     anthropic_effort,
     anthropic_thinking_param,
 )
+from ractogateway.adapters._tool_messages import anthropic_tool_messages, pop_tool_kwargs
 from ractogateway.adapters.base import (
     BaseLLMAdapter,
     ChatTurn,
@@ -35,6 +36,20 @@ def _require_anthropic() -> Any:
 
 #: Platforms the Anthropic SDK can reach Claude through.
 ANTHROPIC_PLATFORMS: tuple[str, ...] = ("anthropic", "bedrock", "vertex", "foundry")
+
+
+def _append_followup(messages: list[dict[str, Any]], followup: str | None) -> list[dict[str, Any]]:
+    """Add *followup* as a text block on the last user turn (roles must alternate)."""
+    if not followup:
+        return messages
+    last = messages[-1]
+    if last.get("role") == "user":
+        content = last["content"]
+        blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+        messages[-1] = {"role": "user", "content": [*blocks, {"type": "text", "text": followup}]}
+    else:
+        messages.append({"role": "user", "content": followup})
+    return messages
 
 
 def make_anthropic_client(
@@ -121,6 +136,8 @@ class AnthropicLLMKit(BaseLLMAdapter):
     """
 
     provider: str = "anthropic"
+    #: Receives ``tool_exchanges=`` and sends tool results as native messages.
+    supports_native_tool_messages: bool = True
 
     def __init__(
         self,
@@ -144,11 +161,12 @@ class AnthropicLLMKit(BaseLLMAdapter):
     # ------------------------------------------------------------------
 
     def _make_client(self, *, async_: bool = False) -> Any:
+        # User-supplied client_kwargs win over the timeout / retry defaults.
         return make_anthropic_client(
             platform=self.platform,
             api_key=self.api_key,
             async_=async_,
-            client_kwargs=self.client_kwargs,
+            client_kwargs={**self._sdk_retry_kwargs(), **(self.client_kwargs or {})},
         )
 
     # ------------------------------------------------------------------
@@ -250,7 +268,7 @@ class AnthropicLLMKit(BaseLLMAdapter):
         max_tokens: int = 4096,
         **kwargs: Any,
     ) -> LLMResponse:
-        client = self._make_client()
+        client = self._shared_client()
         request = self._build_request(
             prompt,
             user_message,
@@ -279,7 +297,7 @@ class AnthropicLLMKit(BaseLLMAdapter):
         max_tokens: int = 4096,
         **kwargs: Any,
     ) -> LLMResponse:
-        client = self._make_client(async_=True)
+        client = self._shared_client(async_=True)
         request = self._build_request(
             prompt,
             user_message,
@@ -317,6 +335,7 @@ class AnthropicLLMKit(BaseLLMAdapter):
         caps = anthropic_caps(self.model)
         effort = anthropic_effort(caps, kwargs.pop("reasoning_effort", None))
         prompt_caching = bool(kwargs.pop("prompt_caching", False))
+        exchanges, followup = pop_tool_kwargs(kwargs)
         system_prompt = prompt.compile()
         _atts = list(kwargs.pop("attachments", None) or [])
         _tmp = prompt.to_messages(user_message, attachments=_atts, provider="anthropic")
@@ -327,7 +346,14 @@ class AnthropicLLMKit(BaseLLMAdapter):
         request: dict[str, Any] = {
             "model": self.model,
             "system": system_prompt,
-            "messages": [*history_msgs, {"role": "user", "content": user_content}],
+            "messages": _append_followup(
+                [
+                    *history_msgs,
+                    {"role": "user", "content": user_content},
+                    *anthropic_tool_messages(exchanges),
+                ],
+                followup,
+            ),
             "max_tokens": max_tokens,
         }
         thinking = anthropic_thinking_param(

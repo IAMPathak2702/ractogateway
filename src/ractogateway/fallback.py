@@ -17,11 +17,29 @@ moves to the next one::
 
 Streams fall back only while no chunk has been yielded yet; a failure
 mid-stream is re-raised, because the caller has already seen partial output.
+
+What triggers a fallback
+------------------------
+By default only *provider* failures: timeouts, connection errors, rate limits
+(429), 5xx / unknown-status API errors and auth errors (credentials are per
+provider).  Request problems — 4xx bad requests, guardrail violations, budget
+limits, structured-output validation — are raised at once, because another
+provider would not fix them.
+
+Circuit breaker
+---------------
+After ``breaker_threshold`` consecutive provider failures a kit is skipped for
+``breaker_cooldown`` seconds, so requests stop paying a dead provider's
+latency (and retries).  After the cool-down one trial request is let through
+(half-open); success closes the breaker, failure re-opens it.  Set
+``breaker_threshold=0`` to disable.
 """
 
 from __future__ import annotations
 
 import functools
+import threading
+import time
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import Any
 
@@ -29,7 +47,12 @@ from ractogateway._models.chat import ChatConfig
 from ractogateway._models.embedding import EmbeddingConfig, EmbeddingResponse
 from ractogateway._models.stream import StreamChunk
 from ractogateway.adapters.base import LLMResponse
-from ractogateway.exceptions import RactoGatewayError
+from ractogateway.exceptions import (
+    RactoGatewayAPIError,
+    RactoGatewayAuthError,
+    RactoGatewayError,
+    RactoGatewayTimeoutError,
+)
 from ractogateway.resilience import RetryPolicy, aretry_call, retry_call
 
 #: Called as ``on_fallback(failed_index, error, next_index)`` before moving on.
@@ -51,8 +74,67 @@ class AllProvidersFailedError(RactoGatewayError):
         self.errors = errors
 
 
+_HTTP_CLIENT_ERROR_MIN = 400
+_HTTP_SERVER_ERROR_MIN = 500
+#: 4xx statuses that are provider-side conditions rather than bad requests.
+_PROVIDER_4XX = frozenset({408, 429})
+
+
 def _default_should_fallback(exc: BaseException) -> bool:
-    return isinstance(exc, RactoGatewayError)
+    """Fall back on provider failures only (see module docstring)."""
+    if isinstance(exc, (RactoGatewayTimeoutError, RactoGatewayAuthError)):
+        return True
+    if isinstance(exc, AllProvidersFailedError):
+        return True
+    if isinstance(exc, RactoGatewayAPIError):
+        status = exc.status_code
+        if status is None or status >= _HTTP_SERVER_ERROR_MIN or status in _PROVIDER_4XX:
+            return True
+        return status < _HTTP_CLIENT_ERROR_MIN
+    return False
+
+
+class _Breaker:
+    """Consecutive-failure circuit breaker for one kit (thread-safe)."""
+
+    def __init__(self, threshold: int, cooldown: float) -> None:
+        self.threshold = threshold
+        self.cooldown = cooldown
+        self._failures = 0
+        self._opened_at: float | None = None
+        self._trial_in_flight = False
+        self._lock = threading.Lock()
+
+    def allow(self) -> bool:
+        if self.threshold <= 0:
+            return True
+        with self._lock:
+            if self._opened_at is None:
+                return True
+            if time.monotonic() - self._opened_at < self.cooldown or self._trial_in_flight:
+                return False
+            self._trial_in_flight = True  # half-open: one trial request
+            return True
+
+    def success(self) -> None:
+        with self._lock:
+            self._failures = 0
+            self._opened_at = None
+            self._trial_in_flight = False
+
+    def failure(self) -> None:
+        if self.threshold <= 0:
+            return
+        with self._lock:
+            self._failures += 1
+            self._trial_in_flight = False
+            if self._failures >= self.threshold:
+                self._opened_at = time.monotonic()
+
+    @property
+    def is_open(self) -> bool:
+        with self._lock:
+            return self._opened_at is not None
 
 
 def _label(kit: Any) -> str:
@@ -75,11 +157,16 @@ class FallbackKit:
         kit before falling back to the next one.
     should_fallback:
         Decides whether an exception moves the call to the next kit.
-        Default: any :class:`~ractogateway.exceptions.RactoGatewayError`
-        (rate limits, outages, timeouts, auth, bad requests, validation).
-        Other exceptions — programming errors — are raised at once.
+        Default: provider failures only — timeouts, connection errors, 429,
+        5xx and auth errors.  Bad requests (4xx), guardrail, budget and
+        validation errors and programming errors are raised at once.
     on_fallback:
         Optional hook called before moving to the next kit, e.g. for logging.
+    breaker_threshold:
+        Consecutive provider failures that open a kit's circuit breaker
+        (default 5; ``0`` disables the breaker).
+    breaker_cooldown:
+        Seconds an open breaker skips its kit before a half-open trial.
     **kit_kwargs:
         Constructor arguments for kits built from model strings
         (``default_prompt=``, ``tracer=`` ...).
@@ -94,6 +181,8 @@ class FallbackKit:
         retry: RetryPolicy | None = None,
         should_fallback: Callable[[BaseException], bool] | None = None,
         on_fallback: FallbackHook | None = None,
+        breaker_threshold: int = 5,
+        breaker_cooldown: float = 30.0,
         **kit_kwargs: Any,
     ) -> None:
         if not kits:
@@ -110,6 +199,7 @@ class FallbackKit:
         self._retry = retry
         self._should_fallback = should_fallback or _default_should_fallback
         self._on_fallback = on_fallback
+        self._breakers = [_Breaker(breaker_threshold, breaker_cooldown) for _ in resolved]
 
     @property
     def _model(self) -> str:
@@ -123,7 +213,13 @@ class FallbackKit:
         members = [(i, k) for i, k in enumerate(self.kits) if hasattr(k, method)]
         if not members:
             raise AttributeError(f"No kit in this FallbackKit supports {method}().")
-        return members
+        healthy = [(i, k) for i, k in members if self._breakers[i].allow()]
+        # Every breaker open: still try the chain rather than fail without a call.
+        return healthy or members
+
+    def breaker_open(self, index: int) -> bool:
+        """``True`` while the kit at *index* is skipped by its circuit breaker."""
+        return self._breakers[index].is_open
 
     def _handle(
         self,
@@ -136,6 +232,7 @@ class FallbackKit:
     ) -> None:
         if not self._should_fallback(exc):
             raise exc
+        self._breakers[index].failure()
         errors.append((_label(kit), exc))
         if self._on_fallback is not None and position + 1 < len(members):
             self._on_fallback(index, exc, members[position + 1][0])
@@ -147,8 +244,11 @@ class FallbackKit:
             fn = getattr(kit, method)
             try:
                 if self._retry is not None:
-                    return retry_call(functools.partial(fn, arg), self._retry)
-                return fn(arg)
+                    result = retry_call(functools.partial(fn, arg), self._retry)
+                else:
+                    result = fn(arg)
+                self._breakers[index].success()
+                return result
             except Exception as exc:
                 self._handle(exc, index, position, members, errors, kit)
         raise AllProvidersFailedError(errors) from errors[-1][1]
@@ -160,8 +260,11 @@ class FallbackKit:
             fn = getattr(kit, method)
             try:
                 if self._retry is not None:
-                    return await aretry_call(functools.partial(fn, arg), self._retry)
-                return await fn(arg)
+                    result = await aretry_call(functools.partial(fn, arg), self._retry)
+                else:
+                    result = await fn(arg)
+                self._breakers[index].success()
+                return result
             except Exception as exc:
                 self._handle(exc, index, position, members, errors, kit)
         raise AllProvidersFailedError(errors) from errors[-1][1]
@@ -194,17 +297,16 @@ class FallbackKit:
                 started = False
                 try:
                     for chunk in kit.stream(config):
-                        started = True
+                        if not started:
+                            started = True
+                            self._breakers[index].success()
                         yield chunk
+                    self._breakers[index].success()
                     return
                 except Exception as exc:
                     if started:
                         raise
-                    if (
-                        self._retry is not None
-                        and attempt < attempts
-                        and self._retry.is_retryable(exc)
-                    ):
+                    if self._retry is not None and self._retry.should_retry(attempt, exc):
                         from ractogateway import resilience
 
                         resilience._sleep(self._retry.delay_for(attempt, exc))
@@ -223,17 +325,16 @@ class FallbackKit:
                 started = False
                 try:
                     async for chunk in kit.astream(config):
-                        started = True
+                        if not started:
+                            started = True
+                            self._breakers[index].success()
                         yield chunk
+                    self._breakers[index].success()
                     return
                 except Exception as exc:
                     if started:
                         raise
-                    if (
-                        self._retry is not None
-                        and attempt < attempts
-                        and self._retry.is_retryable(exc)
-                    ):
+                    if self._retry is not None and self._retry.should_retry(attempt, exc):
                         from ractogateway import resilience
 
                         await resilience._asleep(self._retry.delay_for(attempt, exc))

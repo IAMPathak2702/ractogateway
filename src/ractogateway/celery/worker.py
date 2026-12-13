@@ -85,6 +85,17 @@ def _backoff_delay(cfg: RetryConfig, attempt: int) -> float:
     return min(cfg.initial_delay_s * (cfg.backoff_factor**attempt), cfg.max_delay_s)
 
 
+def _transient(exc: BaseException) -> bool:
+    """Retry only provider conditions that can clear up: timeouts, 429, 5xx, connection.
+
+    Same classification as :class:`~ractogateway.resilience.RetryPolicy`, so a
+    4xx bad request is not retried ``max_retries`` times by the worker.
+    """
+    from ractogateway.resilience import RetryPolicy
+
+    return RetryPolicy().is_retryable(exc)
+
+
 def _map_task_result(async_result: Any, task_id: str) -> TaskResult:
     """Convert a ``celery.result.AsyncResult`` to a :class:`TaskResult`."""
     state = async_result.state  # Celery native string
@@ -176,10 +187,6 @@ class RactoCeleryWorker:
             extra: dict[str, Any],
         ) -> dict[str, Any]:
             from ractogateway._models.chat import ChatConfig, Message
-            from ractogateway.exceptions import (
-                RactoGatewayAPIError,
-                RactoGatewayTimeoutError,
-            )
 
             config = ChatConfig(
                 user_message=user_message,
@@ -190,8 +197,11 @@ class RactoCeleryWorker:
             )
             try:
                 response = kit.chat(config)
-                return cast("dict[str, Any]", response.model_dump())
-            except (RactoGatewayTimeoutError, RactoGatewayAPIError) as exc:
+                # ``raw`` is the provider SDK object: not JSON-serialisable for the broker.
+                return cast("dict[str, Any]", response.model_dump(mode="json", exclude={"raw"}))
+            except Exception as exc:
+                if not _transient(exc):
+                    raise  # auth, bad request, validation: retrying cannot help
                 delay = _backoff_delay(cfg, task_self.request.retries)
                 raise task_self.retry(
                     exc=exc,
@@ -214,11 +224,6 @@ class RactoCeleryWorker:
             path: str,
             metadata: dict[str, Any],
         ) -> list[dict[str, Any]]:
-            from ractogateway.exceptions import (
-                RactoGatewayAPIError,
-                RactoGatewayTimeoutError,
-            )
-
             if rag is None:
                 raise RuntimeError(
                     "RactoRAG is required for ingest_document. "
@@ -226,8 +231,10 @@ class RactoCeleryWorker:
                 )
             try:
                 chunks = rag.ingest(path, **metadata)
-                return [c.model_dump() for c in chunks]
-            except (RactoGatewayTimeoutError, RactoGatewayAPIError) as exc:
+                return [c.model_dump(mode="json") for c in chunks]
+            except Exception as exc:
+                if not _transient(exc):
+                    raise
                 delay = _backoff_delay(cfg, task_self.request.retries)
                 raise task_self.retry(
                     exc=exc,

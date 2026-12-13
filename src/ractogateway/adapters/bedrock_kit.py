@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
 from ractogateway._model_caps import anthropic_caps, anthropic_thinking_param, parse_claude_version
+from ractogateway.adapters._tool_messages import bedrock_tool_messages, pop_tool_kwargs
 from ractogateway.adapters.base import (
     BaseLLMAdapter,
     ChatTurn,
@@ -310,6 +311,8 @@ class BedrockLLMKit(BaseLLMAdapter):
     """
 
     provider: str = "bedrock"
+    #: Receives ``tool_exchanges=`` and sends tool results as native messages.
+    supports_native_tool_messages: bool = True
 
     def __init__(
         self,
@@ -363,7 +366,7 @@ class BedrockLLMKit(BaseLLMAdapter):
             client_kw["config"] = self._boto_config
         return session.client(service, **client_kw)
 
-    def _make_client(self) -> Any:
+    def _make_client(self, *, async_: bool = False) -> Any:  # boto3 has no async client
         if self._client is not None:
             return self._client
         with self._client_lock:
@@ -428,8 +431,16 @@ class BedrockLLMKit(BaseLLMAdapter):
         extra_fields = dict(kwargs.pop("additional_model_request_fields", None) or {})
         extra_fields.update(kwargs.pop("additionalModelRequestFields", None) or {})
 
+        exchanges, followup = pop_tool_kwargs(kwargs)
         user_content = build_bedrock_content(user_message, attachments)
         messages, extra_system = build_bedrock_messages(history, user_content)
+        messages = [*messages, *bedrock_tool_messages(exchanges)]
+        if followup:
+            last = messages[-1]
+            if last.get("role") == "user":
+                messages[-1] = {**last, "content": [*last["content"], {"text": followup}]}
+            else:
+                messages.append({"role": "user", "content": [{"text": followup}]})
 
         system: list[dict[str, Any]] = [{"text": prompt.compile()}]
         system.extend({"text": t} for t in extra_system)

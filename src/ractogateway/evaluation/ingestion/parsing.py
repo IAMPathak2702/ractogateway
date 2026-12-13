@@ -353,138 +353,153 @@ _PARA_RE = re.compile(r"\n[ \t]*\n")
 _URL_RE = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+|\S*[/\\]\S*")
 
 
+def _layout_line_endings(col: IssueCollector, d: DocRecord, text: str) -> None:
+    crlf = text.count("\r\n")
+    if crlf:
+        col.add(
+            "crlf_line_endings",
+            "info",
+            f"{crlf} CRLF line ending(s); character offsets shift by 1 per line if the "
+            "text is normalised later",
+            doc_id=d.doc_id,
+            source=d.source,
+            suggestion="Normalise to '\\n' before chunking so offsets stay valid.",
+        )
+    bare_cr = text.count("\r") - crlf
+    if bare_cr:
+        col.add(
+            "bare_carriage_return",
+            "warning",
+            f"{bare_cr} bare '\\r' line break(s) (old Mac line endings / overprint)",
+            doc_id=d.doc_id,
+            source=d.source,
+        )
+
+
+def _layout_hyphenation(col: IssueCollector, d: DocRecord, norm: str) -> None:
+    hyph = [m for m in _HYPHEN_BREAK_RE.finditer(norm) if m.group(2).islower()]
+    if hyph:
+        col.add(
+            "broken_hyphenation",
+            "warning",
+            f"{len(hyph)} word(s) hyphenated across line breaks, e.g. "
+            f"{preview(hyph[0].group(), 30)!r}",
+            doc_id=d.doc_id,
+            source=d.source,
+            start=hyph[0].start(),
+            suggestion="De-hyphenate: re.sub(r'(\\w)-\\n(\\w)', r'\\1\\2', text).",
+            count=len(hyph),
+        )
+
+
+def _layout_line_structure(col: IssueCollector, d: DocRecord, norm: str) -> bool:
+    """Vertical text, excessive breaks, hard wraps. Returns whether *norm* is segmented."""
+    lines = [ln.strip() for ln in norm.split("\n")]
+    non_empty = [ln for ln in lines if ln]
+    words = tokens(norm)
+    single = sum(1 for ln in non_empty if len(ln) == 1 and ln.isalpha())
+    if single >= 5 and single > 0.1 * len(non_empty):
+        col.add(
+            "vertical_text_lines",
+            "warning",
+            f"{single} lines hold a single letter: text was extracted one glyph per line",
+            doc_id=d.doc_id,
+            source=d.source,
+            suggestion="Use a layout-aware extractor or OCR for this file.",
+        )
+    segmented = not is_unsegmented(norm)
+    if segmented and len(words) >= 50 and norm.count("\n") > 0.5 * len(words):
+        col.add(
+            "excessive_line_breaks",
+            "warning",
+            f"{norm.count(chr(10))} line breaks for {len(words)} words",
+            doc_id=d.doc_id,
+            source=d.source,
+            suggestion="Reflow lines into paragraphs before chunking.",
+        )
+    if segmented and len(non_empty) >= 10:
+        wrapped = sum(
+            1
+            for a, b in itertools.pairwise(lines)
+            if a and b and a[-1].isalpha() and b[0].islower()
+        )
+        if wrapped > 0.5 * len(non_empty):
+            col.add(
+                "hard_wrapped_lines",
+                "info",
+                f"{wrapped} lines break mid-sentence (hard-wrapped PDF text)",
+                doc_id=d.doc_id,
+                source=d.source,
+                suggestion="Join wrapped lines so sentence-aware chunkers see whole sentences.",
+            )
+    return segmented
+
+
+def _layout_glued_words(col: IssueCollector, d: DocRecord, norm: str, max_ratio: float) -> None:
+    alpha = re.findall(r"[^\W\d_]+", _URL_RE.sub(" ", norm))
+    long_words = [w for w in alpha if len(w) > 30]
+    if alpha and len(long_words) / len(alpha) > max_ratio:
+        col.add(
+            "missing_spaces",
+            "warning",
+            f"{len(long_words)} implausibly long word(s), e.g. "
+            f"{preview(long_words[0], 40)!r}: spaces between words were lost",
+            doc_id=d.doc_id,
+            source=d.source,
+            suggestion="Enable the extractor's space inference (pdfminer laparams) or use OCR.",
+            ratio=len(long_words) / len(alpha),
+        )
+
+
+def _layout_vs_reference(col: IssueCollector, d: DocRecord, norm: str, ref: str) -> None:
+    ref_n = ref.replace("\r\n", "\n")
+    ref_paras = len(_PARA_RE.findall(ref_n))
+    ext_paras = len(_PARA_RE.findall(norm))
+    if ref_paras >= 3 and ext_paras < 0.1 * ref_paras:
+        col.add(
+            "paragraph_structure_lost",
+            "warning",
+            f"source has {ref_paras} paragraph breaks, extracted text {ext_paras}",
+            doc_id=d.doc_id,
+            source=d.source,
+            suggestion="Keep blank lines: paragraph-aware chunkers depend on them.",
+        )
+    if ref_n.count("\n") >= 5 and "\n" not in norm:
+        col.add(
+            "line_breaks_collapsed",
+            "warning",
+            "every line break of the source was collapsed into spaces",
+            doc_id=d.doc_id,
+            source=d.source,
+        )
+    rt, et = tokens(ref_n), tokens(norm)
+    if rt and et and not is_unsegmented(ref_n):
+        ratio = (sum(map(len, et)) / len(et)) / (sum(map(len, rt)) / len(rt))
+        if ratio > 1.3:
+            col.add(
+                "words_glued_vs_source",
+                "warning",
+                f"average word length is {ratio:.2f}x the source's: words were glued",
+                doc_id=d.doc_id,
+                source=d.source,
+            )
+
+
 def check_layout(docs: Sequence[DocRecord], refs: dict[str, str], cfg: EvalConfig) -> CheckOutcome:
     col = IssueCollector("layout_artifacts", cfg.max_issues_per_code)
     if not docs:
         return skipped("layout_artifacts", "no documents")
-    th = cfg.thresholds
     clean = 0
     for d in docs:
         before = col.counts["warning"] + col.counts["error"]
-        text = d.text
-        crlf = text.count("\r\n")
-        if crlf:
-            col.add(
-                "crlf_line_endings",
-                "info",
-                f"{crlf} CRLF line ending(s); character offsets shift by 1 per line if the "
-                "text is normalised later",
-                doc_id=d.doc_id,
-                source=d.source,
-                suggestion="Normalise to '\\n' before chunking so offsets stay valid.",
-            )
-        bare_cr = text.count("\r") - crlf
-        if bare_cr:
-            col.add(
-                "bare_carriage_return",
-                "warning",
-                f"{bare_cr} bare '\\r' line break(s) (old Mac line endings / overprint)",
-                doc_id=d.doc_id,
-                source=d.source,
-            )
-        norm = text.replace("\r\n", "\n").replace("\r", "\n")
-        hyph = list(_HYPHEN_BREAK_RE.finditer(norm))
-        hyph = [m for m in hyph if m.group(2).islower()]
-        if hyph:
-            col.add(
-                "broken_hyphenation",
-                "warning",
-                f"{len(hyph)} word(s) hyphenated across line breaks, e.g. "
-                f"{preview(hyph[0].group(), 30)!r}",
-                doc_id=d.doc_id,
-                source=d.source,
-                start=hyph[0].start(),
-                suggestion="De-hyphenate: re.sub(r'(\\w)-\\n(\\w)', r'\\1\\2', text).",
-                count=len(hyph),
-            )
-        lines = [ln.strip() for ln in norm.split("\n")]
-        non_empty = [ln for ln in lines if ln]
-        words = tokens(norm)
-        single = sum(1 for ln in non_empty if len(ln) == 1 and ln.isalpha())
-        if single >= 5 and single > 0.1 * len(non_empty):
-            col.add(
-                "vertical_text_lines",
-                "warning",
-                f"{single} lines hold a single letter: text was extracted one glyph per line",
-                doc_id=d.doc_id,
-                source=d.source,
-                suggestion="Use a layout-aware extractor or OCR for this file.",
-            )
-        segmented = not is_unsegmented(norm)
-        if segmented and len(words) >= 50 and norm.count("\n") > 0.5 * len(words):
-            col.add(
-                "excessive_line_breaks",
-                "warning",
-                f"{norm.count(chr(10))} line breaks for {len(words)} words",
-                doc_id=d.doc_id,
-                source=d.source,
-                suggestion="Reflow lines into paragraphs before chunking.",
-            )
-        if segmented and len(non_empty) >= 10:
-            wrapped = sum(
-                1
-                for a, b in itertools.pairwise(lines)
-                if a and b and a[-1].isalpha() and b[0].islower()
-            )
-            if wrapped > 0.5 * len(non_empty):
-                col.add(
-                    "hard_wrapped_lines",
-                    "info",
-                    f"{wrapped} lines break mid-sentence (hard-wrapped PDF text)",
-                    doc_id=d.doc_id,
-                    source=d.source,
-                    suggestion="Join wrapped lines so sentence-aware chunkers see whole "
-                    "sentences.",
-                )
-        if segmented:
-            cleaned = _URL_RE.sub(" ", norm)
-            alpha = re.findall(r"[^\W\d_]+", cleaned)
-            long_words = [w for w in alpha if len(w) > 30]
-            if alpha and len(long_words) / len(alpha) > th.max_glued_word_ratio:
-                col.add(
-                    "missing_spaces",
-                    "warning",
-                    f"{len(long_words)} implausibly long word(s), e.g. "
-                    f"{preview(long_words[0], 40)!r}: spaces between words were lost",
-                    doc_id=d.doc_id,
-                    source=d.source,
-                    suggestion="Enable the extractor's space inference (pdfminer laparams) or "
-                    "use OCR.",
-                    ratio=len(long_words) / len(alpha),
-                )
+        _layout_line_endings(col, d, d.text)
+        norm = d.text.replace("\r\n", "\n").replace("\r", "\n")
+        _layout_hyphenation(col, d, norm)
+        if _layout_line_structure(col, d, norm):
+            _layout_glued_words(col, d, norm, cfg.thresholds.max_glued_word_ratio)
         ref = refs.get(d.doc_id)
         if ref is not None:
-            ref_n = ref.replace("\r\n", "\n")
-            ref_paras = len(_PARA_RE.findall(ref_n))
-            ext_paras = len(_PARA_RE.findall(norm))
-            if ref_paras >= 3 and ext_paras < 0.1 * ref_paras:
-                col.add(
-                    "paragraph_structure_lost",
-                    "warning",
-                    f"source has {ref_paras} paragraph breaks, extracted text {ext_paras}",
-                    doc_id=d.doc_id,
-                    source=d.source,
-                    suggestion="Keep blank lines: paragraph-aware chunkers depend on them.",
-                )
-            if ref_n.count("\n") >= 5 and "\n" not in norm:
-                col.add(
-                    "line_breaks_collapsed",
-                    "warning",
-                    "every line break of the source was collapsed into spaces",
-                    doc_id=d.doc_id,
-                    source=d.source,
-                )
-            rt, et = tokens(ref_n), tokens(norm)
-            if rt and et and not is_unsegmented(ref_n):
-                ratio = (sum(map(len, et)) / len(et)) / (sum(map(len, rt)) / len(rt))
-                if ratio > 1.3:
-                    col.add(
-                        "words_glued_vs_source",
-                        "warning",
-                        f"average word length is {ratio:.2f}x the source's: words were glued",
-                        doc_id=d.doc_id,
-                        source=d.source,
-                    )
+            _layout_vs_reference(col, d, norm, ref)
         if col.counts["warning"] + col.counts["error"] == before:
             clean += 1
     return col.finish(clean / len(docs))

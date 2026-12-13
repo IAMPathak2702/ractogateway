@@ -287,13 +287,14 @@ observability = [
 # pip install ractogateway[pipelines-agent-http]           — AgentPipeline + http_get tool
 # pip install ractogateway[pipelines]                      — all pipelines bundled
 mail = []
-pipelines-sql = ["sqlalchemy>=2.0,<3.0", "pandas>=2.0,<3.0"]
+pipelines-sql = ["sqlalchemy>=2.0,<3.0", "pandas>=2.0,<3.0", "sqlglot>=25.0,<31.0"]
 pipelines-sql-viz = [
     "sqlalchemy>=2.0,<3.0",
     "pandas>=2.0,<3.0",
     "plotly>=5.0,<7.0",
+    "sqlglot>=25.0,<31.0",
 ]
-pipelines-sql-polars = ["sqlalchemy>=2.0,<3.0", "polars>=0.20,<2.0"]
+pipelines-sql-polars = ["sqlalchemy>=2.0,<3.0", "polars>=0.20,<2.0", "sqlglot>=25.0,<31.0"]
 # List Classifier needs no extra deps — ships with every ractogateway install.
 pipelines-classifier = []
 # Agent Pipeline — no extra deps for core; httpx needed for the http_get tool
@@ -654,16 +655,20 @@ ignore_errors = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "integration: marks tests that require API keys",
 ]
 
 [tool.coverage.run]
-source = ["ractogateway._models"]
+# Measure the whole package. The old gate measured only ractogateway._models
+# (477 of ~70k lines), so a green badge said nothing about the gateway core.
+source = ["ractogateway"]
 branch = true
 
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
-fail_under = 80
+# Ratchet: 73.6% measured on 2026-12-13 (0.4.2) with all extras installed. Only raise this.
+fail_under = 65

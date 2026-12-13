@@ -1,16 +1,18 @@
-"""Distributed token-bucket rate limiter backed by Redis.
+"""Distributed fixed-window rate limiter backed by Redis.
 
-Uses a sliding 1-minute window: each request increments a counter stored at
-``"{key_prefix}:{user_id}:{unix_minute}"``.  The key expires automatically after
-60 seconds, so the window always reflects the *current* minute.
+Each request adds to a counter stored at
+``"{key_prefix}:{user_id}:{unix_minute}"`` which expires after 60 seconds.
 
-Why not a strict token-bucket?
--------------------------------
-A true token-bucket requires compare-and-swap semantics (Lua script) to be
-atomic.  The sliding-window approach (INCRBY + EXPIRE in a pipeline) is atomic
-enough for rate-limiting purposes: it has a small race window at the boundary of
-two minute-windows, but this is acceptable — the same trade-off made by every
-major API gateway (Stripe, Cloudflare, etc.).
+Algorithm and guarantees
+------------------------
+This is a **fixed one-minute window**, not a sliding window or token bucket.
+A caller can spend up to ``max_tokens_per_minute`` at the end of one minute
+and again at the start of the next, so short bursts of up to 2x the limit are
+possible across a window boundary.
+
+Check-and-increment runs as a single Lua script, so it is atomic across every
+worker sharing the Redis instance: concurrent requests can never push a window
+past its limit.
 
 Example::
 
@@ -21,13 +23,13 @@ Example::
         config=RateLimitConfig(max_tokens_per_minute=5_000),
     )
 
-    # In your request handler (before calling the LLM):
     if not limiter.check_and_consume(user_id="user_42", tokens=estimated_tokens):
         raise RuntimeError("Rate limit exceeded — try again in a minute.")
 """
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 
@@ -43,6 +45,22 @@ def _require_redis() -> Any:
             "Install it with:  pip install ractogateway[redis]"
         ) from exc
     return redis_lib
+
+
+#: KEYS[1] = window key, ARGV[1] = tokens, ARGV[2] = limit, ARGV[3] = ttl seconds.
+#: Returns 1 when consumed, 0 when the request would exceed the limit.
+_CONSUME_LUA = """
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+local tokens = tonumber(ARGV[1])
+if current + tokens > tonumber(ARGV[2]) then
+  return 0
+end
+local after = redis.call('INCRBY', KEYS[1], tokens)
+if after == tokens then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
+end
+return 1
+"""
 
 
 class RedisRateLimiter:
@@ -70,6 +88,9 @@ class RedisRateLimiter:
         self._url = url
         self._provided_client = client
         self._config = config or RateLimitConfig()
+        self._cached_client: Any | None = None
+        self._script: Any | None = None
+        self._init_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -78,7 +99,13 @@ class RedisRateLimiter:
     def _client(self) -> Any:
         if self._provided_client is not None:
             return self._provided_client
-        return _require_redis().from_url(self._url, decode_responses=True)
+        if self._cached_client is None:
+            with self._init_lock:
+                if self._cached_client is None:
+                    self._cached_client = _require_redis().from_url(
+                        self._url, decode_responses=True
+                    )
+        return self._cached_client
 
     def _current_key(self, user_id: str) -> str:
         """Build the Redis key for the current 60-second window."""
@@ -90,13 +117,12 @@ class RedisRateLimiter:
     # ------------------------------------------------------------------
 
     def check_and_consume(self, user_id: str, tokens: int = 1) -> bool:
-        """Attempt to consume *tokens* from *user_id*'s budget.
+        """Atomically consume *tokens* from *user_id*'s current-minute budget.
 
-        Returns ``True`` if the request is within budget (tokens are consumed),
-        or ``False`` if the rate limit would be exceeded (no tokens consumed).
-
-        The check-and-increment is done in a single Redis pipeline, making it
-        safe against concurrent requests from the same user.
+        Returns ``True`` when the tokens were consumed, or ``False`` (nothing
+        consumed) when they would push the window past the limit.  The check
+        and the increment run in one Lua script, so concurrent callers on any
+        number of workers cannot overshoot the limit inside a window.
 
         Parameters
         ----------
@@ -106,34 +132,16 @@ class RedisRateLimiter:
             Number of tokens to consume.  Defaults to ``1`` for request-count
             limiting; pass the estimated LLM token count for cost-based limiting.
         """
-        key = self._current_key(user_id)
+        if tokens <= 0:
+            return True
         cli = self._client()
-        max_tpm = self._config.max_tokens_per_minute
-
-        with cli.pipeline(transaction=False) as pipe:
-            pipe.get(key)
-            pipe.incrby(key, tokens)
-            pipe.expire(key, 60)
-            results = pipe.execute()
-
-        # results[0] = current value BEFORE increment (None if new key)
-        # results[1] = value AFTER increment
-        before: str | None = results[0]
-        after: int = results[1]
-
-        current_before = int(before) if before is not None else 0
-
-        # If adding `tokens` would exceed the limit, undo the increment.
-        if current_before + tokens > max_tpm:
-            # Roll back: decrement by tokens (key is still set from pipeline).
-            cli.decrby(key, tokens)
-            return False
-
-        # Sanity: if after somehow exceeds max (concurrent edge case), cap it.
-        if after > max_tpm:
-            cli.set(key, max_tpm, keepttl=True)
-
-        return True
+        if self._script is None:
+            self._script = cli.register_script(_CONSUME_LUA)
+        result = self._script(
+            keys=[self._current_key(user_id)],
+            args=[int(tokens), int(self._config.max_tokens_per_minute), 60],
+        )
+        return bool(int(result))
 
     def get_remaining(self, user_id: str) -> int:
         """Return the remaining token budget for the current minute.

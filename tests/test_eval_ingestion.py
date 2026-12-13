@@ -226,6 +226,7 @@ def test_fixed_chunker_mid_word_and_overlap() -> None:
 
 
 def test_sentence_chunker_is_clean() -> None:
+    pytest.importorskip("nltk")  # SentenceChunker needs the rag-nlp extra
     doc = _clean_doc()
     rep = _evaluator(thresholds=IngestionThresholds(min_chunk_tokens=5)).run(
         documents=[doc], chunks=SentenceChunker().chunk(doc)
@@ -590,6 +591,7 @@ def test_embedding_validity_problems() -> None:
 
 
 def test_embedding_collapse_and_norms() -> None:
+    pytest.importorskip("numpy")  # the effective-rank collapse check needs numpy
     base = _unit(0, 32)
     vecs = [[x + 1e-4 * math.sin(i + j) for j, x in enumerate(base)] for i in range(40)]
     rep = _evaluator().evaluate_embeddings(vecs, texts=[f"t{i}" for i in range(40)])
@@ -905,6 +907,7 @@ class _HashEmbedder:
 
 
 def test_evaluate_rag_ingestion(tmp_path: Path) -> None:
+    pytest.importorskip("nltk")  # RactoRAG's default processing needs the rag-nlp extra
     from ractogateway.rag import RactoRAG
     from ractogateway.rag.stores import InMemoryVectorStore
 

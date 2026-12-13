@@ -1,7 +1,7 @@
 # Using RactoGateway: guide for AI coding agents
 
 This file ships inside the `ractogateway` package. It tells coding assistants how to
-write correct code with the library. Version: 0.4.0. Full docs:
+write correct code with the library. Version: 0.4.2. Full docs:
 https://ractogateway.readthedocs.io (complete text: https://ractogateway.readthedocs.io/llms-full.txt).
 
 ## What it is
@@ -164,6 +164,15 @@ AgentPipeline(kit=kit, tools=[get_weather], max_steps=6).run("Plan my day in Pun
 `tracer=RactoTracer(...)` (OpenTelemetry), `metrics=GatewayMetricsMiddleware()` (Prometheus).
 Redis versions: `ractogateway.redis.RedisExactCache`, `RedisRateLimiter`, `RedisChatMemory`.
 
+Caches key on the whole request. In multi-user apps always pass
+`ChatConfig(cache_namespace=f"user:{user_id}")`; requests with history, tools or
+attachments are not cached without a namespace. `use_cache=False` skips caching.
+Hits have `response.cache_hit == True` and `cost_usd == 0.0`.
+`response.usage` / `cost_usd` / `provider_calls` sum every validation retry and tool turn.
+Structured output raises `ResponseModelValidationError` when required fields stay
+missing; `allow_autofill=True` opts into placeholders for str/list/dict fields only
+(listed in `response.autofilled_fields`).
+
 ## Gateway features (0.4.0)
 
 ```python
@@ -183,6 +192,11 @@ kit.chat(rg.ChatConfig(user_message="...", prompt_caching=True), user_id="alice"
 - Hugging Face ids need the prefix: `hf/meta-llama/Llama-3.2-3B-Instruct`.
 - `GuardrailViolation`, `BudgetExceededError` and `AllProvidersFailedError` are `RactoGatewayError`s.
 - Server: `ractogateway serve --model alias=a/b,c/d --api-key KEY` (extra `[server]`); no tool calling through the proxy.
+  Only aliases are served unless `--allow-any-model`; a non-local `--host` needs `--api-key`.
+- `SpendBudget` reserves before each call (no concurrent overshoot) and fails closed on
+  unknown model prices (`unknown_cost_usd=`, `strict_unknown_price=True`).
+- `FallbackKit` falls back only on provider failures (timeouts, 429, 5xx, auth) and has a
+  circuit breaker (`breaker_threshold=5`, `breaker_cooldown=30.0`).
 - Agents: `make_agent_tool(agent, "ask_x", "what it does")`;
   `AgentPipeline(..., checkpoint_store=FileCheckpointStore(dir))`, `run(goal, run_id=...)`, `resume(run_id)`.
 
@@ -190,7 +204,12 @@ kit.chat(rg.ChatConfig(user_message="...", prompt_caching=True), user_id="alice"
 
 - `SQLAnalystPipeline` only runs single read-only `SELECT`/`WITH`/`VALUES` statements and
   enforces `allowed_tables`, `blocked_columns` and `mask_columns` on the generated SQL.
+  With sqlglot (in `[pipelines-sql]`) it also rejects catalogs, `version()`/`pg_*` calls,
+  `WITH RECURSIVE` (`allow_recursive_sql=True`) and cartesian joins; `statement_timeout_s=30`.
   Still connect with a read-only database user.
+- `auto_execute_tools=True` sends tool results back as native provider tool messages,
+  labelled untrusted. Tool arguments are validated against the function signature first.
+- Prices: `RACTOGATEWAY_PRICE_TABLE=/path/prices.json` overrides the built-in table.
 - The agent HTTP tool and video URL downloads refuse private/loopback addresses unless
   `RACTOGATEWAY_ALLOW_PRIVATE_URLS=1`.
 - `RactoMCPServer.run("sse")` binds `127.0.0.1`; remote binds need `auth_token=`.
