@@ -170,7 +170,7 @@ rag-readers = [
 # ── RAG vector stores (each optional) ────────────────────────────────────────
 rag-chroma   = ["chromadb>=0.5,<2.0"]
 rag-faiss    = ["faiss-cpu>=1.7,<2.0", "numpy>=1.24,<3.0"]
-rag-pinecone = ["pinecone-client>=3.0,<5.0"]
+rag-pinecone = ["pinecone-client>=3.0,<7.0"]
 rag-qdrant   = ["qdrant-client>=1.9,<2.0"]
 rag-weaviate = ["weaviate-client>=4.6,<5.0"]
 rag-milvus   = ["pymilvus>=2.4,<3.0"]
