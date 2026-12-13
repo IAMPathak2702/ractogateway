@@ -247,7 +247,7 @@ search = ["pyroaring>=1.0,<2.0", "numpy>=1.24,<3.0"]
 # ── Redis infrastructure (optional) ───────────────────────────────────────────
 # Distributed exact-match cache, token-bucket rate limiter, and sliding-window
 # chat memory — all backed by a shared Redis instance.
-redis = ["redis>=5.0,<6.0"]
+redis = ["redis>=5.0,<9.0"]
 
 # ── Celery task queue (optional) ──────────────────────────────────────────────
 # Background document ingestion, never-fail LLM retries, parallel batch inference.
