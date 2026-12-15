@@ -513,7 +513,7 @@ class PageIndexRAG:
         for done, file_path in enumerate(files, start=1):
             try:
                 all_entries.extend(self.ingest(str(file_path), **metadata))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - per-file isolation in batch ingest: failure logged, file skipped
                 logging.getLogger(__name__).warning(
                     "PageIndexRAG: skipping %s - %s", file_path, exc
                 )
@@ -558,7 +558,7 @@ class PageIndexRAG:
             async with sem:
                 try:
                     result = await self.aingest(str(fp), **metadata)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - per-file isolation in batch ingest: failure logged, file skipped
                     logging.getLogger(__name__).warning("PageIndexRAG: skipping %s - %s", fp, exc)
                     result = []
                 done_count += 1

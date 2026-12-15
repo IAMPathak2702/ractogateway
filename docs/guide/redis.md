@@ -47,15 +47,28 @@ if not limiter.check_and_consume(user_id="u-42", tokens=estimated_tokens):
 remaining = limiter.get_remaining("u-42")
 ```
 
-**How the limit is counted:** each user gets a counter per clock minute
-(12:00:00–12:00:59, then a fresh one at 12:01:00). This is a *fixed* window,
-so a user can spend the full limit at 12:00:59 and again at 12:01:00: short
-bursts of up to twice the limit are possible around a minute boundary.
+**How the limit is counted (sliding window, the default since 0.4.3):**
+the limiter keeps a log of each user's spends for the last `window_seconds`
+(default 60) and admits a call only if the tokens spent in the *last minute,
+measured from now* plus the new call fit the limit. There is no minute
+boundary to game: a user can never spend more than the limit in any
+60-second span. Time comes from the Redis server clock, so replicas with
+skewed clocks agree.
 
-**It is safe under load:** the check and the increment run as one Redis
+```python
+config = RateLimitConfig(max_tokens_per_minute=5_000, window_seconds=60)  # sliding
+legacy = RateLimitConfig(max_tokens_per_minute=5_000, algorithm="fixed")   # per clock minute
+```
+
+`algorithm="fixed"` keeps the old per-clock-minute counter (cheaper: one key
+per user per minute, but bursts of up to twice the limit are possible around
+a minute boundary). A refused call consumes nothing.
+
+**It is safe under load:** the check and the update run as one Redis Lua
 script, so 100 workers asking at the same moment can never push a user past
-the limit together. *(Changed in 0.4.2: before, two workers could both pass
-the check and overspend.)*
+the limit together. Keys use a `{user}` hash tag, so they work on Redis
+Cluster. *(Changed in 0.4.3: sliding window by default. Changed in 0.4.2:
+before, two workers could both pass the check and overspend.)*
 
 ## Chat Memory
 

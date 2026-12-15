@@ -165,7 +165,7 @@ def _param_json_schema(annotation: Any) -> dict[str, Any] | None:
         return None
     try:
         raw = TypeAdapter(_strip_optional(annotation)).json_schema()
-    except Exception:
+    except (TypeError, ValueError):  # PydanticSchemaGenerationError / PydanticUserError
         return None
     inlined = _inline_refs(raw, raw.get("$defs", {}))
     return inlined if isinstance(inlined, dict) else None
@@ -191,7 +191,7 @@ def _arguments_model(fn: Callable[..., Any]) -> type[BaseModel] | None:
         fields[pname] = (ann, default)
     try:
         return create_model(f"{getattr(fn, '__name__', 'tool')}_args", **fields)
-    except Exception:
+    except (TypeError, ValueError, NameError):  # unsupported / unresolved annotation
         return None
 
 

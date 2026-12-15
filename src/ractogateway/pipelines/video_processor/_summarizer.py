@@ -11,9 +11,9 @@ from typing import Any
 from ._models import TranscriptSegment, VideoProcessorUsage, VideoSection
 
 
-def _chat_with_prompt_sync(kit: Any, *, prompt: Any, user_message: str) -> Any:  # noqa: ANN401
+def _chat_with_prompt_sync(kit: Any, *, prompt: Any, user_message: str) -> Any:
     """Call ``kit.chat`` with modern ChatConfig, with legacy fallback."""
-    from ractogateway._models.chat import ChatConfig  # noqa: PLC0415
+    from ractogateway._models.chat import ChatConfig
 
     try:
         return kit.chat(ChatConfig(user_message=user_message, prompt=prompt))
@@ -26,9 +26,9 @@ async def _chat_with_prompt_async(
     *,
     prompt: Any,
     user_message: str,
-) -> Any:  # noqa: ANN401
+) -> Any:
     """Call ``kit.achat`` with modern ChatConfig, with legacy fallback."""
-    from ractogateway._models.chat import ChatConfig  # noqa: PLC0415
+    from ractogateway._models.chat import ChatConfig
 
     try:
         return await kit.achat(ChatConfig(user_message=user_message, prompt=prompt))
@@ -103,7 +103,7 @@ def generate_summary_sync(
 
     Updates *usage* with summary token counts. Returns the summary string.
     """
-    from ractogateway.prompts.engine import RactoPrompt  # noqa: PLC0415
+    from ractogateway.prompts.engine import RactoPrompt
 
     context = _build_context(sections, transcript)
     if not context.strip():
@@ -140,7 +140,7 @@ async def generate_summary_async(
     usage: VideoProcessorUsage,
 ) -> str:
     """Async variant of :func:`generate_summary_sync`."""
-    from ractogateway.prompts.engine import RactoPrompt  # noqa: PLC0415
+    from ractogateway.prompts.engine import RactoPrompt
 
     context = _build_context(sections, transcript)
     if not context.strip():
@@ -176,7 +176,7 @@ async def generate_summary_async(
 
 
 def build_sections(
-    frames: list,  # list[FrameEntry]
+    frames: list[Any],  # list[FrameEntry]
     transcript: list[TranscriptSegment],
 ) -> list[VideoSection]:
     """Merge visual frame analyses and transcript segments into VideoSections.
@@ -185,7 +185,7 @@ def build_sections(
     timestamp overlap.  If there are no transcript segments, each kept
     frame becomes its own section.
     """
-    from ._models import VideoSection  # noqa: PLC0415
+    from ._models import VideoSection
 
     kept_frames = [f for f in frames if f.kept]
 

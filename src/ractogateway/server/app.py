@@ -331,7 +331,7 @@ def create_app(
                     kit.achat(config, **extra), timeout=cfg.request_timeout_s
                 )
                 return JSONResponse(to_completion(response, model))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - HTTP boundary: every error is mapped to a status code
             return _fail(exc)
 
         include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
@@ -359,7 +359,7 @@ def create_app(
                     )
                 if chunk.is_final:
                     final = chunk
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - HTTP boundary: every error is mapped to an SSE error frame
             status, err_type, code = _map_exception(exc)
             message = _public_message(exc, status)
             yield frame({"error": {"message": message, "type": err_type, "code": code}})
@@ -419,7 +419,7 @@ def create_app(
             )
             vectors = [v.embedding for v in sorted(result.vectors, key=lambda v: v.index)]
             return JSONResponse(to_embedding_list(vectors, result.model or model, result.usage))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - HTTP boundary: every error is mapped to a status code
             return _fail(exc)
 
     routes = [

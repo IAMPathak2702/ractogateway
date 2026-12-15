@@ -1,6 +1,6 @@
 # Installation
 
-RactoGateway requires Python 3.10 or later. The current release is **0.4.2**.
+RactoGateway requires Python 3.10 or later. The current release is **0.4.3**.
 
 ## Core
 
@@ -91,6 +91,14 @@ pip install "ractogateway[observability]"  # telemetry + prometheus
 pip install "ractogateway[mail]"
 ```
 
+## Upgrading from 0.4.2
+
+0.4.3 changes no defaults you must act on. `SpendBudget(unknown_cost_usd=...)`
+and `strict_unknown_price=True` now warn (use `unknown_price=`), the Redis
+rate limiter uses a sliding window, telemetry reports unknown costs as
+`None`, and the SQL analyst blocks row generators such as `generate_series`
+(`allow_set_returning_sql=True` to allow). Details: {doc}`guide/whats_new_0_4_3`.
+
 ## Upgrading from 0.4.0
 
 0.4.2 is a stability and safety release. Most code works unchanged, but a few
@@ -134,5 +142,5 @@ Check the installed version:
 
 ```python
 import ractogateway
-print(ractogateway.__version__)   # 0.4.2
+print(ractogateway.__version__)   # 0.4.3
 ```

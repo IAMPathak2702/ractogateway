@@ -12,6 +12,9 @@ from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from typing import Any
 
+from ractogateway.exceptions import RactoGatewayError
+from ractogateway.identifiers import is_valid_aadhaar
+
 from ._models import (
     AmountFilter,
     AttachmentRef,
@@ -852,7 +855,7 @@ class RactoMailKit:
             if hasattr(response, "content"):
                 return str(response.content)
             return str(response)
-        except Exception:
+        except (RactoGatewayError, OSError, TimeoutError, ValueError, TypeError):
             # Graceful fallback — never crash ask() due to LLM errors
             return (
                 f"Found {len(references)} matching email(s) for '{query}'. "
@@ -893,12 +896,17 @@ class RactoMailKit:
                 r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b",
                 "[GSTIN]",
             ),
-            (r"\b[2-9][0-9]{3}\s?[0-9]{4}\s?[0-9]{4}\b", "[AADHAAR]"),
             (r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", "[EMAIL]"),
         )
         for pattern, replacement in patterns:
             redacted = re.sub(pattern, replacement, redacted)
-        return redacted
+        # Aadhaar: only numbers whose Verhoeff check digit is valid.
+        return _AADHAAR_CANDIDATE.sub(
+            lambda m: "[AADHAAR]" if is_valid_aadhaar(m.group(0)) else m.group(0), redacted
+        )
+
+
+_AADHAAR_CANDIDATE = re.compile(r"\b[2-9][0-9]{3}[ -]?[0-9]{4}[ -]?[0-9]{4}\b")
 
 
 def _ensure_utc(value: datetime) -> datetime:

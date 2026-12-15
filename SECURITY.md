@@ -4,7 +4,7 @@
 
 | Version | Security fixes |
 | --- | --- |
-| 0.4.x (latest: 0.4.2) | Yes |
+| 0.4.x (latest: 0.4.3) | Yes |
 | < 0.4 | No: please upgrade |
 
 ## Reporting a vulnerability
@@ -40,3 +40,25 @@ RactoGateway is a library; some protections depend on how you deploy it.
   filters, not a compliance control.
 - **Tools**: tool output is passed to the model as untrusted data, but keep the
   tools themselves least-privilege.
+
+## Verifying releases
+
+From 0.4.3, every wheel, sdist and SBOM on the GitHub release has a Sigstore
+bundle (`*.sigstore.json`) and a GitHub build-provenance attestation, and PyPI
+shows PEP 740 attestations. See the
+[security guide](docs/guide/security.md#verifying-a-release-043) for the
+commands.
+
+## Automated checks
+
+Every pull request runs bandit, pip-audit (the core install with no ignored
+advisories; the extras with the reviewed list in
+`.github/pip-audit-ignore.txt`), strict mypy and the full test suite,
+including property-based and fault-injection tests.
+
+## External review
+
+RactoGateway has **not yet had an independent external security review**.
+One is planned for the core, the HTTP gateway (`ractogateway serve`) and the
+SQL analyst before 1.0 (see GOVERNANCE.md). Reviewers are welcome; please get
+in touch through a private advisory.

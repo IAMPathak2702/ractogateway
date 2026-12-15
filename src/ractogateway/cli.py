@@ -227,7 +227,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ImportError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except Exception as exc:
+    except Exception as exc:  # boundary: cleaned up / converted, then re-raised
         from ractogateway.exceptions import RactoGatewayError
 
         if isinstance(exc, RactoGatewayError):

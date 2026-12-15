@@ -1,0 +1,24 @@
+# Review owners. A pull request touching these paths needs an approval from an
+# owner (enable "Require review from Code Owners" in branch protection for main).
+# When a second maintainer joins, add them to the core and release lines.
+
+*                                   @IAMPathak2702
+
+# Hardened core (ractogateway._core.CORE_MODULES): stability + security promises
+/src/ractogateway/_chat_pipeline.py @IAMPathak2702
+/src/ractogateway/_core.py          @IAMPathak2702
+/src/ractogateway/_security.py      @IAMPathak2702
+/src/ractogateway/budget.py         @IAMPathak2702
+/src/ractogateway/pricing.py        @IAMPathak2702
+/src/ractogateway/guardrails.py     @IAMPathak2702
+/src/ractogateway/identifiers.py    @IAMPathak2702
+/src/ractogateway/resilience.py     @IAMPathak2702
+/src/ractogateway/fallback.py       @IAMPathak2702
+/src/ractogateway/cache/            @IAMPathak2702
+/tests/data/public_api.json         @IAMPathak2702
+
+# Release and supply chain
+/.github/workflows/                 @IAMPathak2702
+/.github/pip-audit-ignore.txt       @IAMPathak2702
+/pyproject.toml                     @IAMPathak2702
+/src/ractogateway/_version.py       @IAMPathak2702

@@ -39,7 +39,7 @@ def _load_exif_tags() -> dict[int, str]:
             from PIL.ExifTags import TAGS
 
             _EXIF_TAGS = dict(TAGS.items())
-        except Exception:
+        except ImportError:
             return _EXIF_TAGS
     return _EXIF_TAGS
 
@@ -144,6 +144,7 @@ class ImageReader(BaseReader):
                     if isinstance(value, bytes):
                         continue  # skip binary blobs
                     result[tag_name] = str(value)[:200]
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, SyntaxError):
+            # Untrusted image: PIL raises any of these on malformed EXIF.
             return result
         return result

@@ -34,6 +34,17 @@ read-only transaction:
    no `WITH RECURSIVE` unless `allow_recursive_sql=True`, and at most one join
    without `ON`/`USING`. Parsing also removes the keyword-denylist false positives,
    so `SELECT REPLACE(name, …)` or a column named `comment` / `release` / `lock` works.
+   **Since 0.4.3**, unbounded row generators are blocked too: `generate_series`,
+   `generate_subscripts`, BigQuery `GENERATE_ARRAY`, ClickHouse `numbers()` /
+   `system.numbers`, Snowflake `GENERATOR`, DuckDB `range()` and similar, whether
+   called in the select list or used as a table in `FROM`; and string amplifiers
+   (`repeat`, `lpad`, `rpad`, `space`, `replicate`) are allowed only with a
+   constant length up to 10,000. These create rows or bytes from nothing, so a
+   `LIMIT` on the outer query does not bound the work. Opt in with
+   `SQLAnalystPipeline(allow_set_returning_sql=True)` (or
+   `ReadOnlySQLGuard.check(sql, allow_set_returning_functions=True)`). The lexical
+   guard blocks the generator names even without sqlglot. The guard also accepts
+   SQLAlchemy dialect names (`"postgresql"`, `"mssql"`).
 2. **Access policy** (`SQLAccessPolicy`): `allowed_tables`, `blocked_columns` and
    `mask_columns` are enforced on the SQL itself, not only on the schema shown to the
    model. Blocked columns are stripped from `SELECT *` results. Masked columns can't
@@ -147,8 +158,32 @@ app = server.get_asgi_app(auth_token="s3cret", allowed_hosts=["mcp.example.com"]
 (see {doc}`gateway`):
 
 - `PIIRedactor` replaces emails, card numbers (Luhn-checked), SSNs, IBANs, IP
-  addresses and phone numbers with placeholders. It is pattern-based: it will
-  miss free-text personal data such as names and addresses.
+  addresses and phone numbers with placeholders, plus Indian identifiers:
+  Aadhaar numbers and Aadhaar Virtual IDs (16 digits, `AADHAAR_VID`), both
+  Verhoeff-checked so order numbers are not redacted, PAN, passport and UPI ids.
+  It is pattern-based: it will miss free-text personal data such as names and
+  addresses.
+- `ractogateway.identifiers` has the checksums (`verhoeff_valid`, `luhn_valid`,
+  `iban_valid`, `is_valid_aadhaar`) and an `AadhaarNumber` Pydantic type for
+  your own models. It validates shape and checksum, stores the digits, and
+  serialises **masked** (`XXXX XXXX 1234`) unless you ask for the raw value:
+
+  ```python
+  from pydantic import BaseModel
+  from ractogateway import AadhaarNumber
+
+  class Customer(BaseModel):
+      name: str
+      aadhaar: AadhaarNumber
+
+  c = Customer(name="Asha", aadhaar="2345 6789 0124")
+  c.model_dump()                                  # {'aadhaar': 'XXXX XXXX 0124', ...}
+  c.model_dump(context={"reveal_pii": True})      # {'aadhaar': '234567890124', ...}
+  ```
+
+  Pydantic echoes invalid input in validation errors; set
+  `model_config = ConfigDict(hide_input_in_errors=True)` on models that take
+  identity numbers so a mistyped number is not logged.
 - `PromptInjectionGuard` blocks common override phrasings. It reduces risk; it
   does not replace least-privilege tools.
 - `SpendBudget` caps USD spend per user over a rolling window, limiting the
@@ -177,16 +212,53 @@ reach it.
 
 ## Dependencies
 
-0.3.0 raised dependency floors to versions with known vulnerabilities fixed
-(`pillow`, `pypdf`, `starlette`, `mcp`, `nltk`, `pytest`). Run `pip-audit` in CI to
-catch new advisories:
+`pip install ractogateway` needs only Pydantic. Every pull request runs:
 
-```bash
-pip install pip-audit
-pip-audit
-```
+- `pip-audit` on the core install with **no** ignores, and on the all-extras
+  install with a short, reviewed list of advisories that have no fixed release
+  (`.github/pip-audit-ignore.txt`, each with its reason);
+- `bandit -r src -ll` (medium and high findings fail the build; each accepted
+  finding has an inline `# nosec BXXX - reason`);
+- strict mypy over the whole package and the provider-SDK contract tests.
+
+Run `pip-audit` in your own CI too: your extras and pins are not ours.
+
+## Verifying a release (0.4.3+)
+
+Each release is built by GitHub Actions from the tagged commit and published
+with PyPI trusted publishing. The GitHub release carries, for the wheel, the
+sdist and the SBOMs:
+
+- **Sigstore signatures** (`*.sigstore.json`), keyless, bound to the release
+  workflow:
+
+  ```bash
+  pip install sigstore
+  python -m sigstore verify github ractogateway-0.4.3-py3-none-any.whl \
+      --repository IAMPathak2702/RactoGateway
+  ```
+
+- **SLSA build provenance** stored by GitHub:
+
+  ```bash
+  gh attestation verify ractogateway-0.4.3-py3-none-any.whl --repo IAMPathak2702/RactoGateway
+  ```
+
+- **CycloneDX SBOMs** of the core install (`*.core.cdx.json`) and of the
+  all-extras install (`*.all.cdx.json`).
+
+PyPI also shows PEP 740 attestations for files uploaded by the workflow.
 
 ## Reporting a vulnerability
 
 Please report security issues privately through GitHub Security Advisories on the
-repository instead of opening a public issue.
+repository instead of opening a public issue. See `SECURITY.md` for response times
+and the supported versions.
+
+## Review status
+
+The 0.4.x line has had an internal deep audit (0.4.0, all findings fixed in
+0.4.2) and the automated gates above. **It has not yet had an independent
+external security review.** Until it has, treat the SQL analyst, the HTTP
+gateway and the guardrails as defence in depth behind your own controls
+(least-privilege database roles, an authenticating proxy, real DLP).

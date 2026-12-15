@@ -359,6 +359,10 @@ class SQLAnalystPipeline:
     allow_recursive_sql:
         Permit ``WITH RECURSIVE`` queries (default ``False``: they can run
         unbounded work).
+    allow_set_returning_sql:
+        Permit row generators such as ``generate_series`` / ``range`` /
+        ``numbers()`` (default ``False``: they return unbounded rows from no
+        table).
     tracer:
         Optional :class:`~ractogateway.telemetry.RactoTracer` instance.
     metrics:
@@ -436,7 +440,7 @@ class SQLAnalystPipeline:
             result.to_csv("output.csv")
     """
 
-    def __init__(  # noqa: PLR0913
+    def __init__(
         self,
         kit: Any,
         *,
@@ -465,6 +469,7 @@ class SQLAnalystPipeline:
         force_read_only: bool = True,
         statement_timeout_s: float | None = 30.0,
         allow_recursive_sql: bool = False,
+        allow_set_returning_sql: bool = False,
         # Observability
         tracer: Any | None = None,
         metrics: Any | None = None,
@@ -516,6 +521,7 @@ class SQLAnalystPipeline:
             raise ValueError("statement_timeout_s must be positive or None.")
         self._statement_timeout_s = statement_timeout_s
         self._allow_recursive_sql = allow_recursive_sql
+        self._allow_set_returning_sql = allow_set_returning_sql
         self._tracer = tracer
         self._metrics = metrics
         # Production
@@ -547,7 +553,7 @@ class SQLAnalystPipeline:
     # Public sync API
     # ------------------------------------------------------------------
 
-    def run(  # noqa: PLR0913
+    def run(
         self,
         user_query: str,
         *,
@@ -647,7 +653,7 @@ class SQLAnalystPipeline:
     # Public async API
     # ------------------------------------------------------------------
 
-    async def arun(  # noqa: PLR0913
+    async def arun(
         self,
         user_query: str,
         *,
@@ -713,7 +719,7 @@ class SQLAnalystPipeline:
     # Core sync pipeline logic
     # ------------------------------------------------------------------
 
-    def _execute_pipeline(  # noqa: PLR0912, PLR0915
+    def _execute_pipeline(
         self, user_query: str, schema_override: str | None, cfg: dict[str, Any]
     ) -> SQLAnalystResult:
         sa = _require_sqlalchemy()
@@ -754,7 +760,7 @@ class SQLAnalystPipeline:
         if use_polars:
             df = pl_module.DataFrame(rows)
         else:
-            df = pd_module.DataFrame(rows, columns=columns)  # type: ignore[union-attr]
+            df = pd_module.DataFrame(rows, columns=columns)
 
         # ── Step 2: Analysis (pandas or Polars) ───────────────────────
         pandas_code: str | None = None
@@ -832,7 +838,7 @@ class SQLAnalystPipeline:
     # Core async pipeline logic
     # ------------------------------------------------------------------
 
-    async def _aexecute_pipeline(  # noqa: PLR0912, PLR0915
+    async def _aexecute_pipeline(
         self, user_query: str, schema_override: str | None, cfg: dict[str, Any]
     ) -> SQLAnalystResult:
         sa = _require_sqlalchemy()
@@ -881,7 +887,7 @@ class SQLAnalystPipeline:
         if use_polars:
             df = pl_module.DataFrame(rows)
         else:
-            df = pd_module.DataFrame(rows, columns=columns)  # type: ignore[union-attr]
+            df = pd_module.DataFrame(rows, columns=columns)
 
         # ── Step 2: Analysis (async LLM) ──────────────────────────────
         pandas_code: str | None = None
@@ -916,7 +922,7 @@ class SQLAnalystPipeline:
                 usage.pandas_output_tokens = pd_usg.get("completion_tokens", 0)
                 pandas_result = await loop.run_in_executor(
                     None,
-                    lambda: _execute_pandas(pandas_code, df, pd_module),  # type: ignore[arg-type]
+                    lambda: _execute_pandas(pandas_code, df, pd_module),
                 )
 
         # ── Step 3: Markdown answer (async LLM) ───────────────────────
@@ -1008,13 +1014,14 @@ class SQLAnalystPipeline:
                         rp = conn.execute(sa.text(final_sql))
                         columns = list(rp.keys())
                         rows = [
-                            dict(zip(columns, row)) for row in _fetch_capped(rp, cfg["max_rows"])
+                            dict(zip(columns, row, strict=True))
+                            for row in _fetch_capped(rp, cfg["max_rows"])
                         ]
                     finally:
                         restore()
                 columns, rows = self._drop_blocked_columns(columns, rows)
                 return final_sql, columns, rows
-            except Exception as exc:
+            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
                 last_error = str(exc)
                 if attempt >= self._max_sql_retries:
                     raise
@@ -1066,7 +1073,8 @@ class SQLAnalystPipeline:
                             rp = conn.execute(sa.text(fsql))
                             cols = list(rp.keys())
                             rws = [
-                                dict(zip(cols, row)) for row in _fetch_capped(rp, cfg["max_rows"])
+                                dict(zip(cols, row, strict=True))
+                                for row in _fetch_capped(rp, cfg["max_rows"])
                             ]
                         finally:
                             restore()
@@ -1075,7 +1083,7 @@ class SQLAnalystPipeline:
                 columns, rows = await loop.run_in_executor(None, _exec)
                 columns, rows = self._drop_blocked_columns(columns, rows)
                 return final_sql, columns, rows
-            except Exception as exc:
+            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
                 last_error = str(exc)
                 if attempt >= self._max_sql_retries:
                     raise
@@ -1086,7 +1094,7 @@ class SQLAnalystPipeline:
     # Internal: config resolution
     # ------------------------------------------------------------------
 
-    def _resolve_config(  # noqa: PLR0913
+    def _resolve_config(
         self,
         *,
         connection_string: str | None,
@@ -1219,7 +1227,7 @@ class SQLAnalystPipeline:
             return
         try:
             allowed: bool = self._rate_limiter.check_and_consume(user_id, 1000)
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             raise RateLimitExceededError(
                 f"Rate limiter error for user '{user_id}': {exc}"
             ) from exc
@@ -1248,7 +1256,12 @@ class SQLAnalystPipeline:
         querying it.
         """
         if cfg["force_ro"]:
-            ReadOnlySQLGuard.check(sql, dialect=dialect, allow_recursive=self._allow_recursive_sql)
+            ReadOnlySQLGuard.check(
+                sql,
+                dialect=dialect,
+                allow_recursive=self._allow_recursive_sql,
+                allow_set_returning_functions=self._allow_set_returning_sql,
+            )
         SQLAccessPolicy(
             allowed_tables=self._allowed_tables,
             blocked_columns=self._blocked_columns,
@@ -1558,7 +1571,7 @@ class SQLAnalystPipeline:
         """Convert the pandas result (or raw df) to a compact string for the LLM."""
         target = pandas_result if isinstance(pandas_result, pd_module.DataFrame) else df
         if isinstance(target, pd_module.DataFrame):
-            return target.to_string(index=False, max_rows=50)
+            return str(target.to_string(index=False, max_rows=50))
         return str(target)
 
     @staticmethod
@@ -1578,7 +1591,7 @@ class SQLAnalystPipeline:
         if pd_module is not None:
             try:
                 if isinstance(target, pd_module.DataFrame):
-                    return target.to_string(index=False, max_rows=50)
+                    return str(target.to_string(index=False, max_rows=50))
             except Exception as exc:  # noqa: BLE001 - fall back to str() below
                 logger.debug("DataFrame.to_string failed, using str(): %s", exc)
         return str(target)
@@ -1587,7 +1600,7 @@ class SQLAnalystPipeline:
     def _try_get_pandas() -> Any | None:
         """Return the pandas module, or ``None`` if not installed."""
         try:
-            import pandas as pd  # noqa: PLC0415
+            import pandas as pd
 
             return pd
         except ImportError:
@@ -1766,7 +1779,7 @@ def _enter_read_only(conn: Any, enabled: bool, timeout_s: float | None = None) -
                 undo.append(lambda: conn.exec_driver_sql("PRAGMA query_only = OFF"))
             if ms:
                 _sqlite_deadline(conn, timeout_s or 0.0, undo)
-    except Exception:  # noqa: BLE001 - unsupported variant; the SQL guard still applies
+    except Exception:  # best-effort: logged with traceback, never fatal
         logger.debug("Could not apply read-only mode / timeout on %s", name, exc_info=True)
     return _restore
 

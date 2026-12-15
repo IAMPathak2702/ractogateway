@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
+from typing import Any, cast
 
 # ---------------------------------------------------------------------------
 # Lazy-import helpers
@@ -70,7 +71,7 @@ def _is_frame_list(source: object) -> bool:
 
 
 def resolve_video_source(
-    source: str | Path | bytes | list,
+    source: str | Path | bytes | list[Any],
 ) -> tuple[Path | None, list[Path] | None]:
     """Resolve any supported video source into a concrete path or frame list.
 
@@ -83,7 +84,7 @@ def resolve_video_source(
     """
     # ── Pre-extracted frame list ─────────────────────────────────────────
     if _is_frame_list(source):
-        frame_paths = [Path(p) for p in source]  # type: ignore[union-attr]
+        frame_paths = [Path(p) for p in cast("list[str | Path]", source)]
         missing = [p for p in frame_paths if not p.exists()]
         if missing:
             raise FileNotFoundError(
@@ -171,7 +172,7 @@ def _download_youtube(url: str) -> Path:
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=True)
-        video_id = info.get("id", "video")  # type: ignore[union-attr]
+        video_id = info.get("id", "video")
 
     # Find the downloaded file
     for ext in ("mp4", "mkv", "webm"):

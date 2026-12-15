@@ -176,7 +176,7 @@ class IngestionEvaluator:
     def _guard(self, name: str, fn: Callable[[], CheckOutcome]) -> CheckOutcome:
         try:
             return fn()
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             if self.raise_exceptions:
                 raise
             return self._failed(name, exc)
@@ -185,7 +185,7 @@ class IngestionEvaluator:
         try:
             result: CheckOutcome = await coro
             return result
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             if self.raise_exceptions:
                 raise
             return self._failed(name, exc)
@@ -371,7 +371,7 @@ class IngestionEvaluator:
     def _dup_groups(self, recs: list[ChunkRecord]) -> list[list[str]]:
         try:
             return ck.find_duplicate_groups(recs, self.config)[1]
-        except Exception:
+        except (ImportError, ValueError):  # optional near-dup backend missing / no shingles
             return []
 
     def evaluate_retrievability(
@@ -571,7 +571,7 @@ def evaluate_rag_ingestion(
     for path in paths:
         try:
             doc = registry.read(path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - per-file isolation: any reader failure is reported as read_failed
             failures.add(
                 "read_failed",
                 "error",

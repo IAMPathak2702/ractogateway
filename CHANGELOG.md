@@ -9,6 +9,115 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-15
+
+Closes the known gaps left after 0.4.2: budget accounting against real usage,
+one unknown-price policy, a shared retry budget, a sliding-window rate
+limiter, a vector index for the semantic cache, row-generator blocking in the
+SQL guard, an Aadhaar type, a hardened core with stability and deprecation
+policies, and supply-chain gates (bandit, pip-audit, strict mypy everywhere,
+coverage gates, SBOMs, Sigstore signatures, build provenance).
+
+### Security
+
+- **SQL guard blocks unbounded row generators.** `generate_series`,
+  `generate_subscripts`, `GENERATE_ARRAY`, ClickHouse `numbers()` /
+  `system.numbers`, `range()` and similar are rejected in the select list and
+  as table functions in `FROM`; string amplifiers (`repeat`, `lpad`, `rpad`,
+  `space`, `replicate`) need a constant length of at most 10,000. Opt in with
+  `SQLAnalystPipeline(allow_set_returning_sql=True)`. The lexical guard blocks
+  the generator names even without sqlglot.
+- **SQL guard accepts SQLAlchemy dialect names.** `ReadOnlySQLGuard.check(sql,
+  dialect="postgresql")` used to make the syntax-tree check fail to parse and
+  silently fall back to the lexical check. (`SQLAnalystPipeline` already
+  converted the name and was not affected.)
+- **Aadhaar Virtual IDs** (16 digits, Verhoeff-checked) are redacted by
+  `PIIRedactor` (`AADHAAR_VID`), and `RactoMailKit` treats Aadhaar numbers as
+  sensitive.
+- The Ollama helpers refuse non-http(s) base URLs before calling `urlopen`.
+- Wheels and sdists exclude `*.bak` / `*.orig` / `*.rej` files.
+
+### Added
+
+- `UnknownPricePolicy` (`"max_known"` default, `"fixed"`, `"reject"`): the one
+  rule for pricing a model missing from the price table, used by the budget
+  estimate, settlement and `record()`. `pricing.price_of()`,
+  `pricing.enforced_cost()`.
+- `SpendBudget`: settles against actual token usage
+  (`settle(res, cost, model=..., usage=...)`), caps in-flight reservations per
+  user (`max_in_flight=16` by default for per-user budgets,
+  `TooManyInFlightError`) and expires unsettled holds (`hold_ttl_seconds=900`).
+  New `held()`, `in_flight()`, `cost_of()`.
+- `ractogateway.identifiers`: `verhoeff_valid`, `verhoeff_check_digit`,
+  `luhn_valid`, `iban_valid`, `is_valid_aadhaar`, `is_valid_aadhaar_vid`,
+  `mask_aadhaar`, and the `Aadhaar` / `AadhaarNumber` Pydantic type (validated,
+  serialised masked unless `context={"reveal_pii": True}`).
+- `RetryBudget` and `FallbackKit(retry_budget=...)`: every retry layer in one
+  request (fallback chain, per-kit `RetryPolicy`, stream retries) draws from
+  one shared budget; `resilience.retry_budget()` context manager.
+- `RedisRateLimiter` sliding-window log (default): `RateLimitConfig(
+  window_seconds=60, algorithm="sliding" | "fixed")`, Redis server time,
+  Redis-Cluster-safe keys.
+- `SemanticCache(index="auto" | "numpy" | "faiss" | "python" | factory)`:
+  per-scope vector index (about 0.2 ms vs 53 ms per lookup at 5,000 × 256).
+- `RactoGatewayDeprecationWarning` and a written versioning and deprecation
+  policy (`docs/guide/versioning.md`).
+- The **hardened core** (`ractogateway._core.CORE_MODULES`): Pydantic-only
+  imports (tested), 85% branch-coverage gate (`scripts/check_core_coverage.py`),
+  public API snapshot (`tests/test_public_api.py`).
+- Tests: provider contract tests against the real OpenAI, Anthropic, Google,
+  Bedrock, Ollama and Hugging Face SDKs over mock transports; hypothesis
+  property / fuzz tests (checksums, redaction, SQL guard, budget and retry
+  budget under concurrency); chaos tests with random provider faults; an
+  exception-policy test. 2,293 tests; core coverage 88.6%, package 76.2%.
+- CI: bandit (medium+), pip-audit (core with no ignores; extras with a
+  reviewed list), strict mypy with no per-module exemptions, a latest-SDK
+  contract job, the core coverage gate.
+- Releases: GitHub build-provenance attestations, CycloneDX SBOMs (core and
+  all extras) and Sigstore signatures attached to each GitHub release.
+- `GOVERNANCE.md`, `MAINTAINERS.md`, `ADOPTERS.md`, `.github/CODEOWNERS`.
+
+### Changed
+
+- `RedisRateLimiter` uses a sliding window by default. Counters live under new
+  keys, so limits start fresh after the upgrade; `algorithm="fixed"` keeps the
+  old behaviour.
+- Telemetry reports the cost of a model with no price as unknown:
+  `SpanRecord.cost_usd` is `None` and the `llm.cost_usd` span attribute and
+  cost metric are omitted (they used to record `0.0`).
+- Provider SDK caps raised after contract tests passed: `openai<4`,
+  `google-genai<4`, `anthropic<3`, `sentence-transformers<7`, `redis<9`,
+  `opencv-python<6`.
+- The six developer kits share client caching, adapter pooling and
+  `embed()` / `aembed()` through `KitPlumbingMixin` and
+  `EmbeddingPipelineMixin` (kit code 2,706 → 2,149 lines).
+- Broad `except Exception` handlers cut from 162 to 104; each remaining one
+  states its reason (ruff `BLE` is enabled).
+- Coverage ratchet raised to 75% (whole package).
+
+### Fixed
+
+- Gemini tool calling: function declarations are wrapped in a `Tool`
+  (`{"function_declarations": [...]}`) as the SDK requires.
+- Ollama and Hugging Face kits no longer pass `native_thinking`,
+  `thinking_budget` or `reasoning_effort` through to the SDK (`TypeError`).
+- Anthropic SDK 2.x: arguments the installed SDK does not accept are sent in
+  `extra_body` instead of raising (`adapters._sdk_compat.fit_to_signature`).
+- Pipelines (`list_classifier`, `sql_analyst`, `video_processor`) now pass
+  strict mypy (they were exempt); `ClassifierResult.as_enum()` and the
+  video transcribers gained correct types.
+
+### Deprecated
+
+- `SpendBudget(unknown_cost_usd=x)` → `SpendBudget(unknown_price=UnknownPricePolicy("fixed", x))`;
+  `SpendBudget(strict_unknown_price=True)` → `SpendBudget(unknown_price="reject")`.
+  Both still work and warn; removal in 0.6.0.
+
+### Not done in this release (needs people, not code)
+
+An independent external security review, a second maintainer, named
+production users and a defect-free period are tracked in `GOVERNANCE.md`.
+
 ## [0.4.2] - 2026-12-13
 
 Fixes every finding of the 0.4.0 deep audit (ids F-xx) except the package split (F-22,

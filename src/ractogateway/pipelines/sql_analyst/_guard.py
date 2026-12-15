@@ -134,6 +134,16 @@ _DANGEROUS_FUNCTIONS: re.Pattern[str] = re.compile(
 )
 
 
+#: Row generators (see ``_ast_guard.SET_RETURNING_FUNCTIONS``); checked
+#: lexically too, so the block also holds without sqlglot.
+_GENERATOR_FUNCTIONS: re.Pattern[str] = re.compile(
+    r"\b(generate_series|generate_subscripts|generate_array|generate_date_array|"
+    r"generate_timestamp_array|generaterandom|generate_random|numbers_mt|numbers|"
+    r"zeros_mt|zeros|sequence|range)\s*\(|\bsystem\s*\.\s*(numbers|numbers_mt|zeros)\b",
+    re.IGNORECASE,
+)
+
+
 class ReadOnlySQLGuard:
     """Validate that a SQL string is a single, read-only query.
 
@@ -150,6 +160,7 @@ class ReadOnlySQLGuard:
         dialect: str | None = None,
         allow_recursive: bool = False,
         max_unconditioned_joins: int = 1,
+        allow_set_returning_functions: bool = False,
     ) -> None:
         """Raise :exc:`ReadOnlyViolationError` unless *sql* is one read-only query.
 
@@ -162,6 +173,9 @@ class ReadOnlySQLGuard:
             Permit ``WITH RECURSIVE`` (parser mode only).
         max_unconditioned_joins:
             Joins without ``ON`` / ``USING`` allowed (parser mode only).
+        allow_set_returning_functions:
+            Permit row generators such as ``generate_series`` (blocked by
+            default: they can return unbounded rows from no table at all).
         """
         if not isinstance(sql, str) or not sql.strip():
             raise ReadOnlyViolationError("Generated SQL is empty.")
@@ -172,9 +186,17 @@ class ReadOnlySQLGuard:
             dialect=dialect,
             allow_recursive=allow_recursive,
             max_unconditioned_joins=max_unconditioned_joins,
+            allow_set_returning_functions=allow_set_returning_functions,
         )
         for stripped in _lexings(sql):
             ReadOnlySQLGuard._check_lexed(stripped, keyword_check=not parsed_ok)
+            if not allow_set_returning_functions:
+                gen = _GENERATOR_FUNCTIONS.search(stripped)
+                if gen:
+                    raise ReadOnlyViolationError(
+                        f"Generated SQL calls the row generator '{gen.group(0).strip()}', "
+                        "which can return unbounded rows."
+                    )
 
     @staticmethod
     def _check_lexed(stripped: str, *, keyword_check: bool = True) -> None:
@@ -264,7 +286,9 @@ def _norm(name: str) -> str:
 
 
 def _split_top_level(text: str) -> list[str]:
-    items, depth, cur = [], 0, []
+    items: list[str] = []
+    cur: list[str] = []
+    depth = 0
     for ch in text:
         if ch == "(":
             depth += 1

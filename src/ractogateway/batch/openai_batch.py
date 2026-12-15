@@ -40,7 +40,7 @@ from typing import Any
 
 from ractogateway.adapters.base import LLMResponse
 from ractogateway.batch._models import BatchItem, BatchJobInfo, BatchResult, BatchStatus
-from ractogateway.exceptions import RactoGatewayError, _wrap_provider_error
+from ractogateway.exceptions import provider_errors
 from ractogateway.prompts.engine import RactoPrompt
 
 
@@ -258,7 +258,7 @@ class OpenAIBatchProcessor:
         jsonl_bytes = _build_jsonl(items, resolved_prompt, self._model)
         client = self._sync_client()
 
-        try:
+        with provider_errors("openai"):
             file_obj = client.files.create(
                 file=("batch_input.jsonl", io.BytesIO(jsonl_bytes), "application/jsonl"),
                 purpose="batch",
@@ -268,10 +268,6 @@ class OpenAIBatchProcessor:
                 endpoint="/v1/chat/completions",
                 completion_window=completion_window,
             )
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "openai") from exc
 
         return BatchJobInfo(
             job_id=batch.id,
@@ -285,12 +281,8 @@ class OpenAIBatchProcessor:
     def poll_status(self, job_id: str) -> BatchJobInfo:
         """Fetch the current status of batch job *job_id*."""
         client = self._sync_client()
-        try:
+        with provider_errors("openai"):
             batch = client.batches.retrieve(job_id)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "openai") from exc
 
         return BatchJobInfo(
             job_id=batch.id,
@@ -310,12 +302,8 @@ class OpenAIBatchProcessor:
             If the job is not yet completed.
         """
         client = self._sync_client()
-        try:
+        with provider_errors("openai"):
             batch = client.batches.retrieve(job_id)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "openai") from exc
 
         if batch.status != "completed":
             raise RuntimeError(
@@ -326,13 +314,9 @@ class OpenAIBatchProcessor:
         if not batch.output_file_id:
             raise RuntimeError(f"Batch {job_id!r} has no output file.")
 
-        try:
+        with provider_errors("openai"):
             content = client.files.content(batch.output_file_id)
             raw_text = content.text
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "openai") from exc
 
         results: list[BatchResult] = []
         for line in raw_text.strip().splitlines():
@@ -406,7 +390,7 @@ class OpenAIBatchProcessor:
         jsonl_bytes = _build_jsonl(items, resolved_prompt, self._model)
         client = self._async_client()
 
-        try:
+        with provider_errors("openai"):
             file_obj = await client.files.create(
                 file=("batch_input.jsonl", io.BytesIO(jsonl_bytes), "application/jsonl"),
                 purpose="batch",
@@ -416,10 +400,6 @@ class OpenAIBatchProcessor:
                 endpoint="/v1/chat/completions",
                 completion_window=completion_window,
             )
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "openai") from exc
 
         return BatchJobInfo(
             job_id=batch.id,
@@ -433,12 +413,8 @@ class OpenAIBatchProcessor:
     async def apoll_status(self, job_id: str) -> BatchJobInfo:
         """Async variant of :meth:`poll_status`."""
         client = self._async_client()
-        try:
+        with provider_errors("openai"):
             batch = await client.batches.retrieve(job_id)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "openai") from exc
 
         return BatchJobInfo(
             job_id=batch.id,
@@ -452,25 +428,17 @@ class OpenAIBatchProcessor:
     async def aget_results(self, job_id: str) -> list[BatchResult]:
         """Async variant of :meth:`get_results`."""
         client = self._async_client()
-        try:
+        with provider_errors("openai"):
             batch = await client.batches.retrieve(job_id)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "openai") from exc
 
         if batch.status != "completed":
             raise RuntimeError(f"Batch {job_id!r} is not completed yet (status={batch.status!r}).")
         if not batch.output_file_id:
             raise RuntimeError(f"Batch {job_id!r} has no output file.")
 
-        try:
+        with provider_errors("openai"):
             content = await client.files.content(batch.output_file_id)
             raw_text = content.text
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "openai") from exc
 
         results: list[BatchResult] = []
         for line in raw_text.strip().splitlines():

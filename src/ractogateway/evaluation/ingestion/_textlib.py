@@ -127,6 +127,20 @@ _LANG_SCRIPT: dict[str, str] = {
 
 
 @lru_cache(maxsize=4096)
+def _langdetect_error() -> type[Exception]:
+    """``LangDetectException`` when langdetect is installed (else a never-raised type)."""
+    try:
+        module: Any = importlib.import_module("langdetect.lang_detect_exception")
+    except ImportError:
+        return _NeverRaisedError
+    error: type[Exception] = module.LangDetectException
+    return error
+
+
+class _NeverRaisedError(Exception):
+    """Placeholder exception type that nothing raises."""
+
+
 def char_script(ch: str) -> str | None:
     """Script name of a letter (``None`` for digits, punctuation, marks, spaces)."""
     cp = ord(ch)
@@ -467,7 +481,7 @@ def detect_language(
                 raise ImportError(
                     "langdetect is not installed. Install it with: pip install langdetect"
                 ) from None
-        except Exception:  # langdetect raises on texts without features
+        except (ValueError, _langdetect_error()):  # no features in the text
             return _builtin_language(text)
     if backend == "fasttext":
         model = _fasttext_model(fasttext_model)
@@ -555,7 +569,7 @@ def make_token_counter(spec: str | TokenCounter = "auto") -> TokenCounter:
         return approx_tokens
     try:
         enc = _tiktoken_encoder()
-    except Exception:
+    except (ImportError, OSError, ValueError):  # missing, or BPE download failed
         if spec == "tiktoken":
             raise ImportError(
                 "tiktoken is not installed or cannot load cl100k_base. "

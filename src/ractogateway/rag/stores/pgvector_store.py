@@ -123,7 +123,7 @@ class PGVectorStore(BaseVectorStore):
                     ON CONFLICT (chunk_id) DO UPDATE
                         SET embedding = EXCLUDED.embedding,
                             content   = EXCLUDED.content;
-                    """,
+                    """,  # nosec B608 - table name validated by _TABLE_RE in __init__
                     [
                         (
                             c.chunk_id,
@@ -167,7 +167,7 @@ class PGVectorStore(BaseVectorStore):
             {where_sql}
             ORDER BY distance
             LIMIT %s;
-        """
+        """  # nosec B608 - table validated by _TABLE_RE; values bound as %s parameters
         with conn.cursor() as cur:
             cur.execute(sql, params)
             rows = cur.fetchall()
@@ -198,7 +198,7 @@ class PGVectorStore(BaseVectorStore):
         conn = self._connect()
         with conn.cursor() as cur:
             cur.execute(
-                f"DELETE FROM {self._table} WHERE chunk_id = ANY(%s);",
+                f"DELETE FROM {self._table} WHERE chunk_id = ANY(%s);",  # nosec B608 - table name validated by _TABLE_RE in __init__
                 (chunk_ids,),
             )
         conn.commit()
@@ -212,6 +212,6 @@ class PGVectorStore(BaseVectorStore):
     def count(self) -> int:
         conn = self._connect()
         with conn.cursor() as cur:
-            cur.execute(f"SELECT COUNT(*) FROM {self._table};")
+            cur.execute(f"SELECT COUNT(*) FROM {self._table};")  # nosec B608 - table name validated by _TABLE_RE in __init__
             row = cur.fetchone()
         return int(row[0]) if row else 0

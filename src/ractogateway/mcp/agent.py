@@ -136,7 +136,7 @@ def _execute_tool_calls_sync(
         try:
             raw = fn(**tc.arguments)
             results.append(str(raw))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - user tool code: any failure becomes an error result for the model
             results.append(f"[Error executing {tc.name!r}: {exc}]")
     return results
 
@@ -158,7 +158,7 @@ async def _execute_tool_calls_async(
             else:
                 raw = fn(**tc.arguments)
             results.append(str(raw))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - user tool code: any failure becomes an error result for the model
             results.append(f"[Error executing {tc.name!r}: {exc}]")
     return results
 

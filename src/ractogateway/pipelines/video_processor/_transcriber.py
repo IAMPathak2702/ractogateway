@@ -25,6 +25,7 @@ import os
 import tempfile
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import Any
 
 from ._models import TranscriberBackend, TranscriptSegment
 
@@ -33,9 +34,9 @@ from ._models import TranscriberBackend, TranscriptSegment
 # ---------------------------------------------------------------------------
 
 
-def _require_ffmpeg():  # type: ignore[return]
+def _require_ffmpeg() -> Any:
     try:
-        import ffmpeg  # noqa: PLC0415
+        import ffmpeg
 
         return ffmpeg
     except ImportError as exc:
@@ -45,9 +46,9 @@ def _require_ffmpeg():  # type: ignore[return]
         ) from exc
 
 
-def _require_faster_whisper():  # type: ignore[return]
+def _require_faster_whisper() -> Any:
     try:
-        from faster_whisper import WhisperModel  # noqa: PLC0415
+        from faster_whisper import WhisperModel
 
         return WhisperModel
     except ImportError as exc:
@@ -57,9 +58,9 @@ def _require_faster_whisper():  # type: ignore[return]
         ) from exc
 
 
-def _require_openai_whisper():  # type: ignore[return]
+def _require_openai_whisper() -> Any:
     try:
-        import whisper  # noqa: PLC0415
+        import whisper
 
         return whisper
     except ImportError as exc:
@@ -69,9 +70,9 @@ def _require_openai_whisper():  # type: ignore[return]
         ) from exc
 
 
-def _require_transformers():  # type: ignore[return]
+def _require_transformers() -> Any:
     try:
-        from transformers import pipeline as hf_pipeline  # noqa: PLC0415
+        from transformers import pipeline as hf_pipeline
 
         return hf_pipeline
     except ImportError as exc:
@@ -81,9 +82,9 @@ def _require_transformers():  # type: ignore[return]
         ) from exc
 
 
-def _require_openai_client():  # type: ignore[return]
+def _require_openai_client() -> Any:
     try:
-        from openai import OpenAI  # noqa: PLC0415
+        from openai import OpenAI
 
         return OpenAI
     except ImportError as exc:
@@ -93,9 +94,9 @@ def _require_openai_client():  # type: ignore[return]
         ) from exc
 
 
-def _require_google_speech():  # type: ignore[return]
+def _require_google_speech() -> Any:
     try:
-        from google.cloud import speech  # noqa: PLC0415
+        from google.cloud import speech
 
         return speech
     except ImportError as exc:
@@ -105,9 +106,9 @@ def _require_google_speech():  # type: ignore[return]
         ) from exc
 
 
-def _require_huggingface_hub():  # type: ignore[return]
+def _require_huggingface_hub() -> Any:
     try:
-        from huggingface_hub import InferenceClient  # noqa: PLC0415
+        from huggingface_hub import InferenceClient
 
         return InferenceClient
     except ImportError as exc:
@@ -117,9 +118,9 @@ def _require_huggingface_hub():  # type: ignore[return]
         ) from exc
 
 
-def _require_groq():  # type: ignore[return]
+def _require_groq() -> Any:
     try:
-        from groq import Groq  # noqa: PLC0415
+        from groq import Groq
 
         return Groq
     except ImportError as exc:
@@ -129,9 +130,9 @@ def _require_groq():  # type: ignore[return]
         ) from exc
 
 
-def _require_deepgram():  # type: ignore[return]
+def _require_deepgram() -> Any:
     try:
-        from deepgram import DeepgramClient  # noqa: PLC0415
+        from deepgram import DeepgramClient
 
         return DeepgramClient
     except ImportError as exc:
@@ -141,9 +142,9 @@ def _require_deepgram():  # type: ignore[return]
         ) from exc
 
 
-def _require_ollama():  # type: ignore[return]
+def _require_ollama() -> Any:
     try:
-        import ollama  # noqa: PLC0415
+        import ollama
 
         return ollama
     except ImportError as exc:
@@ -208,7 +209,7 @@ def get_audio_duration(audio_path: Path) -> float:
 
 
 def align_frames_to_transcript(
-    frames: list,  # list[FrameEntry]
+    frames: list[Any],  # list[FrameEntry]
     segments: list[TranscriptSegment],
 ) -> list[TranscriptSegment]:
     """Assign frame IDs to transcript segments by timestamp overlap."""
@@ -247,7 +248,7 @@ class FasterWhisperTranscriber(BaseTranscriber):
 
     def __init__(self, model_size: str = "base") -> None:
         self._model_size = model_size
-        self._model = None  # lazy load
+        self._model: Any = None  # lazy load
 
     def _load(self) -> None:
         if self._model is None:
@@ -256,7 +257,7 @@ class FasterWhisperTranscriber(BaseTranscriber):
 
     def transcribe(self, audio_path: Path, language: str | None) -> list[TranscriptSegment]:
         self._load()
-        kwargs: dict = {}
+        kwargs: dict[str, Any] = {}
         if language:
             kwargs["language"] = language
         segments_iter, _ = self._model.transcribe(str(audio_path), **kwargs)
@@ -271,7 +272,7 @@ class OpenAIWhisperTranscriber(BaseTranscriber):
 
     def __init__(self, model_size: str = "base") -> None:
         self._model_size = model_size
-        self._model = None
+        self._model: Any = None
 
     def _load(self) -> None:
         if self._model is None:
@@ -280,7 +281,7 @@ class OpenAIWhisperTranscriber(BaseTranscriber):
 
     def transcribe(self, audio_path: Path, language: str | None) -> list[TranscriptSegment]:
         self._load()
-        kwargs: dict = {"verbose": False}
+        kwargs: dict[str, Any] = {"verbose": False}
         if language:
             kwargs["language"] = language
         result = self._model.transcribe(str(audio_path), **kwargs)
@@ -299,7 +300,7 @@ class HuggingFaceLocalTranscriber(BaseTranscriber):
 
     def __init__(self, model_id: str = "openai/whisper-base") -> None:
         self._model_id = model_id
-        self._pipe = None
+        self._pipe: Any = None
 
     def _load(self) -> None:
         if self._pipe is None:
@@ -312,12 +313,12 @@ class HuggingFaceLocalTranscriber(BaseTranscriber):
 
     def transcribe(self, audio_path: Path, language: str | None) -> list[TranscriptSegment]:
         self._load()
-        gen_kwargs: dict = {}
+        gen_kwargs: dict[str, Any] = {}
         if language:
             gen_kwargs["language"] = language
         result = self._pipe(str(audio_path), generate_kwargs=gen_kwargs)
         segments: list[TranscriptSegment] = []
-        chunks = result.get("chunks", [])  # type: ignore[union-attr]
+        chunks = result.get("chunks", [])
         if chunks:
             for chunk in chunks:
                 ts = chunk.get("timestamp", (0.0, 0.0)) or (0.0, 0.0)
@@ -329,7 +330,7 @@ class HuggingFaceLocalTranscriber(BaseTranscriber):
                     )
                 )
         else:
-            text = (result.get("text") or "").strip()  # type: ignore[union-attr]
+            text = (result.get("text") or "").strip()
             segments.append(TranscriptSegment(start=0.0, end=0.0, text=text))
         return segments
 
@@ -349,7 +350,7 @@ class OpenAIAPITranscriber(BaseTranscriber):
     def transcribe(self, audio_path: Path, language: str | None) -> list[TranscriptSegment]:
         openai_cls = _require_openai_client()
         client = openai_cls(api_key=self._api_key)
-        kwargs: dict = {"model": self._model, "response_format": "verbose_json"}
+        kwargs: dict[str, Any] = {"model": self._model, "response_format": "verbose_json"}
         if language:
             kwargs["language"] = language
         with audio_path.open("rb") as f:
@@ -360,7 +361,7 @@ class OpenAIAPITranscriber(BaseTranscriber):
                 end=float(seg.get("end", 0.0)),
                 text=seg.get("text", "").strip(),
             )
-            for seg in (response.segments or [])  # type: ignore[union-attr]
+            for seg in (response.segments or [])
         ]
 
 
@@ -442,7 +443,7 @@ class GroqTranscriber(BaseTranscriber):
     def transcribe(self, audio_path: Path, language: str | None) -> list[TranscriptSegment]:
         groq_cls = _require_groq()
         client = groq_cls(api_key=self._api_key)
-        kwargs: dict = {"model": self._model, "response_format": "verbose_json"}
+        kwargs: dict[str, Any] = {"model": self._model, "response_format": "verbose_json"}
         if language:
             kwargs["language"] = language
         with audio_path.open("rb") as f:
@@ -474,7 +475,7 @@ class DeepgramTranscriber(BaseTranscriber):
 
     def transcribe(self, audio_path: Path, language: str | None) -> list[TranscriptSegment]:
         deepgram_cls = _require_deepgram()
-        from deepgram import PrerecordedOptions  # noqa: PLC0415
+        from deepgram import PrerecordedOptions
 
         client = deepgram_cls(api_key=self._api_key)
         options = PrerecordedOptions(
@@ -488,11 +489,7 @@ class DeepgramTranscriber(BaseTranscriber):
         source = {"buffer": buffer_data}
         response = client.listen.prerecorded.v("1").transcribe_file(source, options)
 
-        utterances = (
-            response.results.utterances  # type: ignore[union-attr]
-            if response.results  # type: ignore[union-attr]
-            else []
-        )
+        utterances = response.results.utterances if response.results else []
         if utterances:
             return [
                 TranscriptSegment(
@@ -505,9 +502,7 @@ class DeepgramTranscriber(BaseTranscriber):
         # Fallback to channel transcript
         text = ""
         with contextlib.suppress(Exception):
-            text = (
-                response.results.channels[0].alternatives[0].transcript  # type: ignore[index]
-            )
+            text = response.results.channels[0].alternatives[0].transcript
         return [TranscriptSegment(start=0.0, end=0.0, text=text.strip())]
 
 
@@ -524,7 +519,7 @@ class OllamaTranscriber(BaseTranscriber):
 
     def transcribe(self, audio_path: Path, language: str | None) -> list[TranscriptSegment]:
         ollama = _require_ollama()
-        import base64  # noqa: PLC0415
+        import base64
 
         audio_b64 = base64.b64encode(audio_path.read_bytes()).decode()
         prompt = "Transcribe the audio."

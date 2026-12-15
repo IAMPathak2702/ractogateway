@@ -275,7 +275,7 @@ class HtmlTableExtractor:
     def extract(self, html_content: str) -> list[HtmlTableData]:
         try:
             return self._extract(html_content)
-        except Exception:
+        except (ValueError, IndexError, TypeError):  # malformed table markup
             return []
 
     def _extract(self, html: str) -> list[HtmlTableData]:

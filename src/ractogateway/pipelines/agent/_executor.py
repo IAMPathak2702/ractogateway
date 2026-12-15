@@ -118,7 +118,7 @@ class ToolExecutor:
                 result = self._tools[tool_name](**tool_input)
                 obs = _truncate(str(result) if result is not None else "OK (no output)")
                 return obs, (time.perf_counter() - t0) * 1000.0
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - user tool code: failure is retried, then reported to the agent
                 last_exc = exc
                 if attempt < self._max_retries:
                     continue
@@ -155,7 +155,7 @@ class ToolExecutor:
                     result = await loop.run_in_executor(None, functools.partial(fn, **tool_input))
                 obs = _truncate(str(result) if result is not None else "OK (no output)")
                 return obs, (time.perf_counter() - t0) * 1000.0
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - user tool code: failure is retried, then reported to the agent
                 last_exc = exc
                 if attempt < self._max_retries:
                     continue
@@ -277,7 +277,7 @@ def make_http_tool(
     def http_get(url: str) -> str:
         """Fetch the text content of a URL (returns up to 4000 chars)."""
         try:
-            import httpx  # noqa: F401
+            import httpx
         except ImportError as exc:
             raise ImportError(
                 "httpx is required for http_get tool. "
@@ -290,7 +290,7 @@ def make_http_tool(
             return _truncate(text)
         except _security.UnsafeURLError as exc:
             return f"Blocked URL: {exc}"
-        except Exception as exc:
+        except (httpx.HTTPError, OSError, ValueError) as exc:
             return f"HTTP error: {type(exc).__name__}: {exc}"
 
     return "http_get", http_get

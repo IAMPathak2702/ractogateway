@@ -17,10 +17,21 @@ pip install -e ".[dev]" pytest-cov
 ```bash
 ruff format --check src/ tests/
 ruff check src/ tests/
-mypy src/                      # strict
-pytest tests/ -m "not integration" --cov
+mypy src/                      # strict, no per-module exemptions
+bandit -r src -ll -q           # medium+ findings fail
+pip-audit                      # CI: core with no ignores, extras with .github/pip-audit-ignore.txt
+pytest tests/ -m "not integration" --cov --cov-report=json:coverage.json
+python scripts/check_core_coverage.py coverage.json            # core gate: 85%
 python -m sphinx -W --keep-going -b html docs docs/_build/html   # needs .[docs]
 ```
+
+The suite includes property-based tests (`tests/test_properties.py`,
+hypothesis), chaos tests that inject random provider faults
+(`tests/test_chaos.py`), provider contract tests against the real SDKs
+(`tests/test_provider_contracts.py`), the core import boundary
+(`tests/test_core_boundary.py`) and the public API snapshot
+(`tests/test_public_api.py`; refresh it with
+`python tests/test_public_api.py --update` after an intended API change).
 
 `tests/test_docs.py` checks every Python example in `README.md` and `docs/`:
 it must parse, its `ractogateway` imports must exist, and its keyword
@@ -50,9 +61,12 @@ These come from the 0.4.0 deep audit. A pull request that breaks one is sent bac
 2. Every guarantee in a docstring ("safe", "atomic", "blocks", "identical",
    "isolated") has a test that would fail if the guarantee broke. If you
    cannot test it, say "best-effort".
-3. No `except Exception: pass`. Narrow the exception type, or log with
-   context (`logger.warning(...)` for operational failures, `logger.debug`
-   for expected fallbacks).
+3. No `except Exception: pass`. Narrow the exception type. A broad
+   `except Exception` / `except BaseException` must say why on the same line:
+   `# noqa: BLE001 - <reason>` when it does not re-raise (user callback
+   isolation, best-effort telemetry), or a plain comment when it cleans up
+   and re-raises. `tests/test_exception_policy.py` enforces this and caps
+   the count.
 4. Every new cache, store or limiter states its **scope key** (tenant?
    conversation? model?) in its constructor or docstring.
 5. Cost and usage are summed by the framework (`accumulate_response`) and are
@@ -61,6 +75,12 @@ These come from the 0.4.0 deep audit. A pull request that breaks one is sent bac
    `fail_under` in `pyproject.toml` may only go up.
 7. User-visible behaviour changes get a CHANGELOG entry; breaking ones are
    listed under **Changed**.
+8. Removing or renaming anything public follows the
+   [deprecation policy](docs/guide/versioning.md): warn with
+   `ractogateway._deprecation.warn_deprecated(...)` first, remove no earlier
+   than two minor releases later.
+9. Core modules (`ractogateway._core.CORE_MODULES`) import only the standard
+   library, Pydantic and other core modules at module level.
 
 ## Releasing
 
@@ -68,7 +88,10 @@ These come from the 0.4.0 deep audit. A pull request that breaks one is sent bac
    `src/ractogateway/AGENTS.md`.
 2. Move the `[Unreleased]` CHANGELOG notes under the new version heading and
    add it to `docs/guide/changelogs.md`.
-3. Tag `vX.Y.Z`; the publish workflow builds from a clean `dist/`.
+3. Review `.github/pip-audit-ignore.txt`: drop entries that now have a fix.
+4. Tag `vX.Y.Z` on `main`; the publish workflow builds from a clean `dist/`,
+   attests provenance, writes SBOMs, signs with Sigstore and publishes. See
+   [GOVERNANCE.md](GOVERNANCE.md#releases).
 
 ## Reporting security problems
 

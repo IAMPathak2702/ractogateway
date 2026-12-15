@@ -1,7 +1,7 @@
 # Using RactoGateway: guide for AI coding agents
 
 This file ships inside the `ractogateway` package. It tells coding assistants how to
-write correct code with the library. Version: 0.4.2. Full docs:
+write correct code with the library. Version: 0.4.3. Full docs:
 https://ractogateway.readthedocs.io (complete text: https://ractogateway.readthedocs.io/llms-full.txt).
 
 ## What it is
@@ -193,10 +193,23 @@ kit.chat(rg.ChatConfig(user_message="...", prompt_caching=True), user_id="alice"
 - `GuardrailViolation`, `BudgetExceededError` and `AllProvidersFailedError` are `RactoGatewayError`s.
 - Server: `ractogateway serve --model alias=a/b,c/d --api-key KEY` (extra `[server]`); no tool calling through the proxy.
   Only aliases are served unless `--allow-any-model`; a non-local `--host` needs `--api-key`.
-- `SpendBudget` reserves before each call (no concurrent overshoot) and fails closed on
-  unknown model prices (`unknown_cost_usd=`, `strict_unknown_price=True`).
+- `SpendBudget` reserves before each call (no concurrent overshoot), settles against the
+  call's real usage, caps in-flight holds per user (`max_in_flight=16`,
+  `TooManyInFlightError`) and expires stale holds (`hold_ttl_seconds=900`).
+- Unknown model prices: one policy, `SpendBudget(unknown_price="max_known" | "reject" |
+  UnknownPricePolicy("fixed", usd))`. `unknown_cost_usd=` / `strict_unknown_price=` are
+  deprecated (warn; removed in 0.6.0). Telemetry reports unknown cost as `None`.
 - `FallbackKit` falls back only on provider failures (timeouts, 429, 5xx, auth) and has a
-  circuit breaker (`breaker_threshold=5`, `breaker_cooldown=30.0`).
+  circuit breaker (`breaker_threshold=5`, `breaker_cooldown=30.0`). All retry layers in
+  one request share `retry_budget=` (an int or `lambda: RetryBudget(n, max_wait_seconds=s)`).
+- `SemanticCache(embed_fn=..., index="auto")` searches a vector index (NumPy/FAISS).
+- `RedisRateLimiter` is a sliding window by default (`RateLimitConfig(window_seconds=60,
+  algorithm="sliding" | "fixed")`).
+- `AadhaarNumber` (Pydantic type, masked when dumped; `context={"reveal_pii": True}` for the
+  digits) and checksum helpers in `ractogateway.identifiers`.
+- `SQLAnalystPipeline` blocks row generators (`generate_series` ...) unless
+  `allow_set_returning_sql=True`.
+- Deprecations warn with `RactoGatewayDeprecationWarning`; policy: docs/guide/versioning.md.
 - Agents: `make_agent_tool(agent, "ask_x", "what it does")`;
   `AgentPipeline(..., checkpoint_store=FileCheckpointStore(dir))`, `run(goal, run_id=...)`, `resume(run_id)`.
 

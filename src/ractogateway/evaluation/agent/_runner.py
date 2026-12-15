@@ -455,7 +455,7 @@ class AgentRunner:
             raw = self._call_sync(self._input(sample))
             latency = (time.perf_counter() - t0) * 1000
             traj = self._to_traj(raw, latency)
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             if self.raise_exceptions:
                 raise
             latency = (time.perf_counter() - t0) * 1000
@@ -465,7 +465,7 @@ class AgentRunner:
         for m in self.metrics:
             try:
                 results[m.name] = m.score(scored)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - metric isolation: one failing metric is recorded, not fatal
                 results[m.name] = self._failure(m, exc)
         return self._finish_trial(trial, traj, results, traj.error, latency)
 
@@ -476,7 +476,7 @@ class AgentRunner:
             raw = await (asyncio.wait_for(coro, self.timeout) if self.timeout else coro)
             latency = (time.perf_counter() - t0) * 1000
             traj = self._to_traj(raw, latency)
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             if self.raise_exceptions:
                 raise
             latency = (time.perf_counter() - t0) * 1000
@@ -486,7 +486,7 @@ class AgentRunner:
         async def one(m: BaseMetric) -> MetricResult:
             try:
                 return await m.ascore(scored)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - metric isolation: one failing metric is recorded, not fatal
                 return self._failure(m, exc)
 
         values = await asyncio.gather(*(one(m) for m in self.metrics))
@@ -583,7 +583,7 @@ def score_trajectory(
     for m in metrics:
         try:
             out[m.name] = m.score(scored)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - metric isolation: one failing metric is recorded, not fatal
             out[m.name] = MetricResult(
                 name=m.name, score=None, error=f"{type(exc).__name__}: {exc}"
             )

@@ -17,7 +17,7 @@ from ractogateway.adapters.base import (
     LLMResponse,
     ToolCallResult,
 )
-from ractogateway.exceptions import RactoGatewayError, _wrap_provider_error
+from ractogateway.exceptions import provider_errors
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.tools.registry import ToolRegistry
 
@@ -185,12 +185,8 @@ class OpenAILLMKit(BaseLLMAdapter):
             max_tokens=max_tokens,
             **kwargs,
         )
-        try:
+        with provider_errors("openai"):
             response = client.chat.completions.create(**request)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "openai") from exc
         return self._normalise(response)
 
     async def arun(
@@ -214,12 +210,8 @@ class OpenAILLMKit(BaseLLMAdapter):
             max_tokens=max_tokens,
             **kwargs,
         )
-        try:
+        with provider_errors("openai"):
             response = await client.chat.completions.create(**request)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "openai") from exc
         return self._normalise(response)
 
     # ------------------------------------------------------------------

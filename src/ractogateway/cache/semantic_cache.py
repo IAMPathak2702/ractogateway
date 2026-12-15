@@ -27,9 +27,11 @@ question asked under the same conditions (same tenant, persona, language...).
 ``achat()``, which run the embedding and the scan in a worker thread so the
 event loop is never blocked.
 
-**Complexity:** O(n) per lookup where n = number of stored entries.  For
-large caches (> 10 k entries) consider using a proper ANN index (e.g. FAISS)
-as the embedder backend and reducing *max_size*.
+**Vector index:** entries are indexed per scope and vector size
+(:mod:`ractogateway.cache._index`).  A lookup is one matrix-vector product
+over the entries of *its own scope* — numpy by default, FAISS with
+``index="faiss"``, pure Python without numpy, or your own index via
+``index=factory``.  Earlier versions scanned every entry in interpreted Python.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 
 from ractogateway.adapters.base import LLMResponse
+from ractogateway.cache._index import IndexKind, VectorIndex, index_factory
 from ractogateway.cache._models import (
     CacheStats,
     SemanticCacheConfig,
@@ -85,6 +88,9 @@ class SemanticCache:
         Maximum number of entries (LRU eviction).  ``0`` = unlimited.
     ttl_seconds:
         Optional per-entry TTL.  ``None`` disables expiry.
+    index:
+        ``"auto"`` (numpy when installed, else pure Python), ``"numpy"``,
+        ``"faiss"``, ``"python"``, or a factory ``dim -> VectorIndex``.
 
     Examples
     --------
@@ -110,8 +116,12 @@ class SemanticCache:
         similarity_threshold: float = 0.95,
         max_size: int = 512,
         ttl_seconds: float | None = None,
+        index: IndexKind | Callable[[int], VectorIndex] = "auto",
     ) -> None:
         self._embedder = embed_fn
+        self._index_factory = index_factory(index)
+        # (scope, dim) -> index over that partition's entries.
+        self._indexes: dict[tuple[str, int], VectorIndex] = {}
         self._config = SemanticCacheConfig(
             threshold=similarity_threshold,
             max_size=max_size,
@@ -132,45 +142,59 @@ class SemanticCache:
     def _store_key(scope: str, query: str) -> str:
         return f"{scope}|{query}"
 
-    def _search(self, query_vec: list[float], scope: str) -> LLMResponse | None:
-        """Best match inside *scope*; caller holds no lock.  O(n·d)."""
-        now = time.monotonic()
+    #: Candidates fetched per search; expired ones are skipped.
+    _CANDIDATES = 8
+
+    def _index_for(self, scope: str, dim: int, *, create: bool) -> VectorIndex | None:
+        key = (scope, dim)
+        index = self._indexes.get(key)
+        if index is None and create:
+            index = self._index_factory(dim)
+            self._indexes[key] = index
+        return index
+
+    def _drop(self, key: str) -> None:
+        """Remove *key* from the store and its index (caller holds the lock)."""
+        entry = self._store.pop(key, None)
+        if entry is None:
+            return
+        part = (entry.scope, len(entry.vector))
+        index = self._indexes.get(part)
+        if index is not None:
+            index.remove(key)
+            if len(index) == 0:
+                del self._indexes[part]
+
+    def _expired(self, entry: SemanticCacheEntry, now: float) -> bool:
         ttl = self._config.ttl_seconds
-        dim = len(query_vec)
-        q_norm = math.sqrt(sum(x * x for x in query_vec))
+        return ttl is not None and (now - entry.created_at) > ttl
 
-        best_sim = -1.0
-        best_key: str | None = None
-        best_entry: SemanticCacheEntry | None = None
-
+    def _search(self, query_vec: list[float], scope: str) -> LLMResponse | None:
+        """Best match inside *scope* via the partition's vector index."""
+        now = time.monotonic()
         with self._lock:
-            expired: list[str] = []
-            for key, entry in self._store.items():
-                if ttl is not None and (now - entry.created_at) > ttl:
-                    expired.append(key)
-                    continue
-                if entry.scope != scope or len(entry.vector) != dim:
-                    continue
-                denom = q_norm * entry.norm
-                if denom <= 0.0:
-                    continue
-                sim = sum(x * y for x, y in zip(query_vec, entry.vector, strict=True)) / denom
-                if sim > best_sim:
-                    best_sim = sim
-                    best_key = key
-                    best_entry = entry
-
-            for k in expired:
-                del self._store[k]
-
-            if best_key is None or best_entry is None or best_sim < self._config.threshold:
+            index = self._index_for(scope, len(query_vec), create=False)
+            best_key: str | None = None
+            best_sim = -1.0
+            if index is not None and len(index) > 0:
+                for _ in range(2):  # second pass only if every candidate had expired
+                    candidates = index.search(query_vec, self._CANDIDATES)
+                    expired = [k for k, _ in candidates if self._expired(self._store[k], now)]
+                    for key in expired:
+                        self._drop(key)
+                    live = [(k, s) for k, s in candidates if k not in expired]
+                    if live or not expired or len(index) == 0:
+                        if live:
+                            best_key, best_sim = live[0]
+                        break
+            if best_key is None or best_sim < self._config.threshold:
                 self._misses += 1
                 return None
-
+            entry = self._store[best_key]
             self._store.move_to_end(best_key)
-            best_entry.hit_count += 1
+            entry.hit_count += 1
             self._hits += 1
-            response = best_entry.response
+            response = entry.response
         return hit_copy(response)
 
     def lookup(self, query: str, *, scope: str = "") -> tuple[LLMResponse | None, list[float]]:
@@ -212,12 +236,15 @@ class SemanticCache:
         )
         key = self._store_key(scope, query)
         with self._lock:
+            self._drop(key)
             self._store[key] = entry
-            self._store.move_to_end(key)
+            index = self._index_for(scope, len(vec), create=True)
+            assert index is not None
+            index.add(key, vec)
             cap = self._config.max_size
             if cap > 0:
                 while len(self._store) > cap:
-                    self._store.popitem(last=False)
+                    self._drop(next(iter(self._store)))
 
     async def alookup(
         self, query: str, *, scope: str = ""
@@ -240,6 +267,7 @@ class SemanticCache:
         """Remove all entries and reset counters."""
         with self._lock:
             self._store.clear()
+            self._indexes.clear()
             self._hits = 0
             self._misses = 0
 

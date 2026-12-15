@@ -13,16 +13,18 @@ Usage::
 
 from __future__ import annotations
 
-import json as _json
 import os
-import time
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
-from ractogateway._chat_pipeline import ChatPipelineMixin
+from ractogateway._chat_pipeline import (
+    ChatPipelineMixin,
+    EmbeddingPipelineMixin,
+    flush_tool_calls,
+)
 from ractogateway._models.embedding import EmbeddingConfig, EmbeddingResponse, EmbeddingVector
 from ractogateway._models.stream import StreamChunk, StreamDelta
-from ractogateway.adapters.base import FinishReason, ToolCallResult
+from ractogateway.adapters.base import FinishReason
 from ractogateway.adapters.openai_kit import OpenAILLMKit
 from ractogateway.prompts.engine import RactoPrompt
 
@@ -47,7 +49,7 @@ def _require_openai() -> Any:
     return openai
 
 
-class OpenAIDeveloperKit(ChatPipelineMixin):
+class OpenAIDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
     """Complete OpenAI developer kit — chat, stream, embeddings, and
     optional performance/cost optimisation middleware.
 
@@ -111,62 +113,28 @@ class OpenAIDeveloperKit(ChatPipelineMixin):
         metrics: GatewayMetricsMiddleware | None = None,
         retry: RetryPolicy | None = None,
     ) -> None:
-        if model == "auto" and router is None:
-            raise ValueError(
-                "model='auto' requires a CostAwareRouter.  "
-                "Pass router=CostAwareRouter([...]) to the kit."
-            )
-        self._model = model
         self._api_key = api_key
         self._base_url = base_url
         self._embedding_model = embedding_model
-        self._default_prompt = default_prompt
-        self._exact_cache = exact_cache
-        self._semantic_cache = semantic_cache
-        self._router = router
-        self._truncator = truncator
-        self._tracer = tracer
-        self._metrics = metrics
-        self._retry = retry
-        # Adapter pool: reuse per-model adapters (O(1) lookup after first use)
-        self._adapters: dict[str, OpenAILLMKit] = {}
-        # Warm-up the default adapter (skip for "auto" — router decides model)
-        if model != "auto":
-            self._adapter = self._get_adapter(model)
-        else:
-            self._adapter = self._get_adapter("gpt-4o")  # placeholder, never used directly
+        self._init_pipeline(
+            model=model,
+            placeholder_model="gpt-4o",
+            default_prompt=default_prompt,
+            exact_cache=exact_cache,
+            semantic_cache=semantic_cache,
+            router=router,
+            truncator=truncator,
+            tracer=tracer,
+            metrics=metrics,
+            retry=retry,
+        )
 
-    # ------------------------------------------------------------------
-    # Adapter pool
-    # ------------------------------------------------------------------
-
-    def _get_adapter(self, model: str) -> OpenAILLMKit:
-        """Return (or lazily create) an adapter for *model*."""
-        if model not in self._adapters:
-            self._adapters[model] = OpenAILLMKit(
-                model=model,
-                api_key=self._api_key,
-                base_url=self._base_url,
-            )
-        adapter = self._adapters[model]
-        adapter.retry_policy = self._retry
-        return adapter
+    def _new_adapter(self, model: str) -> OpenAILLMKit:
+        return OpenAILLMKit(model=model, api_key=self._api_key, base_url=self._base_url)
 
     # ------------------------------------------------------------------
     # Client factories
     # ------------------------------------------------------------------
-
-    def _sync_client(self) -> Any:
-        """Cached sync SDK client (one connection pool reused across calls)."""
-        from ractogateway.adapters._client_cache import cache_for
-
-        return cache_for(self).sync(self._new_sync_client)
-
-    def _async_client(self) -> Any:
-        """Cached async SDK client, one per event loop."""
-        from ractogateway.adapters._client_cache import cache_for
-
-        return cache_for(self).async_(self._new_async_client)
 
     def _new_sync_client(self) -> Any:
         openai = _require_openai()
@@ -234,94 +202,6 @@ class OpenAIDeveloperKit(ChatPipelineMixin):
     # Embeddings  (sync / async)
     # ------------------------------------------------------------------
 
-    def embed(self, config: EmbeddingConfig) -> EmbeddingResponse:
-        """Synchronous embedding."""
-        t0 = time.perf_counter()
-        client = self._sync_client()
-        try:
-            result = self._do_embed(client, config)
-            _lat = (time.perf_counter() - t0) * 1000
-            _model = config.model or self._embedding_model
-            _in = result.usage.get("prompt_tokens", 0) if result.usage else 0
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider, model=_model, latency_ms=_lat, input_tokens=_in
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=_model,
-                    operation="embed",
-                    status="ok",
-                    latency_s=_lat / 1000,
-                    input_tokens=_in,
-                )
-            return result
-        except Exception as _exc:
-            _lat = (time.perf_counter() - t0) * 1000
-            _model = config.model or self._embedding_model
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider,
-                    model=_model,
-                    latency_ms=_lat,
-                    status="error",
-                    error_type=type(_exc).__name__,
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=_model,
-                    operation="embed",
-                    status="error",
-                    latency_s=_lat / 1000,
-                )
-            raise
-
-    async def aembed(self, config: EmbeddingConfig) -> EmbeddingResponse:
-        """Async embedding."""
-        t0 = time.perf_counter()
-        client = self._async_client()
-        try:
-            result = await self._do_aembed(client, config)
-            _lat = (time.perf_counter() - t0) * 1000
-            _model = config.model or self._embedding_model
-            _in = result.usage.get("prompt_tokens", 0) if result.usage else 0
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider, model=_model, latency_ms=_lat, input_tokens=_in
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=_model,
-                    operation="embed",
-                    status="ok",
-                    latency_s=_lat / 1000,
-                    input_tokens=_in,
-                )
-            return result
-        except Exception as _exc:
-            _lat = (time.perf_counter() - t0) * 1000
-            _model = config.model or self._embedding_model
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider,
-                    model=_model,
-                    latency_ms=_lat,
-                    status="error",
-                    error_type=type(_exc).__name__,
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=_model,
-                    operation="embed",
-                    status="error",
-                    latency_s=_lat / 1000,
-                )
-            raise
-
     # ------------------------------------------------------------------
     # Internal — OpenAI stream event processing
     # ------------------------------------------------------------------
@@ -350,7 +230,7 @@ class OpenAIDeveloperKit(ChatPipelineMixin):
             return StreamChunk(
                 accumulated_text=accumulated,
                 finish_reason=FinishReason.STOP,
-                tool_calls=_flush_tool_calls(tc_acc),
+                tool_calls=flush_tool_calls(tc_acc),
                 usage=usage,
                 is_final=True,
                 raw=event,
@@ -387,7 +267,7 @@ class OpenAIDeveloperKit(ChatPipelineMixin):
                 delta=sd,
                 accumulated_text=accumulated,
                 finish_reason=finish,
-                tool_calls=_flush_tool_calls(tc_acc),
+                tool_calls=flush_tool_calls(tc_acc),
                 is_final=True,
                 raw=event,
             )
@@ -428,19 +308,6 @@ class OpenAIDeveloperKit(ChatPipelineMixin):
 # ======================================================================
 # Module-level helpers (shared, no state)
 # ======================================================================
-
-
-def _flush_tool_calls(acc: dict[int, dict[str, Any]]) -> list[ToolCallResult]:
-    results: list[ToolCallResult] = []
-    for entry in acc.values():
-        try:
-            args = _json.loads(entry["args"]) if entry["args"] else {}
-        except _json.JSONDecodeError:
-            args = {"_raw": entry["args"]}
-        results.append(
-            ToolCallResult(id=entry["id"], name=entry["name"], arguments=args),
-        )
-    return results
 
 
 def _normalise_openai_embedding(

@@ -11,6 +11,19 @@ RactoGateway is a unified AI SDK that gives you a single, clean interface to Ope
 
 ---
 
+## What's New in 0.4.3
+
+A hardening release that closes the known gaps.
+
+- **Budgets settle against real usage** with one `UnknownPricePolicy` for unpriced models, a per-user in-flight cap (`TooManyInFlightError`) and hold expiry.
+- **One retry budget per request** shared by `FallbackKit`, each kit's `RetryPolicy` and stream retries (`retry_budget=`).
+- **Sliding-window `RedisRateLimiter`** (no minute-boundary bursts) and a **vector index for `SemanticCache`** (0.2 ms vs 53 ms per lookup at 5,000 entries).
+- **SQL guard blocks row generators** (`generate_series`, `numbers()`, `repeat('x', 1e9)` ...); **`AadhaarNumber`** Pydantic type and Aadhaar VID redaction.
+- **Hardened core**: Pydantic-only, 88.6% branch coverage (gate 85%; whole package 76.2%), public-API snapshot, strict mypy with no exemptions, bandit and pip-audit in CI, provider contract tests against the real SDKs, property and chaos tests. [Versioning and deprecation policy](docs/guide/versioning.md).
+- **Verifiable releases**: Sigstore signatures, GitHub build provenance and CycloneDX SBOMs on every release.
+
+Upgrading from 0.4.2? Read [docs/guide/whats_new_0_4_3.md](docs/guide/whats_new_0_4_3.md).
+
 ## What's New in 0.4.2
 
 A stability and safety release: the library now does what the docs always said.
@@ -55,6 +68,7 @@ Full details: [CHANGELOG.md](CHANGELOG.md).
 
 ## Table of Contents
 
+- [What's New in 0.4.3](#whats-new-in-043)
 - [What's New in 0.4.2](#whats-new-in-042)
 - [What's New in 0.4.0](#whats-new-in-040)
 - [What's New in 0.3.0](#whats-new-in-030)
@@ -3401,7 +3415,7 @@ src/ractogateway/
 ├── redis/                               # Redis Infrastructure (pip install ractogateway[redis])
 │   ├── _models.py                       #   RateLimitConfig, ChatMemoryConfig
 │   ├── exact_cache.py                   #   RedisExactCache (drop-in for ExactMatchCache)
-│   ├── rate_limiter.py                  #   RedisRateLimiter (fleet-wide fixed-window, atomic Lua)
+│   ├── rate_limiter.py                  #   RedisRateLimiter (fleet-wide sliding window, atomic Lua)
 │   └── chat_memory.py                   #   RedisChatMemory (sliding-window conversation history)
 │
 ├── celery/                              # Celery Task Queue (pip install ractogateway[celery])
@@ -3740,7 +3754,9 @@ print(f"Tokens remaining this minute: {remaining}")
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `max_tokens_per_minute` | `int` | `10_000` | Maximum LLM tokens a single user may consume per minute |
+| `max_tokens_per_minute` | `int` | `10_000` | Maximum LLM tokens a single user may consume per window |
+| `window_seconds` | `float` | `60` | Window length (0.4.3) |
+| `algorithm` | `"sliding" \| "fixed"` | `"sliding"` | Sliding log over the last `window_seconds` (0.4.3 default) or the old per-clock-minute counter |
 | `key_prefix` | `str` | `"ractogateway:ratelimit"` | Redis key namespace |
 
 **Methods:**

@@ -11,8 +11,9 @@ on:
         required: true
 
 permissions:
-  contents: write   # needed to create GitHub Releases
-  id-token: write   # needed for PyPI OIDC trusted publishing
+  contents: write      # needed to create GitHub Releases
+  id-token: write      # PyPI OIDC trusted publishing + Sigstore keyless signing
+  attestations: write  # GitHub build-provenance attestations
 
 jobs:
   build-and-publish:
@@ -121,7 +122,39 @@ jobs:
             esac
           done
 
-      # ── 6. Publish to PyPI (OIDC trusted publishing — no token required) ─────
+      # ── 6. Supply chain: provenance, SBOM, signatures ────────────────────────
+      # SLSA build provenance for the wheel and sdist, stored by GitHub and
+      # verifiable with: gh attestation verify <file> --repo <owner>/<repo>
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: "dist/*"
+
+      # CycloneDX SBOM of the core install (what `pip install ractogateway`
+      # pulls in) and of the all-extras install.
+      - name: Generate SBOMs (CycloneDX)
+        run: |
+          mkdir -p release-assets
+          pip install cyclonedx-bom
+          python -m venv /tmp/sbom-core
+          /tmp/sbom-core/bin/pip install -q dist/*.whl
+          cyclonedx-py environment /tmp/sbom-core/bin/python \
+            --output-format JSON --output-file "release-assets/ractogateway-${{ steps.meta.outputs.version }}.core.cdx.json"
+          python -m venv /tmp/sbom-all
+          /tmp/sbom-all/bin/pip install -q "$(ls dist/*.whl)[all]"
+          cyclonedx-py environment /tmp/sbom-all/bin/python \
+            --output-format JSON --output-file "release-assets/ractogateway-${{ steps.meta.outputs.version }}.all.cdx.json"
+
+      # Keyless Sigstore signatures (one .sigstore.json bundle per file),
+      # verifiable with: python -m sigstore verify github <file> --repository <owner>/<repo>
+      - name: Sign distributions and SBOMs (Sigstore)
+        run: |
+          pip install sigstore
+          cp dist/* release-assets/
+          python -m sigstore sign release-assets/*
+
+      # ── 7. Publish to PyPI (OIDC trusted publishing — no token required) ─────
+      # Trusted publishing also uploads PEP 740 attestations to PyPI.
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         # To use a token instead of OIDC, remove id-token permission above and
@@ -129,13 +162,13 @@ jobs:
         # with:
         #   password: ${{ secrets.PYPI_API_TOKEN }}
 
-      # ── 7. Create GitHub Release ──────────────────────────────────────────────
+      # ── 8. Create GitHub Release ──────────────────────────────────────────────
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: "${{ steps.meta.outputs.name }} v${{ steps.meta.outputs.version }}"
           body_path: README.md          # full README as release description
-          files: dist/*                 # attach .whl and .tar.gz
+          files: release-assets/*       # wheel, sdist, SBOMs and .sigstore.json bundles
           generate_release_notes: true  # append auto-generated commit notes below README
           make_latest: true

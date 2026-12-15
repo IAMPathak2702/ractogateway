@@ -198,7 +198,7 @@ class OllamaServerManager:
         import urllib.request
 
         url = f"{self.base_url}/api/tags"
-        with urllib.request.urlopen(url, timeout=5) as resp:  # noqa: S310
+        with urllib.request.urlopen(url, timeout=5) as resp:  # nosec B310 - base_url built from host/port (http)  # noqa: S310
             data: Any = json.loads(resp.read())
         return [m["name"] for m in data.get("models", [])]
 
@@ -234,9 +234,9 @@ class OllamaServerManager:
                     "before becoming ready.  Is the 'ollama' binary installed?"
                 )
             try:
-                with urllib.request.urlopen(url, timeout=1) as _resp:  # noqa: S310
+                with urllib.request.urlopen(url, timeout=1) as _resp:  # nosec B310 - base_url built from host/port (http)  # noqa: S310
                     return  # server is ready
-            except Exception as exc:
+            except (OSError, ValueError) as exc:  # not listening yet
                 last_exc = exc
                 time.sleep(0.25)
 

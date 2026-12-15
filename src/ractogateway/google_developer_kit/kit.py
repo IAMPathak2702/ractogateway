@@ -13,11 +13,10 @@ Usage::
 
 from __future__ import annotations
 
-import time
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
-from ractogateway._chat_pipeline import ChatPipelineMixin
+from ractogateway._chat_pipeline import ChatPipelineMixin, EmbeddingPipelineMixin
 from ractogateway._models.chat import ChatConfig
 from ractogateway._models.embedding import EmbeddingConfig, EmbeddingResponse, EmbeddingVector
 from ractogateway._models.stream import StreamChunk, StreamDelta
@@ -46,7 +45,7 @@ def _require_genai() -> Any:
     return genai
 
 
-class GoogleDeveloperKit(ChatPipelineMixin):
+class GoogleDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
     """Complete Google Gemini developer kit — chat, stream, embeddings, and
     optional performance/cost optimisation middleware.
 
@@ -102,47 +101,38 @@ class GoogleDeveloperKit(ChatPipelineMixin):
         metrics: GatewayMetricsMiddleware | None = None,
         retry: RetryPolicy | None = None,
     ) -> None:
-        if model == "auto" and router is None:
-            raise ValueError(
-                "model='auto' requires a CostAwareRouter.  "
-                "Pass router=CostAwareRouter([...]) to the kit."
-            )
-        self._model = model
         self._api_key = api_key
         self._embedding_model = embedding_model
-        self._default_prompt = default_prompt
-        self._exact_cache = exact_cache
-        self._semantic_cache = semantic_cache
-        self._router = router
-        self._truncator = truncator
-        self._tracer = tracer
-        self._metrics = metrics
-        self._retry = retry
-        # Adapter pool for cost-aware routing
-        self._adapters: dict[str, GoogleLLMKit] = {}
-        self._adapter = self._get_adapter(model if model != "auto" else "gemini-2.0-flash")
+        self._init_pipeline(
+            model=model,
+            placeholder_model="gemini-2.0-flash",
+            default_prompt=default_prompt,
+            exact_cache=exact_cache,
+            semantic_cache=semantic_cache,
+            router=router,
+            truncator=truncator,
+            tracer=tracer,
+            metrics=metrics,
+            retry=retry,
+        )
 
-    # ------------------------------------------------------------------
-    # Adapter pool
-    # ------------------------------------------------------------------
-
-    def _get_adapter(self, model: str) -> GoogleLLMKit:
-        """Return (or lazily create) an adapter for *model*."""
-        if model not in self._adapters:
-            self._adapters[model] = GoogleLLMKit(model=model, api_key=self._api_key)
-        adapter = self._adapters[model]
-        adapter.retry_policy = self._retry
-        return adapter
+    def _new_adapter(self, model: str) -> GoogleLLMKit:
+        return GoogleLLMKit(model=model, api_key=self._api_key)
 
     # ------------------------------------------------------------------
     # Client factory
     # ------------------------------------------------------------------
 
+    def _new_sync_client(self) -> Any:
+        return self._adapter._make_client()
+
+    def _async_client(self) -> Any:
+        """The same ``genai.Client``; async calls go through its ``.aio`` namespace."""
+        return self._sync_client()
+
     def _client(self) -> Any:
         """Cached ``genai.Client`` (serves both sync and ``.aio`` calls)."""
-        from ractogateway.adapters._client_cache import cache_for
-
-        return cache_for(self).sync(self._adapter._make_client)
+        return self._sync_client()
 
     # ------------------------------------------------------------------
     # Middleware helpers
@@ -213,114 +203,29 @@ class GoogleDeveloperKit(ChatPipelineMixin):
     # Embeddings  (sync / async)
     # ------------------------------------------------------------------
 
-    def embed(self, config: EmbeddingConfig) -> EmbeddingResponse:
-        """Synchronous embedding via ``embed_content``."""
-        t0 = time.perf_counter()
-        client = self._client()
+    def _do_embed(self, client: Any, config: EmbeddingConfig) -> EmbeddingResponse:
+        """Embed each text with ``models.embed_content``."""
         model = config.model or self._embedding_model
-        try:
-            vectors: list[EmbeddingVector] = []
-            for i, text in enumerate(config.texts):
-                raw = client.models.embed_content(model=model, contents=text)
-                vectors.append(
-                    EmbeddingVector(
-                        index=i,
-                        text=text,
-                        embedding=raw.embeddings[0].values,
-                    ),
-                )
-            result = EmbeddingResponse(vectors=vectors, model=model)
-            _lat = (time.perf_counter() - t0) * 1000
-            _in = result.usage.get("prompt_tokens", 0) if result.usage else 0
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider, model=model, latency_ms=_lat, input_tokens=_in
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=model,
-                    operation="embed",
-                    status="ok",
-                    latency_s=_lat / 1000,
-                    input_tokens=_in,
-                )
-            return result
-        except Exception as _exc:
-            _lat = (time.perf_counter() - t0) * 1000
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider,
-                    model=model,
-                    latency_ms=_lat,
-                    status="error",
-                    error_type=type(_exc).__name__,
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=model,
-                    operation="embed",
-                    status="error",
-                    latency_s=_lat / 1000,
-                )
-            raise
+        vectors = [
+            EmbeddingVector(
+                index=i,
+                text=text,
+                embedding=client.models.embed_content(model=model, contents=text)
+                .embeddings[0]
+                .values,
+            )
+            for i, text in enumerate(config.texts)
+        ]
+        return EmbeddingResponse(vectors=vectors, model=model)
 
-    async def aembed(self, config: EmbeddingConfig) -> EmbeddingResponse:
-        """Async embedding via ``aio.models.embed_content``."""
-        t0 = time.perf_counter()
-        client = self._client()
+    async def _do_aembed(self, client: Any, config: EmbeddingConfig) -> EmbeddingResponse:
+        """Embed each text with ``aio.models.embed_content``."""
         model = config.model or self._embedding_model
-        try:
-            vectors: list[EmbeddingVector] = []
-            for i, text in enumerate(config.texts):
-                raw = await client.aio.models.embed_content(
-                    model=model,
-                    contents=text,
-                )
-                vectors.append(
-                    EmbeddingVector(
-                        index=i,
-                        text=text,
-                        embedding=raw.embeddings[0].values,
-                    ),
-                )
-            result = EmbeddingResponse(vectors=vectors, model=model)
-            _lat = (time.perf_counter() - t0) * 1000
-            _in = result.usage.get("prompt_tokens", 0) if result.usage else 0
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider, model=model, latency_ms=_lat, input_tokens=_in
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=model,
-                    operation="embed",
-                    status="ok",
-                    latency_s=_lat / 1000,
-                    input_tokens=_in,
-                )
-            return result
-        except Exception as _exc:
-            _lat = (time.perf_counter() - t0) * 1000
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider,
-                    model=model,
-                    latency_ms=_lat,
-                    status="error",
-                    error_type=type(_exc).__name__,
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=model,
-                    operation="embed",
-                    status="error",
-                    latency_s=_lat / 1000,
-                )
-            raise
+        vectors: list[EmbeddingVector] = []
+        for i, text in enumerate(config.texts):
+            raw = await client.aio.models.embed_content(model=model, contents=text)
+            vectors.append(EmbeddingVector(index=i, text=text, embedding=raw.embeddings[0].values))
+        return EmbeddingResponse(vectors=vectors, model=model)
 
     # ------------------------------------------------------------------
     # Internal — Gemini stream event processing

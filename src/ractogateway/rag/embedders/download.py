@@ -37,7 +37,7 @@ def _has_safetensors(hf: Any, model_id: str, revision: str | None, token: str | 
     """Return ``True`` if the repo ships ``.safetensors`` weights (``False`` if unknown)."""
     try:
         files = hf.list_repo_files(model_id, revision=revision, token=token)
-    except Exception:  # offline / permission issues: be permissive
+    except (OSError, ValueError):  # offline / permission (requests errors are OSError)
         return False
     return any(str(f).endswith(".safetensors") for f in files)
 

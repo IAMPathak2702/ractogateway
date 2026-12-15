@@ -74,7 +74,7 @@ def execute_tool_calls_sync(
                 )
             else:
                 results.append(_cap(str(raw), max_chars))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - user tool code: any failure becomes an error result for the model
             logger.warning("Tool %r raised %s: %s", tc.name, type(exc).__name__, exc)
             results.append(f"[Error executing {tc.name!r}: {type(exc).__name__}: {exc}]")
     return results
@@ -100,7 +100,7 @@ async def _run_one_async(
     except asyncio.TimeoutError:
         logger.warning("Tool %r timed out after %ss", tc.name, timeout)
         return f"[Error executing {tc.name!r}: timed out after {timeout}s]"
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - user tool code: any failure becomes an error result for the model
         logger.warning("Tool %r raised %s: %s", tc.name, type(exc).__name__, exc)
         return f"[Error executing {tc.name!r}: {type(exc).__name__}: {exc}]"
 

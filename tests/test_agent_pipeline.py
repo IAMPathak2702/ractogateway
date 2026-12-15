@@ -296,7 +296,9 @@ class TestMakeHttpTool:
 
     def test_http_get_error(self) -> None:
         _, fn = make_http_tool()
-        with patch("ractogateway._security.safe_http_get", side_effect=RuntimeError("timeout")):
+        httpx = pytest.importorskip("httpx")
+        timeout = httpx.ConnectTimeout("timeout")
+        with patch("ractogateway._security.safe_http_get", side_effect=timeout):
             out = fn(url="https://bad.example")
         assert "HTTP error" in out
 

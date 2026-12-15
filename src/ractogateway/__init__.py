@@ -37,13 +37,15 @@ if TYPE_CHECKING:
     from ractogateway._models.chat import ChatConfig, Message, MessageRole
     from ractogateway._models.embedding import EmbeddingConfig
     from ractogateway.adapters.base import LLMResponse
-    from ractogateway.budget import BudgetExceededError, SpendBudget
+    from ractogateway._deprecation import RactoGatewayDeprecationWarning
+    from ractogateway.budget import BudgetExceededError, SpendBudget, TooManyInFlightError
+    from ractogateway.identifiers import Aadhaar, AadhaarNumber
     from ractogateway.exceptions import RactoGatewayConnectionError, RactoGatewayRateLimitError
     from ractogateway.factory import achat, chat, get_kit, parse_model_string
     from ractogateway.fallback import AllProvidersFailedError, FallbackKit
     from ractogateway.guardrails import GuardedKit, GuardrailViolation
-    from ractogateway.pricing import ModelPricing, compute_cost
-    from ractogateway.resilience import RetryPolicy
+    from ractogateway.pricing import ModelPricing, UnknownPricePolicy, compute_cost
+    from ractogateway.resilience import RetryBudget, RetryPolicy
     from ractogateway.batch._models import BatchItem, BatchJobInfo, BatchResult, BatchStatus
     from ractogateway.batch.anthropic_batch import AnthropicBatchProcessor
     from ractogateway.batch.openai_batch import OpenAIBatchProcessor
@@ -188,6 +190,15 @@ _ATTR_EXPORTS: dict[str, tuple[str, str]] = {
     "GuardrailViolation": ("ractogateway.guardrails", "GuardrailViolation"),
     "SpendBudget": ("ractogateway.budget", "SpendBudget"),
     "BudgetExceededError": ("ractogateway.budget", "BudgetExceededError"),
+    "TooManyInFlightError": ("ractogateway.budget", "TooManyInFlightError"),
+    "UnknownPricePolicy": ("ractogateway.pricing", "UnknownPricePolicy"),
+    "RetryBudget": ("ractogateway.resilience", "RetryBudget"),
+    "Aadhaar": ("ractogateway.identifiers", "Aadhaar"),
+    "AadhaarNumber": ("ractogateway.identifiers", "AadhaarNumber"),
+    "RactoGatewayDeprecationWarning": (
+        "ractogateway._deprecation",
+        "RactoGatewayDeprecationWarning",
+    ),
     "ModelPricing": ("ractogateway.pricing", "ModelPricing"),
     "compute_cost": ("ractogateway.pricing", "compute_cost"),
     "ResponseModelValidationError": (
@@ -372,7 +383,13 @@ __all__ = [
     "MessageRole",
     "ModelPricing",
     "RetryPolicy",
+    "RetryBudget",
     "SpendBudget",
+    "TooManyInFlightError",
+    "UnknownPricePolicy",
+    "Aadhaar",
+    "AadhaarNumber",
+    "RactoGatewayDeprecationWarning",
     "achat",
     "chat",
     "compute_cost",

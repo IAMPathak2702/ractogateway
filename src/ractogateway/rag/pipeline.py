@@ -184,7 +184,7 @@ class RactoRAG:
             try:
                 chunks = self.ingest(file_path, **metadata)
                 all_chunks.extend(chunks)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - per-file isolation in batch ingest: failure logged, file skipped
                 # Log and continue rather than aborting the entire batch
                 import warnings
 

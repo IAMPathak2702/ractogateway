@@ -26,6 +26,21 @@ or extend it without a release:
   "output_per_million": 10.0}}``.  The file is re-read when it changes.
 
 :func:`active_cost_table` returns the table actually in effect.
+
+Unknown prices: one policy
+--------------------------
+A model missing from the table has no price.  The library handles that the
+same way everywhere:
+
+* **Reporting** (``LLMResponse.cost_usd``, :func:`cost_from_usage`, tracing
+  and Prometheus metrics): the cost is *unknown* — ``None`` or omitted, never
+  ``0.0``.
+* **Enforcement** (:class:`~ractogateway.budget.SpendBudget`): one
+  :class:`UnknownPricePolicy` decides what an unknown-price call costs, for the
+  pre-call estimate, the settled charge and :meth:`~ractogateway.budget.SpendBudget.record`
+  alike.  The default, ``"max_known"``, prices the call's tokens at the most
+  expensive rates in the table (fail closed); ``"fixed"`` charges a flat amount
+  per call; ``"reject"`` refuses the call.
 """
 
 from __future__ import annotations
@@ -35,13 +50,15 @@ import logging
 import os
 import threading
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from ractogateway._model_caps import lookup_model
+from ractogateway.exceptions import RactoGatewayError
 
 
 class ModelPricing(BaseModel):
@@ -292,15 +309,133 @@ def cost_from_usage(
     )
 
 
+def price_of(
+    model: str | None, extra_table: Mapping[str, ModelPricing] | None = None
+) -> ModelPricing | None:
+    """The table entry for *model*, or ``None`` when its price is unknown."""
+    if not model:
+        return None
+    return lookup_model(active_cost_table(extra_table), model)
+
+
+# ---------------------------------------------------------------------------
+# Unknown prices
+# ---------------------------------------------------------------------------
+
+
+class UnknownModelPriceError(RactoGatewayError):
+    """The model has no pricing entry and the policy refuses such calls."""
+
+
+UnknownPriceMode = Literal["max_known", "fixed", "reject"]
+
+
+@dataclass(frozen=True)
+class UnknownPricePolicy:
+    """What a call to a model with no price costs (the one policy, see module docs).
+
+    Parameters
+    ----------
+    mode:
+        ``"max_known"`` (default): price the call's tokens at the highest input
+        and output rates in the table — fail closed, but proportional to what
+        the call actually used.  ``"fixed"``: charge ``fixed_usd`` per call.
+        ``"reject"``: raise :class:`UnknownModelPriceError` before the call.
+    fixed_usd:
+        Flat per-call charge for ``mode="fixed"``.
+    """
+
+    mode: UnknownPriceMode = "max_known"
+    fixed_usd: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.mode not in ("max_known", "fixed", "reject"):
+            raise ValueError(f"unknown price mode {self.mode!r}")
+        if self.fixed_usd < 0:
+            raise ValueError("fixed_usd must be >= 0.")
+
+    @classmethod
+    def coerce(cls, value: UnknownPricePolicy | UnknownPriceMode | None) -> UnknownPricePolicy:
+        """Accept a policy, a mode string or ``None`` (the default policy)."""
+        if value is None:
+            return cls()
+        if isinstance(value, UnknownPricePolicy):
+            return value
+        return cls(mode=value)
+
+    def check_allowed(self, model: str | None) -> None:
+        """Raise :class:`UnknownModelPriceError` when the policy refuses unknown prices."""
+        if self.mode == "reject":
+            raise UnknownModelPriceError(
+                f"No price for model {model!r} and the unknown-price policy is 'reject'. "
+                "Add it with price_table= / RACTOGATEWAY_PRICE_TABLE, or use another policy."
+            )
+
+    def charge(
+        self,
+        model: str | None,
+        input_tokens: int,
+        output_tokens: int,
+        extra_table: Mapping[str, ModelPricing] | None = None,
+    ) -> float:
+        """USD charged for a call to an unpriced *model* that used these tokens."""
+        self.check_allowed(model)
+        if self.mode == "fixed":
+            return self.fixed_usd
+        table = active_cost_table(extra_table)
+        if not table:
+            return 0.0
+        in_rate = max(p.input_per_million for p in table.values())
+        out_rate = max(p.output_per_million for p in table.values())
+        return (max(input_tokens, 0) * in_rate + max(output_tokens, 0) * out_rate) / 1_000_000
+
+
+def usage_tokens(usage: Mapping[str, Any] | None) -> tuple[int, int] | None:
+    """``(input, output)`` token counts from a normalised usage dict, ``None`` if absent."""
+    if not usage:
+        return None
+    if "prompt_tokens" not in usage and "completion_tokens" not in usage:
+        return None
+    return int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+
+
+def enforced_cost(
+    model: str | None,
+    usage: Mapping[str, Any] | None,
+    policy: UnknownPricePolicy,
+    extra_table: Mapping[str, ModelPricing] | None = None,
+) -> float | None:
+    """Cost a budget charges for one call, from its *actual* token usage.
+
+    Known price: the table cost (with cache discounts).  Unknown price: the
+    *policy* applied to the real tokens.  ``None`` when the usage carries no
+    token counts (the caller falls back to its reservation).
+    """
+    tokens = usage_tokens(usage)
+    if tokens is None:
+        return None
+    if model and usage:
+        known = cost_from_usage(model, {k: int(v or 0) for k, v in usage.items()}, extra_table)
+        if known is not None:
+            return known
+    return policy.charge(model, tokens[0], tokens[1], extra_table)
+
+
 __all__ = [
     "DEFAULT_COST_TABLE",
     "PRICE_TABLE_ENV",
     "PRICING_AS_OF",
     "STALE_AFTER_DAYS",
     "ModelPricing",
+    "UnknownModelPriceError",
+    "UnknownPriceMode",
+    "UnknownPricePolicy",
     "active_cost_table",
     "compute_cost",
     "cost_from_usage",
+    "enforced_cost",
     "load_price_table",
+    "price_of",
     "pricing_age_days",
+    "usage_tokens",
 ]
