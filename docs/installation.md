@@ -1,6 +1,6 @@
 # Installation
 
-RactoGateway requires Python 3.10 or later. The current release is **0.4.3**.
+RactoGateway requires Python 3.10 or later. The current release is **0.5.0**.
 
 ## Core
 
@@ -83,13 +83,20 @@ pip install "ractogateway[cache]"          # tiktoken for exact token counts
 pip install "ractogateway[redis]"          # distributed cache, rate limits, chat memory
 pip install "ractogateway[celery]"
 pip install "ractogateway[kafka]"
-pip install "ractogateway[mcp-sse]"        # MCP server over SSE (auth + Host/Origin checks)
+pip install "ractogateway[mcp-sse]"        # MCP server over HTTP (auth + Host/Origin checks)
 pip install "ractogateway[server]"         # OpenAI-compatible gateway: ractogateway serve (0.4.0)
 pip install "ractogateway[telemetry]"      # OpenTelemetry tracing
 pip install "ractogateway[prometheus]"     # Prometheus metrics
 pip install "ractogateway[observability]"  # telemetry + prometheus
 pip install "ractogateway[mail]"
 ```
+
+## Upgrading from 0.4.3
+
+Remote MCP tool errors raise `MCPToolError`, `MCPAgent.arun()` limits each tool
+call to 30 seconds by default, and tools send their whole docstring to the model
+instead of its first line. Details:
+{doc}`guide/whats_new_0_5_0`.
 
 ## Upgrading from 0.4.2
 
@@ -142,5 +149,5 @@ Check the installed version:
 
 ```python
 import ractogateway
-print(ractogateway.__version__)   # 0.4.3
+print(ractogateway.__version__)   # 0.5.0
 ```

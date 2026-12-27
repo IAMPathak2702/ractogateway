@@ -53,7 +53,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Iterator
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ractogateway._tool_runtime import (
     build_tool_followup_user_message,
@@ -399,7 +399,7 @@ class ChatPipelineMixin(KitPlumbingMixin):
             return None
         hit: LLMResponse | None = None
         with _cache_guard("Exact cache lookup"):
-            hit = self._exact_cache.get_key(ctx.exact_key)
+            hit = cast("LLMResponse | None", self._exact_cache.get_key(ctx.exact_key))
         return hit
 
     def _pl_cache_lookup(
@@ -414,7 +414,10 @@ class ChatPipelineMixin(KitPlumbingMixin):
         if ctx.scope is not None:
             sem: LLMResponse | None = None
             with _cache_guard("Semantic cache lookup"):
-                sem, ctx.vector = self._semantic_cache.lookup(config.user_message, scope=ctx.scope)
+                found, ctx.vector = self._semantic_cache.lookup(
+                    config.user_message, scope=ctx.scope
+                )
+                sem = cast("LLMResponse | None", found)
             if sem is not None:
                 self._pl_record_cache_hit("semantic", model, t0)
                 return sem
@@ -434,9 +437,10 @@ class ChatPipelineMixin(KitPlumbingMixin):
             sem: LLMResponse | None
             sem = None
             with _cache_guard("Semantic cache lookup"):
-                sem, ctx.vector = await self._semantic_cache.alookup(
+                found, ctx.vector = await self._semantic_cache.alookup(
                     config.user_message, scope=ctx.scope
                 )
+                sem = cast("LLMResponse | None", found)
             if sem is not None:
                 self._pl_record_cache_hit("semantic", model, t0)
                 return sem

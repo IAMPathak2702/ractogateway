@@ -84,10 +84,10 @@ These come from the 0.4.0 deep audit. A pull request that breaks one is sent bac
 
 ## Releasing
 
-1. Bump `src/ractogateway/_version.py` and the version line in
-   `src/ractogateway/AGENTS.md`.
-2. Move the `[Unreleased]` CHANGELOG notes under the new version heading and
-   add it to `docs/guide/changelogs.md`.
+1. Check that the release notes are under `[Unreleased]` in `CHANGELOG.md`.
+2. Edit `src/ractogateway/_version.py`, the only place the version is set, and run
+   `python scripts/sync_version.py`. It updates the docs, `SECURITY.md`,
+   `AGENTS.md` and the changelog headings. `--check` reports drift.
 3. Review `.github/pip-audit-ignore.txt`: drop entries that now have a fix.
 4. Tag `vX.Y.Z` on `main`; the publish workflow builds from a clean `dist/`,
    attests provenance, writes SBOMs, signs with Sigstore and publishes. See

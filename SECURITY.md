@@ -4,8 +4,8 @@
 
 | Version | Security fixes |
 | --- | --- |
-| 0.4.x (latest: 0.4.3) | Yes |
-| < 0.4 | No: please upgrade |
+| 0.5.x (latest: 0.5.0) | Yes |
+| < 0.5 | No: please upgrade |
 
 ## Reporting a vulnerability
 

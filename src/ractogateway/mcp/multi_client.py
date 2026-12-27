@@ -1,6 +1,6 @@
 """MCPMultiClient — aggregate tools from multiple MCP servers into one ToolRegistry.
 
-Connects to N servers in parallel, merges their tool schemas, and routes
+Connects to N servers, merges their tool schemas, and routes
 ``call_tool`` requests back to whichever server originally advertised the
 tool.  The resulting :class:`~ractogateway.tools.registry.ToolRegistry` is
 compatible with **all three** developer kits
@@ -36,10 +36,10 @@ Sync (one-shot)::
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import AsyncExitStack
 from typing import Any
 
+from ractogateway.mcp._compat import run_sync
 from ractogateway.mcp._models import MCPClientConfig, MCPToolResult
 from ractogateway.mcp.client import (
     RactoMCPClient,
@@ -66,6 +66,12 @@ async def _one_shot_multi_call(
     """Connect to all servers, call tool on the right one, disconnect."""
     async with MCPMultiClient(configs) as multi:
         return await multi.call_tool(name, arguments)
+
+
+async def _one_shot_multi_registry(configs: list[MCPClientConfig]) -> ToolRegistry:
+    """Connect to all servers, build the merged registry, disconnect."""
+    async with MCPMultiClient(configs) as multi:
+        return await multi.to_registry()
 
 
 # ---------------------------------------------------------------------------
@@ -106,43 +112,36 @@ class MCPMultiClient:
     # ------------------------------------------------------------------
 
     async def __aenter__(self) -> MCPMultiClient:
-        self._exit_stack = AsyncExitStack()
-        self._clients = []
-        self._tool_server_idx = {}
-        self._schemas = {}
+        if self._exit_stack is not None:
+            raise RuntimeError("MCPMultiClient is already connected.")
+        clients: list[RactoMCPClient] = []
+        origin: dict[str, int] = {}
+        schemas: dict[str, ToolSchema] = {}
 
-        # Open all clients in sequence (each is itself a context manager).
-        for idx, config in enumerate(self._configs):
-            client = await self._exit_stack.enter_async_context(RactoMCPClient(config))
-            self._clients.append(client)
+        # Connections open in sequence: each transport must be entered and exited
+        # by this same task.  If one fails, the stack closes those already open.
+        async with AsyncExitStack() as stack:
+            for idx, config in enumerate(self._configs):
+                client = await stack.enter_async_context(RactoMCPClient(config))
+                clients.append(client)
+                for schema in await client.list_tools():
+                    merged = schema
+                    if schema.name in origin:
+                        # Later server overrides; annotate so users are aware.
+                        note = f"{schema.description} [overrides server#{origin[schema.name]}]"
+                        merged = schema.model_copy(update={"description": note.strip()})
+                    origin[schema.name] = idx
+                    schemas[schema.name] = merged
+            self._exit_stack = stack.pop_all()
 
-            # Fetch and merge tool schemas from this server.
-            server_tools = await client.list_tools()
-            for raw_schema in server_tools:
-                if raw_schema.name in self._tool_server_idx:
-                    # Later server overrides; annotate so users are aware.
-                    prev_idx = self._tool_server_idx[raw_schema.name]
-                    merged_schema: ToolSchema = ToolSchema(
-                        name=raw_schema.name,
-                        description=(
-                            f"{raw_schema.description} [overrides server#{prev_idx}]"
-                        ).strip(),
-                        parameters=raw_schema.parameters,
-                    )
-                else:
-                    merged_schema = raw_schema
-                self._tool_server_idx[merged_schema.name] = idx
-                self._schemas[merged_schema.name] = merged_schema
-
+        self._clients, self._tool_server_idx, self._schemas = clients, origin, schemas
         return self
 
     async def __aexit__(self, *args: Any) -> None:
-        if self._exit_stack is not None:
-            await self._exit_stack.aclose()
-            self._exit_stack = None
-            self._clients = []
-            self._tool_server_idx = {}
-            self._schemas = {}
+        stack, self._exit_stack = self._exit_stack, None
+        self._clients, self._tool_server_idx, self._schemas = [], {}, {}
+        if stack is not None:
+            await stack.aclose()
 
     def _require_connected(self) -> None:
         """Raise if the multi-client is not inside an ``async with`` block."""
@@ -171,6 +170,8 @@ class MCPMultiClient:
         self,
         name: str,
         arguments: dict[str, Any] | None = None,
+        *,
+        idempotency_key: str | None = None,
     ) -> MCPToolResult:
         """Call a tool on whichever server originally advertised it.
 
@@ -182,6 +183,8 @@ class MCPMultiClient:
             Tool name (must exist in the merged namespace).
         arguments:
             Tool arguments; ``None`` or ``{}`` for parameterless tools.
+        idempotency_key:
+            See :meth:`~ractogateway.mcp.client.RactoMCPClient.call_tool`.
 
         Returns
         -------
@@ -200,10 +203,11 @@ class MCPMultiClient:
             raise KeyError(f"Unknown tool {name!r}. Available: {sorted(self._tool_server_idx)}")
         idx = self._tool_server_idx[name]
         client = self._clients[idx]
-        return await client.call_tool(name, arguments)
+        extra = {"idempotency_key": idempotency_key} if idempotency_key else {}
+        return await client.call_tool(name, arguments, **extra)
 
     async def to_registry(self) -> ToolRegistry:
-        """Return a merged :class:`ToolRegistry` with remote callables.
+        """Return a merged ``ToolRegistry`` with remote callables.
 
         Each callable in the registry makes a **fresh** one-shot connection
         to the correct origin server when invoked.  This keeps the registry
@@ -235,17 +239,27 @@ class MCPMultiClient:
         RuntimeError
             If called from within a running event loop.
         """
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            pass
-        else:
-            raise RuntimeError(
-                "list_tools_sync() cannot be called from a running event loop.\n"
-                "Use 'async with MCPMultiClient(configs) as multi:' and "
-                "'await multi.list_tools()' instead."
-            )
-        return asyncio.run(_one_shot_multi_list(self._configs))
+        return run_sync(
+            lambda: _one_shot_multi_list(self._configs),
+            "list_tools_sync() cannot be called from a running event loop.\n"
+            "Use 'async with MCPMultiClient(configs) as multi:' and "
+            "'await multi.list_tools()' instead.",
+        )
+
+    def to_registry_sync(self) -> ToolRegistry:
+        """Synchronous wrapper: connect all, build the merged registry, disconnect all.
+
+        Raises
+        ------
+        RuntimeError
+            If called from within a running event loop.
+        """
+        return run_sync(
+            lambda: _one_shot_multi_registry(self._configs),
+            "to_registry_sync() cannot be called from a running event loop.\n"
+            "Use 'async with MCPMultiClient(configs) as multi:' and "
+            "'await multi.to_registry()' instead.",
+        )
 
     def call_tool_sync(
         self,
@@ -259,17 +273,12 @@ class MCPMultiClient:
         RuntimeError
             If called from within a running event loop.
         """
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            pass
-        else:
-            raise RuntimeError(
-                "call_tool_sync() cannot be called from a running event loop.\n"
-                "Use 'async with MCPMultiClient(configs) as multi:' and "
-                "'await multi.call_tool(name, args)' instead."
-            )
-        return asyncio.run(_one_shot_multi_call(self._configs, name, arguments))
+        return run_sync(
+            lambda: _one_shot_multi_call(self._configs, name, arguments),
+            "call_tool_sync() cannot be called from a running event loop.\n"
+            "Use 'async with MCPMultiClient(configs) as multi:' and "
+            "'await multi.call_tool(name, args)' instead.",
+        )
 
     # ------------------------------------------------------------------
     # Informational

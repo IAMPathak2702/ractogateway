@@ -125,10 +125,10 @@ anthropic = ["anthropic>=0.80,<3.0"]
 bedrock = ["boto3>=1.38,<2.0"]
 # Local / self-hosted model inference
 ollama = ["ollama>=0.3,<1.0"]
-huggingface = ["huggingface_hub>=0.23,<2.0"]
+huggingface = ["huggingface_hub>=0.23,<3.0"]
 # Privacy-first local LLM — runs on your laptop, zero data egress
-local-llamacpp = ["llama-cpp-python>=0.2,<1.0", "huggingface_hub>=0.23,<2.0"]
-local-llamacpp-gpu = ["llama-cpp-python>=0.2,<1.0", "huggingface_hub>=0.23,<2.0"]
+local-llamacpp = ["llama-cpp-python>=0.2,<1.0", "huggingface_hub>=0.23,<3.0"]
+local-llamacpp-gpu = ["llama-cpp-python>=0.2,<1.0", "huggingface_hub>=0.23,<3.0"]
 local = ["ractogateway[ollama]", "ractogateway[local-llamacpp]"]
 all = [
     "ractogateway[openai]",
@@ -163,7 +163,7 @@ rag-ocr-azure     = [
 ]
 
 # ── RAG file readers (each optional) ─────────────────────────────────────────
-rag-pdf     = ["pypdf>=6.21.4,<7.0"]
+rag-pdf     = ["pypdf>=6.21.4,<8.0"]
 rag-word    = ["python-docx>=1.1,<2.0"]
 rag-excel   = ["openpyxl>=3.1,<4.0"]
 rag-image   = ["pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'"]
@@ -212,10 +212,10 @@ rag-all = [
 ]
 
 # ── MCP (Model Context Protocol) ─────────────────────────────────────────────
-# Core: stdio + SSE client transport.
-mcp     = ["mcp>=1.30,<2.0"]
-# Server SSE transport: requires starlette ASGI framework + uvicorn web server.
-mcp-sse = ["mcp>=1.30,<2.0", "starlette>=1.3.1,<2.0", "uvicorn>=0.32,<1.0"]
+# Core: stdio server and every client transport. SDK 1.x and 2.x are both supported.
+mcp     = ["mcp>=1.30,<3.0"]
+# HTTP server transports (SSE, streamable HTTP): require starlette ASGI framework + uvicorn web server.
+mcp-sse = ["mcp>=1.30,<3.0", "starlette>=1.3.1,<2.0", "uvicorn>=0.32,<1.0"]
 
 # ── OpenAI-compatible gateway server (`ractogateway serve`) ─────────────────
 server = ["starlette>=1.3.1,<2.0", "uvicorn>=0.32,<1.0"]
@@ -228,7 +228,7 @@ cache = ["tiktoken>=0.7,<1.0"]
 # ── Multilingual embedders (optional) ────────────────────────────────────────
 # Local Hugging Face models — downloaded once, run fully offline afterwards.
 rag-local-embed = ["sentence-transformers>=3.0,<7.0"]
-rag-hf-embed = ["transformers>=4.41,<6.0", "torch>=2.1", "huggingface_hub>=0.23,<2.0"]
+rag-hf-embed = ["transformers>=4.41,<6.0", "torch>=2.1", "huggingface_hub>=0.23,<3.0"]
 rag-fastembed = ["fastembed>=0.4,<1.0"]
 # Production APIs (OpenAI / Google / Voyage / Bedrock / Ollama reuse existing extras)
 rag-cohere = ["cohere>=5.5,<6.0"]
@@ -244,7 +244,7 @@ rag-embed-all = [
 # ── Evaluation (optional) ────────────────────────────────────────────────────
 # Core metrics are dependency-free. These speed up fuzzy matching, read YAML golden
 # sets and enable embedding-based metrics / embedding sanity checks.
-evaluation = ["rapidfuzz>=3.0,<4.0", "pyyaml>=6.0,<7.0", "numpy>=1.24,<3.0"]
+evaluation = ["rapidfuzz>=3.0,<5.0", "pyyaml>=6.0,<7.0", "numpy>=1.24,<3.0"]
 
 # ── RactoSearch (optional) ───────────────────────────────────────────────────
 # Embedded Meilisearch-style search: typo-tolerant full-text, filters, facets,
@@ -296,11 +296,11 @@ observability = [
 # pip install ractogateway[pipelines-agent-http]           — AgentPipeline + http_get tool
 # pip install ractogateway[pipelines]                      — all pipelines bundled
 mail = []
-pipelines-sql = ["sqlalchemy>=2.0,<3.0", "pandas>=2.0,<3.0", "sqlglot>=25.0,<31.0"]
+pipelines-sql = ["sqlalchemy>=2.0,<3.0", "pandas>=2.0,<4.0", "sqlglot>=25.0,<31.0"]
 pipelines-sql-viz = [
     "sqlalchemy>=2.0,<3.0",
-    "pandas>=2.0,<3.0",
-    "plotly>=5.0,<7.0",
+    "pandas>=2.0,<4.0",
+    "plotly>=5.0,<8.0",
     "sqlglot>=25.0,<31.0",
 ]
 pipelines-sql-polars = ["sqlalchemy>=2.0,<3.0", "polars>=0.20,<2.0", "sqlglot>=25.0,<31.0"]
@@ -312,7 +312,7 @@ pipelines-agent-http = ["httpx>=0.27,<1.0"]
 # Video Processor — frame extraction, dedup, audio extraction, vision analysis
 pipelines-video = [
     "opencv-python>=4.8,<6.0",
-    "imagehash>=4.3,<5.0",
+    "imagehash>=4.3,<6.0",
     "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'",
     "ffmpeg-python>=0.2,<1.0",
     "scikit-image>=0.22,<2.0",
@@ -345,6 +345,7 @@ dev = [
     "ractogateway[celery]",
     "ractogateway[kafka]",
     "ractogateway[mcp]",
+    "ractogateway[mcp-sse]",
     "ractogateway[observability]",
     "ractogateway[pipelines-sql-viz]",
     "pytest>=9.0.3",
@@ -361,7 +362,7 @@ dev = [
     "pip-audit>=2.7",
     # local-model extras for development
     "ollama>=0.3,<1.0",
-    "huggingface_hub>=0.23,<2.0",
+    "huggingface_hub>=0.23,<3.0",
 ]
 # Sphinx docs (Read the Docs installs this extra). docs/conf.py needs Sphinx 8+
 # (RemovedInSphinx10Warning); tested with Sphinx 9.0 / typehints 3.6 / MyST 5.0.

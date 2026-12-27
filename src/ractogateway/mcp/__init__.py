@@ -2,9 +2,9 @@
 
 This package provides four primary classes:
 
-:class:`RactoMCPServer`
+:class:`~ractogateway.mcp.server.RactoMCPServer`
     Expose any :class:`~ractogateway.tools.ToolRegistry` as an MCP server
-    (stdio or SSE transport).  Works with tools built for any of the three
+    (stdio, SSE or streamable-HTTP transport).  Works with tools built for any of the three
     provider developer kits.
 
 :class:`RactoMCPClient`
@@ -57,7 +57,7 @@ Quick start
 
     cfg      = MCPClientConfig(transport="stdio", command="python",
                                args=["-m", "my_server"])
-    registry = RactoMCPClient(cfg).list_tools_sync()
+    registry = RactoMCPClient(cfg).to_registry_sync()
 
     # Works for OpenAI, Google Gemini, and Anthropic Claude:
     kit    = OpenAIDeveloperKit(model="gpt-4o")
@@ -82,26 +82,37 @@ Installation
 ------------
 ::
 
-    pip install ractogateway[mcp]          # core (stdio + SSE client)
-    pip install ractogateway[mcp-sse]      # server SSE transport (+ starlette/uvicorn)
+    pip install ractogateway[mcp]          # core (stdio server, all client transports)
+    pip install ractogateway[mcp-sse]      # HTTP server transports (+ starlette/uvicorn)
 """
 
 from __future__ import annotations
 
-from ractogateway.mcp._models import MCPClientConfig, MCPServerConfig, MCPToolResult
+from ractogateway.mcp._models import (
+    MCPClientConfig,
+    MCPServerConfig,
+    MCPToolError,
+    MCPToolResult,
+)
+from ractogateway.mcp._runtime import MCPContext, MCPServerSettings
 from ractogateway.mcp.agent import MCPAgent
 from ractogateway.mcp.client import RactoMCPClient
 from ractogateway.mcp.multi_client import MCPMultiClient
 from ractogateway.mcp.server import RactoMCPServer
+from ractogateway.mcp.session import MCPSession
 
 __all__ = [
     # Config / result models
     "MCPClientConfig",
     "MCPServerConfig",
     "MCPToolResult",
+    "MCPToolError",
+    "MCPServerSettings",
+    "MCPContext",
     # Core classes
     "RactoMCPServer",
     "RactoMCPClient",
     "MCPMultiClient",
+    "MCPSession",
     "MCPAgent",
 ]

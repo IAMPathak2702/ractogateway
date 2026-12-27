@@ -40,6 +40,44 @@ With `auto_execute_tools=False` (the default), the kit returns the requested cal
 On OpenAI, malformed tool-call arguments no longer crash the response (0.3.0);
 the call is returned with `arguments == {"_raw": "<original text>"}` so you can decide what to do.
 
+## What the model sees
+
+```python
+from ractogateway import ToolRegistry
+
+registry = ToolRegistry()
+
+
+@registry.register
+def get_forecast(city: str, days: int = 3, region: str | None = None) -> str:
+    """Get the weather forecast for a city.
+
+    Use this only for future dates.
+
+    Args:
+        city: City name in English,
+            without the country.
+        days: Number of days, 1 to 7.
+    """
+    return f"{days} sunny days in {city}"
+```
+
+| Python | Sent to the model |
+| --- | --- |
+| Docstring without the parameter section | Tool description, up to 1,024 characters |
+| `Args:` / `Parameters` / `:param x:` entries | Description of each parameter |
+| Type hints (`Enum`, `Literal`, `date`, Pydantic models, ...) | Full JSON Schema of each parameter |
+| Default value | The parameter is optional |
+| `x: str \| None` without a default | Required, and `null` is accepted |
+| `*args`, `**kwargs` | Not sent. Extra arguments reach the tool only through `**kwargs` |
+
+Use `@tool(registry, description="...")` or `registry.register(fn, description="...")`
+to send your own description instead of the docstring.
+
+*Changed in 0.5.0:* earlier versions sent only the first line of the docstring, listed
+`*args` and `**kwargs` as required strings, and did not tell the model that a required
+parameter may be `null`.
+
 ## What happens when tools run automatically
 
 With `auto_execute_tools=True`, each round goes like this:

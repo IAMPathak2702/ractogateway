@@ -105,12 +105,19 @@ jobs:
 
       - name: Install newest SDKs allowed by our caps
         run: |
-          pip install --upgrade -e ".[openai,google,anthropic,bedrock,ollama,huggingface]" \
+          pip install --upgrade -e ".[openai,google,anthropic,bedrock,ollama,huggingface,mcp-sse]" \
             pytest pytest-asyncio
-          pip list | grep -Ei "^(openai|anthropic|google-genai|boto3|ollama|huggingface)"
+          pip list | grep -Ei "^(openai|anthropic|google-genai|boto3|ollama|huggingface|mcp)"
 
       - name: Run contract tests
         run: pytest tests/test_provider_contracts.py tests/test_kits_contract.py -q
+
+      # Real stdio / SSE / streamable-HTTP servers on both supported SDK majors.
+      - name: MCP end-to-end tests (newest SDK, then 1.x)
+        run: |
+          pytest tests/test_mcp.py tests/test_mcp_integration.py tests/test_mcp_production.py tests/test_mcp_reported_bugs.py -q
+          pip install "mcp>=1.30,<2.0"
+          pytest tests/test_mcp.py tests/test_mcp_integration.py tests/test_mcp_production.py tests/test_mcp_reported_bugs.py -q
 
   # ── Tests (matrix) ───────────────────────────────────────────────────────────
   test:

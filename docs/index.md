@@ -2,6 +2,10 @@
 
 **One Python package for production-grade AI development.**
 
+> **0.5.0 (MCP release):** every MCP transport works on SDK 1.x and 2.x, servers remember
+> callers, resent requests run once, and `RactoMCPServer` gains decorators, resources,
+> prompts and production limits. See [What's new in 0.5.0](guide/whats_new_0_5_0.md).
+>
 > **0.4.3 (hardening release):** budgets settle against real usage with one rule for
 > unpriced models, one retry budget per request, a sliding-window rate limiter, a vector
 > index for the semantic cache, row-generator blocking in the SQL guard, an Aadhaar type,
@@ -321,6 +325,7 @@ Result: one codebase, provider flexibility, and predictable cost envelopes as us
 ## Documentation Paths
 
 - New to the library: start with [Installation](installation.md) and [Quick Start](quickstart.md).
+- Upgrading from 0.4.3: read [What's new in 0.5.0](guide/whats_new_0_5_0.md).
 - Upgrading from 0.4.2: read [What's new in 0.4.3](guide/whats_new_0_4_3.md).
 - Upgrading from 0.4.0: read [What's new in 0.4.2](guide/whats_new_0_4_2.md) first.
 - Building assistants and APIs: see [Developer Kits](guide/developer_kits.md), [Prompt Engine](guide/prompt_engine.md), and [Tools](guide/tools.md).
@@ -337,6 +342,7 @@ Result: one codebase, provider flexibility, and predictable cost envelopes as us
 
 installation
 quickstart
+guide/whats_new_0_5_0
 guide/whats_new_0_4_3
 guide/whats_new_0_4_2
 guide/versioning

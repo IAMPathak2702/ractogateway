@@ -9,11 +9,13 @@ into the provider-specific format it needs.
 from __future__ import annotations
 
 import inspect
+import re
 from collections.abc import Callable
 from enum import Enum
 from typing import Any, get_args, get_origin, get_type_hints
 
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, create_model
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, create_model
+from pydantic.errors import PydanticUserError
 
 # ---------------------------------------------------------------------------
 # Canonical parameter / tool schema models
@@ -136,15 +138,18 @@ def _inline_refs(node: Any, defs: dict[str, Any], depth: int = 0) -> Any:
         return {"type": "object"}
     if isinstance(node, dict):
         ref = node.get("$ref")
-        if isinstance(ref, str) and ref.startswith("#/$defs/"):
+        if isinstance(ref, str) and ref.startswith(("#/$defs/", "#/definitions/")):
             target = defs.get(ref.split("/")[-1], {})
             merged = {**target, **{k: v for k, v in node.items() if k != "$ref"}}
             return _inline_refs(merged, defs, depth + 1)
-        return {
-            k: _inline_refs(v, defs, depth + 1)
-            for k, v in node.items()
-            if k not in ("title", "$defs")
-        }
+        result: dict[str, Any] = {}
+        for k, v in node.items():
+            if k == "properties" and isinstance(v, dict):
+                # Keys here are field names: a field called "title" must survive.
+                result[k] = {name: _inline_refs(p, defs, depth + 1) for name, p in v.items()}
+            elif k not in ("title", "$defs", "definitions"):
+                result[k] = _inline_refs(v, defs, depth + 1)
+        return result
     if isinstance(node, list):
         return [_inline_refs(v, defs, depth + 1) for v in node]
     return node
@@ -159,13 +164,16 @@ def _strip_optional(annotation: Any) -> Any:
     return annotation
 
 
-def _param_json_schema(annotation: Any) -> dict[str, Any] | None:
-    """Full JSON Schema for one annotation via pydantic, or ``None`` if unsupported."""
+def _param_json_schema(annotation: Any, *, keep_null: bool = False) -> dict[str, Any] | None:
+    """Full JSON Schema for one annotation via pydantic, or ``None`` if unsupported.
+
+    ``X | None`` is described as ``X`` unless *keep_null* is set.
+    """
     if annotation is inspect.Parameter.empty or annotation is Any:
         return None
     try:
-        raw = TypeAdapter(_strip_optional(annotation)).json_schema()
-    except (TypeError, ValueError):  # PydanticSchemaGenerationError / PydanticUserError
+        raw = TypeAdapter(annotation if keep_null else _strip_optional(annotation)).json_schema()
+    except (TypeError, ValueError, PydanticUserError):  # e.g. PydanticSchemaGenerationError
         return None
     inlined = _inline_refs(raw, raw.get("$defs", {}))
     return inlined if isinstance(inlined, dict) else None
@@ -179,19 +187,21 @@ def _arguments_model(fn: Callable[..., Any]) -> type[BaseModel] | None:
     except (TypeError, ValueError, NameError):
         return None
     fields: dict[str, Any] = {}
+    config = ConfigDict()
     for pname, param in sig.parameters.items():
-        if pname in ("self", "cls"):
+        if pname in ("self", "cls") or param.kind is inspect.Parameter.VAR_POSITIONAL:
             continue
-        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
-            return None
+        if param.kind is inspect.Parameter.VAR_KEYWORD:
+            config = ConfigDict(extra="allow")
+            continue
         if param.kind is inspect.Parameter.POSITIONAL_ONLY:
             return None
         ann = hints.get(pname, Any)
         default = ... if param.default is inspect.Parameter.empty else param.default
         fields[pname] = (ann, default)
     try:
-        return create_model(f"{getattr(fn, '__name__', 'tool')}_args", **fields)
-    except (TypeError, ValueError, NameError):  # unsupported / unresolved annotation
+        return create_model(f"{getattr(fn, '__name__', 'tool')}_args", __config__=config, **fields)
+    except (TypeError, ValueError, NameError, PydanticUserError):  # unsupported annotation
         return None
 
 
@@ -211,7 +221,7 @@ def _schema_from_function(fn: Callable[..., Any]) -> ToolSchema:
 
     params: list[ParamSchema] = []
     for name, param in sig.parameters.items():
-        if name in ("self", "cls"):
+        if name in ("self", "cls") or param.kind in _VARIADIC:
             continue
 
         annotation = hints.get(name, str)
@@ -227,12 +237,12 @@ def _schema_from_function(fn: Callable[..., Any]) -> ToolSchema:
                 required=not has_default,
                 enum=enum_values,
                 default=param.default if has_default else None,
-                json_schema=_param_json_schema(annotation),
+                # Omitting the argument means None only when None is the default.
+                json_schema=_param_json_schema(annotation, keep_null=param.default is not None),
             )
         )
 
-    # Use first line of docstring as tool description.
-    description = doc.split("\n")[0].strip() if doc else fn.__name__
+    description = _describe(doc) or fn.__name__
 
     return ToolSchema(
         name=fn.__name__,
@@ -267,8 +277,10 @@ def _schema_from_model(model: type[BaseModel]) -> ToolSchema:
             )
         )
 
-    doc = inspect.getdoc(model) or model.__name__
-    description = doc.split("\n")[0].strip()
+    doc = inspect.getdoc(model)
+    if doc is None or doc == inspect.getdoc(BaseModel):  # inherited, says nothing about *model*
+        doc = ""
+    description = _describe(doc) or model.__name__
 
     return ToolSchema(
         name=model.__name__,
@@ -282,8 +294,55 @@ def _schema_from_model(model: type[BaseModel]) -> ToolSchema:
 # ---------------------------------------------------------------------------
 
 
+_VARIADIC = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+
+#: Longest description taken from a docstring; some providers reject more than 1024.
+_MAX_DESCRIPTION = 1024
+
+_PARAM_HEADERS = frozenset(
+    {"args", "arguments", "parameters", "params", "keyword args", "keyword arguments"}
+)
+_OTHER_HEADERS = frozenset({"returns", "return", "raises", "yields", "examples", "example"})
+_SPHINX_PARAM = re.compile(r":param\s+(?:[^:]*\s)?\*{0,2}(\w+)\s*:\s*(.*)")
+_NAMED_PARAM = re.compile(r"\*{0,2}(\w{1,39})\s*(?:\(.*?\))?\s*:\s*(.*)")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _describe(doc: str) -> str:
+    """Docstring text for the model, without the parameters (each has its own description)."""
+    lines = doc.splitlines()
+    kept: list[str] = []
+    skipping = ""  # "block": until the indent ends; "numpy": until the next underlined header
+    base = 0
+    for i, line in enumerate(lines):
+        underlined = i + 1 < len(lines) and re.fullmatch(r"\s*-{3,}\s*", lines[i + 1]) is not None
+        header = line.strip().rstrip(":").lower() in _PARAM_HEADERS
+        if header and (underlined or line.rstrip().endswith(":")):
+            skipping, base = ("numpy" if underlined else "block"), _indent(line)
+            continue
+        if line.strip().startswith((":param ", ":type ")):
+            skipping, base = "block", _indent(line)
+            continue
+        if skipping == "numpy" and not underlined:
+            continue
+        if skipping == "block" and (not line.strip() or _indent(line) > base):
+            continue
+        if skipping:
+            skipping = ""
+            if kept and kept[-1]:
+                kept.append("")
+        kept.append(line.rstrip())
+    text = "\n".join(kept).strip()
+    if len(text) > _MAX_DESCRIPTION:
+        text = text[: _MAX_DESCRIPTION - 3].rstrip() + "..."
+    return text
+
+
 def _parse_param_docs(docstring: str) -> dict[str, str]:
-    """Extract parameter descriptions from a docstring.
+    """Extract parameter descriptions, including their continuation lines.
 
     Supports simple formats::
 
@@ -291,36 +350,37 @@ def _parse_param_docs(docstring: str) -> dict[str, str]:
         Args:
             name: description
             name (type): description
+                continued here
+        Parameters
+        ----------
+        name : type
+            description
     """
     result: dict[str, str] = {}
-    if not docstring:
-        return result
-
+    current: str | None = None
+    base = 0
+    numpy = False
     lines = docstring.splitlines()
-    for line in lines:
+    for i, line in enumerate(lines):
         stripped = line.strip()
-
-        # Sphinx-style  :param name: description
-        if stripped.startswith(":param "):
-            rest = stripped[7:]
-            if ":" in rest:
-                pname, desc = rest.split(":", 1)
-                result[pname.strip()] = desc.strip()
-
-        # Google-style   name: description  or  name (type): description
-        elif ":" in stripped and not stripped.startswith(("Returns", "Raises", "Args")):
-            candidate = stripped.split(":", 1)
-            pname = candidate[0].strip()
-            # Strip optional (type) suffix
-            if "(" in pname:
-                pname = pname.split("(")[0].strip()
-            # Only accept single-word param names (avoid matching sentences)
-            if pname.isidentifier() and len(pname) < 40:
-                desc = candidate[1].strip()
-                if desc:
-                    result[pname] = desc
-
-    return result
+        if current is not None and stripped and _indent(line) > base:
+            result[current] = f"{result[current]} {stripped}".strip()
+            continue
+        if not stripped:
+            continue
+        current = None
+        if i + 1 < len(lines) and re.fullmatch(r"-{3,}", lines[i + 1].strip()):
+            numpy = stripped.lower() in _PARAM_HEADERS
+            continue
+        if stripped.rstrip(":").lower() in _PARAM_HEADERS | _OTHER_HEADERS:
+            continue
+        match = _SPHINX_PARAM.match(stripped) or _NAMED_PARAM.match(stripped)
+        # An unindented "word:" is a section title, not a parameter.
+        if match and (match[2] or _indent(line)):
+            current, base = match[1], _indent(line)
+            # In numpy style the text after the colon is the type.
+            result[current] = "" if numpy else match[2].strip()
+    return {name: text for name, text in result.items() if text}
 
 
 # ---------------------------------------------------------------------------
@@ -435,7 +495,10 @@ class ToolRegistry:
             elif callable(t):
                 # Check if already decorated with @tool
                 existing: ToolSchema | None = getattr(t, "_tool_schema", None)
-                schema = existing if existing is not None else _schema_from_function(t)
+                # Copy: a name/description override must not rename the tool elsewhere.
+                schema = (
+                    existing.model_copy() if existing is not None else _schema_from_function(t)
+                )
             else:
                 raise TypeError(
                     f"Expected a callable or Pydantic BaseModel subclass, got {type(t)}"
@@ -484,14 +547,15 @@ class ToolRegistry:
 
         Returns the coerced keyword arguments.  Raises
         :class:`ToolArgumentError` with a readable message when they do not fit
-        (missing / unknown / wrongly typed arguments).  Tools whose signature
-        cannot be modelled (``*args``, ``**kwargs``) are passed through unchanged.
+        (missing / unknown / wrongly typed arguments).  Extra arguments are passed
+        on when the tool takes ``**kwargs``.  Tools whose signature cannot be
+        modelled are passed through unchanged.
         """
         model = self._arg_models.get(name)
         if model is None:
             return dict(arguments)
         unknown = set(arguments) - set(model.model_fields)
-        if unknown:
+        if unknown and model.model_config.get("extra") != "allow":
             raise ToolArgumentError(f"unknown argument(s): {', '.join(sorted(unknown))}")
         try:
             validated = model.model_validate(arguments)
@@ -501,7 +565,8 @@ class ToolRegistry:
                 for e in exc.errors()
             ]
             raise ToolArgumentError("; ".join(parts)) from exc
-        return {k: getattr(validated, k) for k in model.model_fields}
+        named = {k: getattr(validated, k) for k in model.model_fields}
+        return {**named, **(validated.model_extra or {})}
 
     def __len__(self) -> int:
         return len(self._tools)

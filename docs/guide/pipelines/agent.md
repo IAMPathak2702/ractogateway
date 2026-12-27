@@ -173,16 +173,15 @@ async def get_stock_price(ticker: str) -> str:
         return r.json()["price"]
 ```
 
-The `@tool` decorator from `ractogateway.tools` sets `__tool_name__` to
-control the name exposed to the LLM:
+The LLM sees the function's name. Set `__tool_name__` to show another one
+(`AgentPipeline` does not read the name given to the `@tool` decorator):
 
 ```python
-from ractogateway.tools import tool
-
-@tool(name="lookup_customer")
 def get_customer_by_id(customer_id: str) -> str:
     """Look up a customer record by their unique ID."""
     ...
+
+get_customer_by_id.__tool_name__ = "lookup_customer"
 ```
 
 ---

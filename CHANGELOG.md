@@ -9,6 +9,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+MCP repair release: every transport is now tested end to end against real
+servers, on MCP SDK 1.x and 2.x.
+
+### Fixed
+
+- Tool schemas: a required `x: str | None` accepts `null`; `*args` / `**kwargs` are no
+  longer listed as required strings, and the other arguments of such tools are validated.
+- Tool and parameter descriptions use the whole docstring (up to 1,024 characters), not
+  only the first line. This applies to every kit, not only MCP.
+- `MCPClientConfig(transport="streamable-http")` used the SSE client and could
+  not talk to a streamable-HTTP server.
+- `MCPAgent.arun()` failed every remote tool call with "Cannot call ...
+  synchronously from within a running event loop".
+- `MCPAgent` dropped the user's question after the first tool call and sent
+  empty assistant messages, which some providers reject. Token usage and cost
+  now cover every turn, tool arguments are validated, output is capped and
+  marked as untrusted, and the kit's own tool loop no longer runs as well.
+- The documented `RactoMCPClient(cfg).list_tools_sync()` returned a list that
+  `MCPAgent` and the kits cannot use. Use the new `to_registry_sync()`.
+- A failed or cancelled connection leaked its server process and could cancel
+  unrelated code in the same task. It now closes cleanly and raises
+  `ConnectionError` with the real cause.
+- Client: third-party schemas with nullable types, unions, non-string enums or
+  `$ref` no longer fail or lose their nested structure; `list_tools()` follows
+  pagination; images and structured output are no longer silently dropped.
+- Server: Pydantic-model parameters arrive as models, `null` is accepted for
+  `Optional` parameters, and non-string results are sent as JSON instead of
+  Python `repr`.
+- Server: a slow sync tool no longer blocks every other request.
+- Server: a request resent with the same JSON-RPC id ran the tool again.
+- Registering a tool with a parameter type Pydantic cannot describe no longer crashes.
+- Server: `print()` in a stdio tool no longer corrupts the protocol (SDK 1.x).
+- Server: `version` and `description` are sent to clients, and an SSE client
+  disconnecting no longer logs a `TypeError`.
+- Registering a `@tool` function under another name no longer renames it in
+  other registries; nested model fields named `title` stay in tool schemas.
+
+### Added
+
+- `RactoMCPServer.run("streamable-http")` and
+  `get_asgi_app("streamable-http")` (endpoint `/mcp`).
+- `MCPClientConfig(headers=..., timeout=...)`; without `headers` the client could
+  not reach a token-protected `RactoMCPServer`.
+- `to_registry_sync()` on `RactoMCPClient` and `MCPMultiClient`,
+  `MCPToolResult.structured_content`, `MCPAgent(tool_timeout=30)`, `MCPToolError`.
+- Support for MCP SDK 2.x (`mcp>=1.30,<3`).
+- `@server.tool`, `@server.resource("orders://{id}")` and `@server.prompt`; client
+  methods `read_resource`, `list_resources`, `get_prompt` and `list_prompts`.
+- `MCPContext`: tools can see the session, the authenticated user, remembered
+  state and how many calls the caller has made, and can report progress.
+- `auth_tokens={token: user}` and `token_verifier=` for per-user authentication.
+- `idempotency_key=` on `call_tool()`: a retry returns the first result, also on a
+  new connection.
+- `MCPSession`: a persistent connection for sync code and `MCPAgent`.
+- `scripts/sync_version.py`: `_version.py` is the only file to edit for a release.
+- `MCPServerSettings`: timeout, concurrency, rate limit, output cap, error masking
+  and stateless HTTP. `GET /health` on the HTTP transports.
+
+### Changed
+
+- Remote tools called through a registry raise `MCPToolError` when the tool
+  reports an error. They used to return the error text as a normal result.
+- `MCPAgent.arun()` limits each tool call to 30 seconds by default.
+- Dependency caps raised after the full suite passed on the new majors:
+  `huggingface_hub<3`, `pandas<4`, `pypdf<8`, `plotly<8`, `rapidfuzz<5`,
+  `imagehash<6`. `kafka-python` 3 and `pymilvus` 3 stay excluded until they are
+  tested against a live broker and server.
+
 ## [0.4.3] - 2026-12-15
 
 Closes the known gaps left after 0.4.2: budget accounting against real usage,
@@ -543,7 +613,9 @@ worker.
 
 ---
 
-[Unreleased]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.3...v0.5.0
+[0.4.3]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.0...v0.4.2
 [0.4.0]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.2.1...v0.3.0

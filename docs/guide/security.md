@@ -126,7 +126,9 @@ server.run("sse", host="0.0.0.0", auth_token="s3cret",   # remote access needs a
 app = server.get_asgi_app(auth_token="s3cret", allowed_hosts=["mcp.example.com"])
 ```
 
-- Bearer-token auth (`auth_token=` or `RACTOGATEWAY_MCP_TOKEN`).
+- The same options apply to `"streamable-http"`.
+- Bearer-token auth (`auth_token=` or `RACTOGATEWAY_MCP_TOKEN`). Clients send it with
+  `MCPClientConfig(headers={"Authorization": "Bearer ..."})`.
 - `Host` and `Origin` header checks block DNS-rebinding attacks from browsers.
 - A non-loopback bind without a token is refused unless you pass
   `allow_unauthenticated=True`.
@@ -234,14 +236,14 @@ sdist and the SBOMs:
 
   ```bash
   pip install sigstore
-  python -m sigstore verify github ractogateway-0.4.3-py3-none-any.whl \
+  python -m sigstore verify github ractogateway-0.5.0-py3-none-any.whl \
       --repository IAMPathak2702/RactoGateway
   ```
 
 - **SLSA build provenance** stored by GitHub:
 
   ```bash
-  gh attestation verify ractogateway-0.4.3-py3-none-any.whl --repo IAMPathak2702/RactoGateway
+  gh attestation verify ractogateway-0.5.0-py3-none-any.whl --repo IAMPathak2702/RactoGateway
   ```
 
 - **CycloneDX SBOMs** of the core install (`*.core.cdx.json`) and of the
@@ -257,7 +259,7 @@ and the supported versions.
 
 ## Review status
 
-The 0.4.x line has had an internal deep audit (0.4.0, all findings fixed in
+The code has had an internal deep audit (of 0.4.0, all findings fixed in
 0.4.2) and the automated gates above. **It has not yet had an independent
 external security review.** Until it has, treat the SQL analyst, the HTTP
 gateway and the guardrails as defence in depth behind your own controls

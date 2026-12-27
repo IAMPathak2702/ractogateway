@@ -83,11 +83,18 @@ if TYPE_CHECKING:
     from ractogateway.kafka.consumer import KafkaConsumerClient
     from ractogateway.kafka.producer import KafkaProducerClient
     from ractogateway.kafka.stream import KafkaStreamProcessor
-    from ractogateway.mcp._models import MCPClientConfig, MCPServerConfig, MCPToolResult
+    from ractogateway.mcp._models import (
+        MCPClientConfig,
+        MCPServerConfig,
+        MCPToolError,
+        MCPToolResult,
+    )
+    from ractogateway.mcp._runtime import MCPContext, MCPServerSettings
     from ractogateway.mcp.agent import MCPAgent
     from ractogateway.mcp.client import RactoMCPClient
     from ractogateway.mcp.multi_client import MCPMultiClient
     from ractogateway.mcp.server import RactoMCPServer
+    from ractogateway.mcp.session import MCPSession
     from ractogateway.prompts.engine import PromptLockedError, RactoFile, RactoPrompt
     from ractogateway.rag.chunkers.fixed_chunker import FixedChunker
     from ractogateway.rag.chunkers.recursive_chunker import RecursiveChunker
@@ -217,6 +224,10 @@ _ATTR_EXPORTS: dict[str, tuple[str, str]] = {
     "MCPClientConfig": ("ractogateway.mcp._models", "MCPClientConfig"),
     "MCPMultiClient": ("ractogateway.mcp.multi_client", "MCPMultiClient"),
     "MCPServerConfig": ("ractogateway.mcp._models", "MCPServerConfig"),
+    "MCPContext": ("ractogateway.mcp._runtime", "MCPContext"),
+    "MCPServerSettings": ("ractogateway.mcp._runtime", "MCPServerSettings"),
+    "MCPSession": ("ractogateway.mcp.session", "MCPSession"),
+    "MCPToolError": ("ractogateway.mcp._models", "MCPToolError"),
     "MCPToolResult": ("ractogateway.mcp._models", "MCPToolResult"),
     "RactoMCPClient": ("ractogateway.mcp.client", "RactoMCPClient"),
     "RactoMCPServer": ("ractogateway.mcp.server", "RactoMCPServer"),
@@ -360,6 +371,10 @@ __all__ = [
     "MCPClientConfig",
     "MCPMultiClient",
     "MCPServerConfig",
+    "MCPContext",
+    "MCPServerSettings",
+    "MCPSession",
+    "MCPToolError",
     "MCPToolResult",
     "RactoMCPClient",
     "RactoMCPServer",
