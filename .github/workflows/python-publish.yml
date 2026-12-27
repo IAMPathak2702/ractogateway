@@ -126,7 +126,7 @@ jobs:
       # SLSA build provenance for the wheel and sdist, stored by GitHub and
       # verifiable with: gh attestation verify <file> --repo <owner>/<repo>
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: "dist/*"
 
