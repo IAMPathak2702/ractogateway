@@ -48,8 +48,9 @@ from pydantic import BaseModel, Field
 from ractogateway._models.chat import ChatConfig, Message
 from ractogateway._models.stream import StreamChunk
 from ractogateway.adapters.base import LLMResponse, try_parse_json
-from ractogateway.budget import Reservation, SpendBudget, UnknownModelPriceError
+from ractogateway.budget import Reservation, SpendBudget
 from ractogateway.exceptions import RactoGatewayError
+from ractogateway.identifiers import luhn_valid, verhoeff_valid
 
 Stage = Literal["input", "output"]
 Action = Literal["redact", "block"]
@@ -122,6 +123,10 @@ _PII_PATTERNS: dict[str, re.Pattern[str]] = {
     "AADHAAR": re.compile(
         r"(?<![\w-])(?<!\d[ .-])[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}(?![ .-]?\d)(?!\w)"
     ),
+    # Aadhaar Virtual ID: 16 digits (4-4-4-4), Verhoeff-checked like Aadhaar.
+    "AADHAAR_VID": re.compile(
+        r"(?<![\w-])(?<!\d[ .-])\d{4}([ -]?)\d{4}\1\d{4}\1\d{4}(?![ .-]?\d)(?!\w)"
+    ),
     # Indian PAN: AAAAA9999A.
     "PAN": re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"),
     # Indian passport: one letter + 7 digits.
@@ -142,13 +147,15 @@ _PII_PATTERNS: dict[str, re.Pattern[str]] = {
     ),
 }
 
-#: Order matters: emails before UPI ids, cards and Aadhaar before phones, so a
-#: longer identifier is not read as a shorter one.
+#: Order matters: emails before UPI ids, cards (Luhn) before Aadhaar VIDs
+#: (Verhoeff), and both before Aadhaar and phones, so a longer identifier is not
+#: read as a shorter one.  Checksums come from :mod:`ractogateway.identifiers`.
 DEFAULT_PII_ENTITIES: tuple[str, ...] = (
     "EMAIL",
     "EMAIL_OBFUSCATED",
     "UPI_ID",
     "CREDIT_CARD",
+    "AADHAAR_VID",
     "SSN",
     "IBAN",
     "AADHAAR",
@@ -157,49 +164,6 @@ DEFAULT_PII_ENTITIES: tuple[str, ...] = (
     "IP_ADDRESS",
     "PHONE",
 )
-
-
-def _luhn_ok(number: str) -> bool:
-    digits = [int(c) for c in number if c.isdigit()]
-    if not 13 <= len(digits) <= 19:  # noqa: PLR2004
-        return False
-    total = 0
-    for i, digit in enumerate(reversed(digits)):
-        value = digit * 2 if i % 2 == 1 else digit
-        total += value - 9 if value > 9 else value  # noqa: PLR2004
-    return total % 10 == 0
-
-
-_VERHOEFF_D = (
-    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
-    (1, 2, 3, 4, 0, 6, 7, 8, 9, 5),
-    (2, 3, 4, 0, 1, 7, 8, 9, 5, 6),
-    (3, 4, 0, 1, 2, 8, 9, 5, 6, 7),
-    (4, 0, 1, 2, 3, 9, 5, 6, 7, 8),
-    (5, 9, 8, 7, 6, 0, 4, 3, 2, 1),
-    (6, 5, 9, 8, 7, 1, 0, 4, 3, 2),
-    (7, 6, 5, 9, 8, 2, 1, 0, 4, 3),
-    (8, 7, 6, 5, 9, 3, 2, 1, 0, 4),
-    (9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
-)
-_VERHOEFF_P = (
-    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
-    (1, 5, 7, 6, 2, 8, 3, 0, 9, 4),
-    (5, 8, 0, 3, 7, 9, 6, 1, 4, 2),
-    (8, 9, 1, 6, 0, 4, 3, 5, 2, 7),
-    (9, 4, 5, 3, 1, 2, 6, 8, 7, 0),
-    (4, 2, 8, 6, 5, 7, 3, 9, 0, 1),
-    (2, 7, 9, 3, 8, 0, 6, 4, 1, 5),
-    (7, 0, 4, 6, 9, 1, 3, 2, 5, 8),
-)
-
-
-def _verhoeff_ok(number: str) -> bool:
-    """Aadhaar check digit (Verhoeff algorithm)."""
-    check = 0
-    for i, ch in enumerate(reversed([c for c in number if c.isdigit()])):
-        check = _VERHOEFF_D[check][_VERHOEFF_P[i % 8][int(ch)]]
-    return check == 0
 
 
 class PIIRedactor(Guardrail):
@@ -243,9 +207,9 @@ class PIIRedactor(Guardrail):
 
             def _sub(match: re.Match[str], entity: str = entity) -> str:
                 value = match.group(0)
-                if entity == "CREDIT_CARD" and not _luhn_ok(value):
+                if entity == "CREDIT_CARD" and not luhn_valid(value):
                     return value
-                if entity == "AADHAAR" and not _verhoeff_ok(value):
+                if entity in ("AADHAAR", "AADHAAR_VID") and not verhoeff_valid(value):
                     return value
                 findings.append(entity)
                 return self.replacement.format(entity=entity)
@@ -583,29 +547,21 @@ class GuardedKit:
     def _estimate_cost(self, config: ChatConfig) -> float:
         """Upper-bound estimate for one call: prompt chars/4 input + ``max_tokens`` output.
 
-        A model missing from the pricing table is estimated at the most
-        expensive known price (fail closed), unless the budget sets
-        ``unknown_cost_usd`` or refuses unknown prices outright.
+        A model missing from the pricing table is estimated with the budget's
+        :class:`~ractogateway.pricing.UnknownPricePolicy` (the same policy that
+        later settles the call), which raises for ``"reject"``.
         """
-        from ractogateway._model_caps import lookup_model
-        from ractogateway.pricing import ModelPricing, active_cost_table
+        from ractogateway.pricing import price_of
 
         assert self.budget is not None
         chars = len(config.user_message) + sum(len(m.content) for m in config.history)
         input_tokens = chars // 4 + 512  # system prompt + formatting overhead
         output_tokens = config.max_tokens
-        table: dict[str, ModelPricing] = active_cost_table(getattr(self.kit, "price_table", None))
         model = self._model_name()
-        pricing = lookup_model(table, model) if model else None
+        extra = getattr(self.kit, "price_table", None) or self.budget.price_table
+        pricing = price_of(model, extra)
         if pricing is None:
-            if self.budget.strict_unknown_price:
-                raise UnknownModelPriceError(
-                    f"No price for model {model!r}; the budget refuses unknown prices. "
-                    "Add it with price_table= or set strict_unknown_price=False."
-                )
-            if self.budget.unknown_cost_usd is not None:
-                return self.budget.unknown_cost_usd
-            pricing = max(table.values(), key=lambda p: p.output_per_million)
+            return self.budget.unknown_price.charge(model, input_tokens, output_tokens, extra)
         return (
             input_tokens * pricing.input_per_million + output_tokens * pricing.output_per_million
         ) / 1_000_000
@@ -615,21 +571,32 @@ class GuardedKit:
             return None
         return self.budget.reserve(self._estimate_cost(config), user_id or self.user_id)
 
-    def _settle(self, reservation: Reservation | None, cost_usd: float | None) -> None:
+    def _settle(
+        self,
+        reservation: Reservation | None,
+        cost_usd: float | None,
+        *,
+        model: str | None = None,
+        usage: dict[str, int] | None = None,
+    ) -> None:
         if reservation is not None and self.budget is not None:
-            self.budget.settle(reservation, cost_usd)
+            self.budget.settle(
+                reservation, cost_usd, model=model or self._model_name(), usage=usage
+            )
+
+    def _settle_response(self, reservation: Reservation | None, response: LLMResponse) -> None:
+        # A cache hit has cost_usd == 0.0, so it is never charged twice.
+        self._settle(
+            reservation, response.cost_usd, model=response.model or None, usage=response.usage
+        )
 
     def _release(self, reservation: Reservation | None) -> None:
         if reservation is not None and self.budget is not None:
             self.budget.release(reservation)
 
-    def _stream_cost(self, last: StreamChunk | None) -> float | None:
-        if last is None or not last.usage:
-            return None
-        from ractogateway.pricing import cost_from_usage
-
-        model = self._model_name()
-        return cost_from_usage(model, last.usage) if model else None
+    def _settle_stream(self, reservation: Reservation | None, last: StreamChunk | None) -> None:
+        usage = last.usage if last is not None and last.usage else None
+        self._settle(reservation, None, usage=usage)
 
     # -- public API ------------------------------------------------------
 
@@ -639,11 +606,10 @@ class GuardedKit:
         reservation = self._reserve(guarded, user_id)
         try:
             response: LLMResponse = self.kit.chat(guarded)
-        except BaseException:
+        except BaseException:  # boundary: cleaned up / converted, then re-raised
             self._release(reservation)
             raise
-        # A cache hit has cost_usd == 0.0, so it is never charged twice.
-        self._settle(reservation, response.cost_usd)
+        self._settle_response(reservation, response)
         return self._guard_output(response)
 
     async def achat(self, config: ChatConfig, *, user_id: str | None = None) -> LLMResponse:
@@ -652,10 +618,10 @@ class GuardedKit:
         reservation = self._reserve(guarded, user_id)
         try:
             response: LLMResponse = await self.kit.achat(guarded)
-        except BaseException:
+        except BaseException:  # boundary: cleaned up / converted, then re-raised
             self._release(reservation)
             raise
-        self._settle(reservation, response.cost_usd)
+        self._settle_response(reservation, response)
         return self._guard_output(response)
 
     def stream(self, config: ChatConfig, *, user_id: str | None = None) -> Iterator[StreamChunk]:
@@ -667,10 +633,10 @@ class GuardedKit:
             for chunk in self.kit.stream(guarded):
                 last = chunk
                 yield chunk
-        except BaseException:
+        except BaseException:  # boundary: cleaned up / converted, then re-raised
             self._release(reservation)
             raise
-        self._settle(reservation, self._stream_cost(last))
+        self._settle_stream(reservation, last)
 
     async def astream(
         self, config: ChatConfig, *, user_id: str | None = None
@@ -683,10 +649,10 @@ class GuardedKit:
             async for chunk in self.kit.astream(guarded):
                 last = chunk
                 yield chunk
-        except BaseException:
+        except BaseException:  # boundary: cleaned up / converted, then re-raised
             self._release(reservation)
             raise
-        self._settle(reservation, self._stream_cost(last))
+        self._settle_stream(reservation, last)
 
 
 __all__ = [

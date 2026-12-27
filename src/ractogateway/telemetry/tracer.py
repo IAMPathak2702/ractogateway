@@ -149,7 +149,8 @@ class RactoTracer:
     * ``llm.latency_ms`` — wall-clock time in milliseconds
     * ``llm.input_tokens`` — prompt tokens consumed
     * ``llm.output_tokens`` — completion tokens produced
-    * ``llm.cost_usd`` — estimated USD cost (8 decimal places)
+    * ``llm.cost_usd`` — estimated USD cost (8 decimal places; omitted when the
+      model has no price)
     * ``llm.cache_hit`` — ``"exact"`` / ``"semantic"`` / ``"miss"``
     * ``llm.tool_calls`` — number of tool calls in the response
     * ``llm.error_type`` — exception class name on error (omitted on success)
@@ -224,10 +225,11 @@ class RactoTracer:
     # Private — cost + OTEL span emission
     # ------------------------------------------------------------------
 
-    def _compute_cost(self, model: str, input_tokens: int, output_tokens: int) -> float:
+    def _compute_cost(self, model: str, input_tokens: int, output_tokens: int) -> float | None:
+        """Cost of the call, ``None`` when the model has no price (never reported as 0)."""
         pricing = lookup_model(self._price_table, model)
         if pricing is None:
-            return 0.0
+            return None
         return (
             input_tokens * pricing.input_per_million / 1_000_000
             + output_tokens * pricing.output_per_million / 1_000_000
@@ -242,7 +244,7 @@ class RactoTracer:
         latency_ms: float,
         input_tokens: int,
         output_tokens: int,
-        cost_usd: float,
+        cost_usd: float | None,
         cache_hit: str,
         tool_calls: int,
         status: str,
@@ -272,7 +274,8 @@ class RactoTracer:
             span.set_attribute("llm.latency_ms", round(latency_ms, 2))
             span.set_attribute("llm.input_tokens", input_tokens)
             span.set_attribute("llm.output_tokens", output_tokens)
-            span.set_attribute("llm.cost_usd", round(cost_usd, 8))
+            if cost_usd is not None:  # unknown price: attribute omitted, never 0
+                span.set_attribute("llm.cost_usd", round(cost_usd, 8))
             span.set_attribute("llm.cache_hit", cache_hit)
             span.set_attribute("llm.tool_calls", tool_calls)
             if status == "error":

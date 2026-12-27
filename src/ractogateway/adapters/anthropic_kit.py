@@ -10,6 +10,7 @@ from ractogateway._model_caps import (
     anthropic_effort,
     anthropic_thinking_param,
 )
+from ractogateway.adapters._sdk_compat import fit_to_signature
 from ractogateway.adapters._tool_messages import anthropic_tool_messages, pop_tool_kwargs
 from ractogateway.adapters.base import (
     BaseLLMAdapter,
@@ -18,7 +19,7 @@ from ractogateway.adapters.base import (
     LLMResponse,
     ToolCallResult,
 )
-from ractogateway.exceptions import RactoGatewayError, _wrap_provider_error
+from ractogateway.exceptions import provider_errors
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.tools.registry import ToolRegistry
 
@@ -278,12 +279,9 @@ class AnthropicLLMKit(BaseLLMAdapter):
             max_tokens=max_tokens,
             **kwargs,
         )
-        try:
-            response = client.messages.create(**request)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "anthropic") from exc
+        with provider_errors("anthropic"):
+            create = client.messages.create
+            response = create(**fit_to_signature(create, request))
         return self._normalise(response)
 
     async def arun(
@@ -307,12 +305,9 @@ class AnthropicLLMKit(BaseLLMAdapter):
             max_tokens=max_tokens,
             **kwargs,
         )
-        try:
-            response = await client.messages.create(**request)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "anthropic") from exc
+        with provider_errors("anthropic"):
+            create = client.messages.create
+            response = await create(**fit_to_signature(create, request))
         return self._normalise(response)
 
     # ------------------------------------------------------------------

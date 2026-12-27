@@ -184,7 +184,7 @@ class FAISSStore(BaseVectorStore):
             import pickle
 
             with legacy_path.open("rb") as f:
-                chunks = pickle.load(f)
+                chunks = pickle.load(f)  # nosec B301 - legacy format, only with explicit allow_pickle=True
         else:
             raise FileNotFoundError(f"No chunk file found for index {path!r}.")
         self._index = faiss.read_index(f"{path}.index")

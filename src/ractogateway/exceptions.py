@@ -18,6 +18,9 @@ Example::
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
+
 
 class RactoGatewayError(Exception):
     """Base class for every RactoGateway runtime error."""
@@ -206,3 +209,29 @@ def _wrap_provider_error(exc: Exception, provider: str) -> Exception:
     if status_code is None and any(m in type_name for m in _CONNECTION_MARKERS):
         return RactoGatewayConnectionError(message)
     return RactoGatewayAPIError(message, status_code=status_code)
+
+
+@contextlib.contextmanager
+def provider_errors(provider: str) -> Iterator[None]:
+    """Translate any provider-SDK exception raised inside the block.
+
+    This is the single boundary between provider SDKs and the library:
+    every SDK raises its own exception hierarchy (``openai.APIError``,
+    ``anthropic.APIStatusError``, ``google.genai.errors.APIError``,
+    ``httpx`` transport errors ...), which :func:`_wrap_provider_error`
+    classifies by name and status.  A :class:`RactoGatewayError` passes
+    through unchanged; built-in exceptions (programming errors) are re-raised
+    as they are.  Works around ``await`` expressions too::
+
+        with provider_errors("openai"):
+            response = await client.chat.completions.create(**request)
+    """
+    try:
+        yield
+    except RactoGatewayError:
+        raise
+    except Exception as exc:  # boundary: cleaned up / converted, then re-raised
+        wrapped = _wrap_provider_error(exc, provider)
+        if wrapped is exc:
+            raise
+        raise wrapped from exc

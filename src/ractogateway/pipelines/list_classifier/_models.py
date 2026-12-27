@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, Field
 
@@ -244,7 +244,7 @@ class ClassifierResult(BaseModel):
         >>> E = result.as_enum()
         >>> E["Billing"].value   # "Billing"
         """
-        return Enum(name, {opt: opt for opt in self.selected})
+        return cast("type[Enum]", Enum(name, {opt: opt for opt in self.selected}))
 
     def top_n(self, n: int) -> list[str]:
         """Return the top-*n* selected options.

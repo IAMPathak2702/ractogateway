@@ -37,13 +37,15 @@ if TYPE_CHECKING:
     from ractogateway._models.chat import ChatConfig, Message, MessageRole
     from ractogateway._models.embedding import EmbeddingConfig
     from ractogateway.adapters.base import LLMResponse
-    from ractogateway.budget import BudgetExceededError, SpendBudget
+    from ractogateway._deprecation import RactoGatewayDeprecationWarning
+    from ractogateway.budget import BudgetExceededError, SpendBudget, TooManyInFlightError
+    from ractogateway.identifiers import Aadhaar, AadhaarNumber
     from ractogateway.exceptions import RactoGatewayConnectionError, RactoGatewayRateLimitError
     from ractogateway.factory import achat, chat, get_kit, parse_model_string
     from ractogateway.fallback import AllProvidersFailedError, FallbackKit
     from ractogateway.guardrails import GuardedKit, GuardrailViolation
-    from ractogateway.pricing import ModelPricing, compute_cost
-    from ractogateway.resilience import RetryPolicy
+    from ractogateway.pricing import ModelPricing, UnknownPricePolicy, compute_cost
+    from ractogateway.resilience import RetryBudget, RetryPolicy
     from ractogateway.batch._models import BatchItem, BatchJobInfo, BatchResult, BatchStatus
     from ractogateway.batch.anthropic_batch import AnthropicBatchProcessor
     from ractogateway.batch.openai_batch import OpenAIBatchProcessor
@@ -81,11 +83,18 @@ if TYPE_CHECKING:
     from ractogateway.kafka.consumer import KafkaConsumerClient
     from ractogateway.kafka.producer import KafkaProducerClient
     from ractogateway.kafka.stream import KafkaStreamProcessor
-    from ractogateway.mcp._models import MCPClientConfig, MCPServerConfig, MCPToolResult
+    from ractogateway.mcp._models import (
+        MCPClientConfig,
+        MCPServerConfig,
+        MCPToolError,
+        MCPToolResult,
+    )
+    from ractogateway.mcp._runtime import MCPContext, MCPServerSettings
     from ractogateway.mcp.agent import MCPAgent
     from ractogateway.mcp.client import RactoMCPClient
     from ractogateway.mcp.multi_client import MCPMultiClient
     from ractogateway.mcp.server import RactoMCPServer
+    from ractogateway.mcp.session import MCPSession
     from ractogateway.prompts.engine import PromptLockedError, RactoFile, RactoPrompt
     from ractogateway.rag.chunkers.fixed_chunker import FixedChunker
     from ractogateway.rag.chunkers.recursive_chunker import RecursiveChunker
@@ -188,6 +197,15 @@ _ATTR_EXPORTS: dict[str, tuple[str, str]] = {
     "GuardrailViolation": ("ractogateway.guardrails", "GuardrailViolation"),
     "SpendBudget": ("ractogateway.budget", "SpendBudget"),
     "BudgetExceededError": ("ractogateway.budget", "BudgetExceededError"),
+    "TooManyInFlightError": ("ractogateway.budget", "TooManyInFlightError"),
+    "UnknownPricePolicy": ("ractogateway.pricing", "UnknownPricePolicy"),
+    "RetryBudget": ("ractogateway.resilience", "RetryBudget"),
+    "Aadhaar": ("ractogateway.identifiers", "Aadhaar"),
+    "AadhaarNumber": ("ractogateway.identifiers", "AadhaarNumber"),
+    "RactoGatewayDeprecationWarning": (
+        "ractogateway._deprecation",
+        "RactoGatewayDeprecationWarning",
+    ),
     "ModelPricing": ("ractogateway.pricing", "ModelPricing"),
     "compute_cost": ("ractogateway.pricing", "compute_cost"),
     "ResponseModelValidationError": (
@@ -206,6 +224,10 @@ _ATTR_EXPORTS: dict[str, tuple[str, str]] = {
     "MCPClientConfig": ("ractogateway.mcp._models", "MCPClientConfig"),
     "MCPMultiClient": ("ractogateway.mcp.multi_client", "MCPMultiClient"),
     "MCPServerConfig": ("ractogateway.mcp._models", "MCPServerConfig"),
+    "MCPContext": ("ractogateway.mcp._runtime", "MCPContext"),
+    "MCPServerSettings": ("ractogateway.mcp._runtime", "MCPServerSettings"),
+    "MCPSession": ("ractogateway.mcp.session", "MCPSession"),
+    "MCPToolError": ("ractogateway.mcp._models", "MCPToolError"),
     "MCPToolResult": ("ractogateway.mcp._models", "MCPToolResult"),
     "RactoMCPClient": ("ractogateway.mcp.client", "RactoMCPClient"),
     "RactoMCPServer": ("ractogateway.mcp.server", "RactoMCPServer"),
@@ -349,6 +371,10 @@ __all__ = [
     "MCPClientConfig",
     "MCPMultiClient",
     "MCPServerConfig",
+    "MCPContext",
+    "MCPServerSettings",
+    "MCPSession",
+    "MCPToolError",
     "MCPToolResult",
     "RactoMCPClient",
     "RactoMCPServer",
@@ -372,7 +398,13 @@ __all__ = [
     "MessageRole",
     "ModelPricing",
     "RetryPolicy",
+    "RetryBudget",
     "SpendBudget",
+    "TooManyInFlightError",
+    "UnknownPricePolicy",
+    "Aadhaar",
+    "AadhaarNumber",
+    "RactoGatewayDeprecationWarning",
     "achat",
     "chat",
     "compute_cost",

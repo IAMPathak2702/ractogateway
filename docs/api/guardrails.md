@@ -17,3 +17,11 @@
    :members:
    :show-inheritance:
 ```
+
+## Identifiers and checksums (0.4.3)
+
+```{eval-rst}
+.. automodule:: ractogateway.identifiers
+   :members:
+   :show-inheritance:
+```

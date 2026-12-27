@@ -14,6 +14,11 @@ checked structurally:
   ``sqlite_master``, ``mysql.*`` ...) and no server-introspection functions
   (``version()``, ``current_setting()``, ``pg_*()``, ``lo_*()`` ...);
 * no recursive CTEs (unbounded work) unless explicitly allowed;
+* no row generators / set-returning functions that can produce unbounded rows
+  from nothing (``generate_series``, ``generate_subscripts``, ``range``,
+  ``sequence``, ``GENERATE_ARRAY``, ClickHouse ``numbers()`` / ``system.numbers``
+  ...) unless explicitly allowed, and no string amplifiers (``repeat``,
+  ``lpad``, ``rpad``, ``space``, ``replicate``) with a non-constant or huge length;
 * at most ``max_unconditioned_joins`` joins without ``ON`` / ``USING``
   (cartesian-product blow-ups).
 
@@ -95,6 +100,37 @@ _FORBIDDEN_FUNCTIONS = frozenset(
 )
 _FORBIDDEN_FUNCTION_PREFIXES: tuple[str, ...] = ("pg_", "lo_", "dblink", "xp_", "sp_", "dbms_")
 
+#: Row generators: they create rows from nothing, so one call can produce
+#: billions of rows (or an endless stream) regardless of the tables involved.
+SET_RETURNING_FUNCTIONS = frozenset(
+    {
+        "generate_series",
+        "generate_subscripts",
+        "generate_array",
+        "generate_date_array",
+        "generate_timestamp_array",
+        "generatedatearray",
+        "generatetimestamparray",
+        "explodinggenerateseries",
+        "generateseries",
+        "range",
+        "sequence",
+        "numbers",
+        "numbers_mt",
+        "zeros",
+        "zeros_mt",
+        "generaterandom",
+        "generate_random",
+        "random_table",
+        "unnest_range",
+    }
+)
+_SYSTEM_GENERATOR_TABLES = frozenset({"numbers", "numbers_mt", "zeros", "zeros_mt", "one"})
+#: String amplifiers: safe with a small constant length, dangerous otherwise.
+_AMPLIFIERS = frozenset({"repeat", "lpad", "rpad", "space", "replicate", "pad"})
+#: Largest constant length an amplifier may produce.
+MAX_AMPLIFIER_LENGTH = 10_000
+
 
 def sqlglot_available() -> bool:
     """``True`` when sqlglot can be imported."""
@@ -136,9 +172,13 @@ def _parse_single(sql: str, dialect: str | None) -> Any | None:
     return statements[0]
 
 
-def _check_table(node: Any, dialect: str | None) -> None:
+def _check_table(node: Any, dialect: str | None, allow_generators: bool) -> None:
     name = str(node.name).lower()
     schema = str(node.args.get("db") or "").lower().strip('"')
+    if not allow_generators and schema == "system" and name in _SYSTEM_GENERATOR_TABLES:
+        raise ReadOnlyViolationError(
+            f"Generated SQL reads the row generator {node.sql(dialect=dialect)!r}."
+        )
     if (
         schema in _SYSTEM_SCHEMAS
         or name in _SYSTEM_TABLES
@@ -150,16 +190,57 @@ def _check_table(node: Any, dialect: str | None) -> None:
         )
 
 
-def _check_function(node: Any, exp: Any) -> None:
+def _literal_int(node: Any, exp: Any) -> int | None:
+    """Value of an integer literal (``None`` when *node* is not a constant)."""
+    if isinstance(node, exp.Literal) and not node.is_string:
+        try:
+            return int(str(node.this))
+        except ValueError:
+            return None
+    if isinstance(node, exp.Neg):
+        inner = _literal_int(node.this, exp)
+        return -inner if inner is not None else None
+    return None
+
+
+def _amplifier_length(node: Any, fname: str, exp: Any) -> Any:
+    """The argument that sets an amplifier's output length."""
+    args = [node.this, *node.expressions] if isinstance(node, exp.Anonymous) else None
+    if args is None:
+        args = [v for k, v in node.args.items() if v is not None and k != "this"]
+        args = [node.this, *args]
+    if fname in {"space"}:
+        return args[0] if args else None
+    return args[1] if len(args) > 1 else None
+
+
+def _check_function(node: Any, exp: Any, allow_generators: bool) -> None:
     fname = _function_name(node, exp)
     if fname in _FORBIDDEN_FUNCTIONS or fname.startswith(_FORBIDDEN_FUNCTION_PREFIXES):
         raise ReadOnlyViolationError(
             f"Generated SQL calls a disallowed server function: {fname!r}."
         )
+    if not allow_generators and fname in SET_RETURNING_FUNCTIONS:
+        raise ReadOnlyViolationError(
+            f"Generated SQL calls the row generator {fname!r}, which can return unbounded "
+            "rows; pass allow_set_returning_functions=True to permit it."
+        )
+    if fname in _AMPLIFIERS:
+        length = _literal_int(_amplifier_length(node, fname, exp), exp)
+        if length is None or length > MAX_AMPLIFIER_LENGTH:
+            raise ReadOnlyViolationError(
+                f"Generated SQL calls {fname!r} with a non-constant or oversized length "
+                f"(limit {MAX_AMPLIFIER_LENGTH})."
+            )
 
 
 def _check_node(
-    node: Any, exp: Any, forbidden: tuple[type, ...], dialect: str | None, allow_recursive: bool
+    node: Any,
+    exp: Any,
+    forbidden: tuple[type, ...],
+    dialect: str | None,
+    allow_recursive: bool,
+    allow_generators: bool = False,
 ) -> None:
     if isinstance(node, forbidden):
         raise ReadOnlyViolationError(
@@ -170,9 +251,12 @@ def _check_node(
             "Generated SQL uses a recursive CTE, which can run unbounded work."
         )
     if isinstance(node, exp.Table):
-        _check_table(node, dialect)
+        _check_table(node, dialect, allow_generators)
+        # Table-valued function in FROM: FROM generate_series(1, 1e12)
+        if isinstance(node.this, exp.Func):
+            _check_function(node.this, exp, allow_generators)
     if isinstance(node, exp.Func):
-        _check_function(node, exp)
+        _check_function(node, exp, allow_generators)
 
 
 def _check_joins(root: Any, exp: Any, max_unconditioned_joins: int) -> None:
@@ -192,6 +276,7 @@ def check_sql_ast(
     dialect: str | None = None,
     allow_recursive: bool = False,
     max_unconditioned_joins: int = 1,
+    allow_set_returning_functions: bool = False,
 ) -> bool:
     """Structurally validate *sql*.
 
@@ -200,6 +285,9 @@ def check_sql_ast(
     stricter lexical keyword check).  Raises :class:`ReadOnlyViolationError`
     on a violation.
     """
+    # Accept SQLAlchemy dialect names ("postgresql", "mssql") as well as sqlglot's.
+    if dialect:
+        dialect = _DIALECTS.get(dialect.lower(), dialect)
     root = _parse_single(sql, dialect)
     if root is None:
         return False
@@ -211,9 +299,15 @@ def check_sql_ast(
         )
     forbidden = tuple(getattr(exp, n) for n in _FORBIDDEN_NODES if hasattr(exp, n))
     for node in root.walk():
-        _check_node(node, exp, forbidden, dialect, allow_recursive)
+        _check_node(node, exp, forbidden, dialect, allow_recursive, allow_set_returning_functions)
     _check_joins(root, exp, max_unconditioned_joins)
     return True
 
 
-__all__ = ["check_sql_ast", "sqlglot_available", "to_sqlglot_dialect"]
+__all__ = [
+    "MAX_AMPLIFIER_LENGTH",
+    "SET_RETURNING_FUNCTIONS",
+    "check_sql_ast",
+    "sqlglot_available",
+    "to_sqlglot_dialect",
+]

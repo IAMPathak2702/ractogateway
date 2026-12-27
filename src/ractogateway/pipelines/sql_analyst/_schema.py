@@ -11,6 +11,7 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -602,7 +603,7 @@ def _fold_constant(node: ast.AST) -> int | float | None:
                 raise UnsafeCodeError("Generated code uses an oversized exponent.")
             if abs(left) > _MAX_CONSTANT:
                 raise UnsafeCodeError("Generated code uses an oversized constant.")
-        ops = {
+        ops: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
             ast.Add: lambda a, b: a + b,
             ast.Sub: lambda a, b: a - b,
             ast.Mult: lambda a, b: a * b,
@@ -611,7 +612,7 @@ def _fold_constant(node: ast.AST) -> int | float | None:
         fn = ops.get(type(node.op))
         if fn is None:
             return None
-        result = fn(left, right)
+        result: int | float = fn(left, right)
         if isinstance(result, (int, float)) and abs(result) > _MAX_CONSTANT:
             raise UnsafeCodeError(
                 f"Generated code computes a constant larger than {_MAX_CONSTANT}."
@@ -711,7 +712,7 @@ def _execute_pandas(code: str, df: Any, pd_module: Any) -> Any:
         "__builtins__": _SAFE_BUILTINS,
     }
     validate_dataframe_code(code)
-    exec(compile(code, "<pandas_code>", "exec"), namespace)  # noqa: S102
+    exec(compile(code, "<pandas_code>", "exec"), namespace)  # nosec B102 - code passed validate_dataframe_code() and runs with _SAFE_BUILTINS  # noqa: S102
     return namespace.get("result", df)
 
 
@@ -742,7 +743,7 @@ def _execute_polars(code: str, df: Any, pl_module: Any) -> Any:
         "__builtins__": _SAFE_BUILTINS,
     }
     validate_dataframe_code(code)
-    exec(compile(code, "<polars_code>", "exec"), namespace)  # noqa: S102
+    exec(compile(code, "<polars_code>", "exec"), namespace)  # nosec B102 - code passed validate_dataframe_code() and runs with _SAFE_BUILTINS  # noqa: S102
     return namespace.get("result", df)
 
 
@@ -880,7 +881,7 @@ class SchemaFetcher:
                 if include_row_counts and extra_conn is not None:
                     try:
                         rc = extra_conn.execute(
-                            sa.text(f"SELECT COUNT(*) FROM {_q(engine, table_name)}")
+                            sa.text(f"SELECT COUNT(*) FROM {_q(engine, table_name)}")  # nosec B608 - identifiers quoted by the dialect's identifier_preparer
                         ).scalar()
                         row_count_hint = f"  (~{rc:,} rows)"
                     except Exception as exc:  # noqa: BLE001 - optional schema hint
@@ -903,7 +904,7 @@ class SchemaFetcher:
                             # Only fetch samples for low-cardinality columns
                             n_distinct = extra_conn.execute(
                                 sa.text(
-                                    f"SELECT COUNT(DISTINCT {_q(engine, col_name)}) "
+                                    f"SELECT COUNT(DISTINCT {_q(engine, col_name)}) "  # nosec B608 - identifiers quoted by the dialect's identifier_preparer
                                     f"FROM {_q(engine, table_name)}"
                                 )
                             ).scalar()
@@ -913,7 +914,7 @@ class SchemaFetcher:
                             ):
                                 rows = extra_conn.execute(
                                     sa.text(
-                                        f"SELECT DISTINCT {_q(engine, col_name)} "
+                                        f"SELECT DISTINCT {_q(engine, col_name)} "  # nosec B608 - identifiers quoted by the dialect's identifier_preparer
                                         f"FROM {_q(engine, table_name)} "
                                         f"WHERE {_q(engine, col_name)} IS NOT NULL "
                                         f"LIMIT {int(sample_value_limit)}"

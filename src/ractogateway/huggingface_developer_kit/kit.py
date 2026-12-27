@@ -28,15 +28,17 @@ Local TGI example::
 
 from __future__ import annotations
 
-import time
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
-from ractogateway._chat_pipeline import ChatPipelineMixin
+from ractogateway._chat_pipeline import (
+    ChatPipelineMixin,
+    EmbeddingPipelineMixin,
+    flush_tool_calls,
+)
 from ractogateway._models.chat import ChatConfig
 from ractogateway._models.embedding import EmbeddingConfig, EmbeddingResponse, EmbeddingVector
 from ractogateway._models.stream import StreamChunk, StreamDelta
-from ractogateway.adapters.base import ToolCallResult
 from ractogateway.adapters.huggingface_kit import HuggingFaceLLMKit
 from ractogateway.prompts.engine import RactoPrompt
 
@@ -61,7 +63,7 @@ def _require_huggingface_hub() -> Any:
     return huggingface_hub
 
 
-class HuggingFaceDeveloperKit(ChatPipelineMixin):
+class HuggingFaceDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
     """Complete HuggingFace developer kit — chat, stream, embeddings, and
     optional performance/cost optimisation middleware.
 
@@ -124,60 +126,28 @@ class HuggingFaceDeveloperKit(ChatPipelineMixin):
         metrics: GatewayMetricsMiddleware | None = None,
         retry: RetryPolicy | None = None,
     ) -> None:
-        if model == "auto" and router is None:
-            raise ValueError(
-                "model='auto' requires a CostAwareRouter.  "
-                "Pass router=CostAwareRouter([...]) to the kit."
-            )
-        self._model = model
         self._api_key = api_key
         self._base_url = base_url
         self._embedding_model = embedding_model
-        self._default_prompt = default_prompt
-        self._exact_cache = exact_cache
-        self._semantic_cache = semantic_cache
-        self._router = router
-        self._truncator = truncator
-        self._tracer = tracer
-        self._metrics = metrics
-        self._retry = retry
-        self._adapters: dict[str, HuggingFaceLLMKit] = {}
-        if model != "auto":
-            self._adapter = self._get_adapter(model)
-        else:
-            self._adapter = self._get_adapter("meta-llama/Llama-3.2-3B-Instruct")  # placeholder
+        self._init_pipeline(
+            model=model,
+            placeholder_model="meta-llama/Llama-3.2-3B-Instruct",
+            default_prompt=default_prompt,
+            exact_cache=exact_cache,
+            semantic_cache=semantic_cache,
+            router=router,
+            truncator=truncator,
+            tracer=tracer,
+            metrics=metrics,
+            retry=retry,
+        )
 
-    # ------------------------------------------------------------------
-    # Adapter pool
-    # ------------------------------------------------------------------
-
-    def _get_adapter(self, model: str) -> HuggingFaceLLMKit:
-        """Return (or lazily create) an adapter for *model*."""
-        if model not in self._adapters:
-            self._adapters[model] = HuggingFaceLLMKit(
-                model=model,
-                api_key=self._api_key,
-                base_url=self._base_url,
-            )
-        adapter = self._adapters[model]
-        adapter.retry_policy = self._retry
-        return adapter
+    def _new_adapter(self, model: str) -> HuggingFaceLLMKit:
+        return HuggingFaceLLMKit(model=model, api_key=self._api_key, base_url=self._base_url)
 
     # ------------------------------------------------------------------
     # Client factories
     # ------------------------------------------------------------------
-
-    def _sync_client(self) -> Any:
-        """Cached sync SDK client (one connection pool reused across calls)."""
-        from ractogateway.adapters._client_cache import cache_for
-
-        return cache_for(self).sync(self._new_sync_client)
-
-    def _async_client(self) -> Any:
-        """Cached async SDK client, one per event loop."""
-        from ractogateway.adapters._client_cache import cache_for
-
-        return cache_for(self).async_(self._new_async_client)
 
     def _new_sync_client(self) -> Any:
         import os
@@ -257,96 +227,6 @@ class HuggingFaceDeveloperKit(ChatPipelineMixin):
     # Embeddings  (sync / async)
     # ------------------------------------------------------------------
 
-    def embed(self, config: EmbeddingConfig) -> EmbeddingResponse:
-        """Synchronous embedding via HuggingFace ``feature_extraction``.
-
-        Example::
-
-            resp = kit.embed(EmbeddingConfig(texts=["hello", "world"]))
-            print(resp.vectors[0].embedding[:5])
-        """
-        t0 = time.perf_counter()
-        client = self._sync_client()
-        try:
-            result = self._do_embed(client, config)
-            _lat = (time.perf_counter() - t0) * 1000
-            _model = config.model or self._embedding_model
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider, model=_model, latency_ms=_lat
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=_model,
-                    operation="embed",
-                    status="ok",
-                    latency_s=_lat / 1000,
-                )
-            return result
-        except Exception as _exc:
-            _lat = (time.perf_counter() - t0) * 1000
-            _model = config.model or self._embedding_model
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider,
-                    model=_model,
-                    latency_ms=_lat,
-                    status="error",
-                    error_type=type(_exc).__name__,
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=_model,
-                    operation="embed",
-                    status="error",
-                    latency_s=_lat / 1000,
-                )
-            raise
-
-    async def aembed(self, config: EmbeddingConfig) -> EmbeddingResponse:
-        """Async embedding via HuggingFace ``feature_extraction``."""
-        t0 = time.perf_counter()
-        client = self._async_client()
-        try:
-            result = await self._do_aembed(client, config)
-            _lat = (time.perf_counter() - t0) * 1000
-            _model = config.model or self._embedding_model
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider, model=_model, latency_ms=_lat
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=_model,
-                    operation="embed",
-                    status="ok",
-                    latency_s=_lat / 1000,
-                )
-            return result
-        except Exception as _exc:
-            _lat = (time.perf_counter() - t0) * 1000
-            _model = config.model or self._embedding_model
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider,
-                    model=_model,
-                    latency_ms=_lat,
-                    status="error",
-                    error_type=type(_exc).__name__,
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=_model,
-                    operation="embed",
-                    status="error",
-                    latency_s=_lat / 1000,
-                )
-            raise
-
     # ------------------------------------------------------------------
     # Internal — HuggingFace streaming event processing (OpenAI-compatible)
     # ------------------------------------------------------------------
@@ -402,7 +282,7 @@ class HuggingFaceDeveloperKit(ChatPipelineMixin):
                 delta=sd,
                 accumulated_text=accumulated,
                 finish_reason=finish,
-                tool_calls=_flush_tool_calls(tc_acc),
+                tool_calls=flush_tool_calls(tc_acc),
                 is_final=True,
                 raw=event,
             )
@@ -437,22 +317,6 @@ class HuggingFaceDeveloperKit(ChatPipelineMixin):
 # ======================================================================
 # Module-level helpers
 # ======================================================================
-
-
-def _flush_tool_calls(acc: dict[int, dict[str, Any]]) -> list[ToolCallResult]:
-    """Materialise accumulated streaming tool-call fragments."""
-    import json as _json
-
-    results: list[ToolCallResult] = []
-    for entry in acc.values():
-        try:
-            args: dict[str, Any] = _json.loads(entry["args"]) if entry["args"] else {}
-        except _json.JSONDecodeError:
-            args = {"_raw": entry["args"]}
-        results.append(
-            ToolCallResult(id=entry["id"], name=entry["name"], arguments=args),
-        )
-    return results
 
 
 def _normalise_hf_embedding(

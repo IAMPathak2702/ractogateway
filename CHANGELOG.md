@@ -9,6 +9,185 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+MCP repair release: every transport is now tested end to end against real
+servers, on MCP SDK 1.x and 2.x.
+
+### Fixed
+
+- Tool schemas: a required `x: str | None` accepts `null`; `*args` / `**kwargs` are no
+  longer listed as required strings, and the other arguments of such tools are validated.
+- Tool and parameter descriptions use the whole docstring (up to 1,024 characters), not
+  only the first line. This applies to every kit, not only MCP.
+- `MCPClientConfig(transport="streamable-http")` used the SSE client and could
+  not talk to a streamable-HTTP server.
+- `MCPAgent.arun()` failed every remote tool call with "Cannot call ...
+  synchronously from within a running event loop".
+- `MCPAgent` dropped the user's question after the first tool call and sent
+  empty assistant messages, which some providers reject. Token usage and cost
+  now cover every turn, tool arguments are validated, output is capped and
+  marked as untrusted, and the kit's own tool loop no longer runs as well.
+- The documented `RactoMCPClient(cfg).list_tools_sync()` returned a list that
+  `MCPAgent` and the kits cannot use. Use the new `to_registry_sync()`.
+- A failed or cancelled connection leaked its server process and could cancel
+  unrelated code in the same task. It now closes cleanly and raises
+  `ConnectionError` with the real cause.
+- Client: third-party schemas with nullable types, unions, non-string enums or
+  `$ref` no longer fail or lose their nested structure; `list_tools()` follows
+  pagination; images and structured output are no longer silently dropped.
+- Server: Pydantic-model parameters arrive as models, `null` is accepted for
+  `Optional` parameters, and non-string results are sent as JSON instead of
+  Python `repr`.
+- Server: a slow sync tool no longer blocks every other request.
+- Server: a request resent with the same JSON-RPC id ran the tool again.
+- Registering a tool with a parameter type Pydantic cannot describe no longer crashes.
+- Server: `print()` in a stdio tool no longer corrupts the protocol (SDK 1.x).
+- Server: `version` and `description` are sent to clients, and an SSE client
+  disconnecting no longer logs a `TypeError`.
+- Registering a `@tool` function under another name no longer renames it in
+  other registries; nested model fields named `title` stay in tool schemas.
+
+### Added
+
+- `RactoMCPServer.run("streamable-http")` and
+  `get_asgi_app("streamable-http")` (endpoint `/mcp`).
+- `MCPClientConfig(headers=..., timeout=...)`; without `headers` the client could
+  not reach a token-protected `RactoMCPServer`.
+- `to_registry_sync()` on `RactoMCPClient` and `MCPMultiClient`,
+  `MCPToolResult.structured_content`, `MCPAgent(tool_timeout=30)`, `MCPToolError`.
+- Support for MCP SDK 2.x (`mcp>=1.30,<3`).
+- `@server.tool`, `@server.resource("orders://{id}")` and `@server.prompt`; client
+  methods `read_resource`, `list_resources`, `get_prompt` and `list_prompts`.
+- `MCPContext`: tools can see the session, the authenticated user, remembered
+  state and how many calls the caller has made, and can report progress.
+- `auth_tokens={token: user}` and `token_verifier=` for per-user authentication.
+- `idempotency_key=` on `call_tool()`: a retry returns the first result, also on a
+  new connection.
+- `MCPSession`: a persistent connection for sync code and `MCPAgent`.
+- `scripts/sync_version.py`: `_version.py` is the only file to edit for a release.
+- `MCPServerSettings`: timeout, concurrency, rate limit, output cap, error masking
+  and stateless HTTP. `GET /health` on the HTTP transports.
+
+### Changed
+
+- Remote tools called through a registry raise `MCPToolError` when the tool
+  reports an error. They used to return the error text as a normal result.
+- `MCPAgent.arun()` limits each tool call to 30 seconds by default.
+- Dependency caps raised after the full suite passed on the new majors:
+  `huggingface_hub<3`, `pandas<4`, `pypdf<8`, `plotly<8`, `rapidfuzz<5`,
+  `imagehash<6`. `kafka-python` 3 and `pymilvus` 3 stay excluded until they are
+  tested against a live broker and server.
+
+## [0.4.3] - 2026-12-15
+
+Closes the known gaps left after 0.4.2: budget accounting against real usage,
+one unknown-price policy, a shared retry budget, a sliding-window rate
+limiter, a vector index for the semantic cache, row-generator blocking in the
+SQL guard, an Aadhaar type, a hardened core with stability and deprecation
+policies, and supply-chain gates (bandit, pip-audit, strict mypy everywhere,
+coverage gates, SBOMs, Sigstore signatures, build provenance).
+
+### Security
+
+- **SQL guard blocks unbounded row generators.** `generate_series`,
+  `generate_subscripts`, `GENERATE_ARRAY`, ClickHouse `numbers()` /
+  `system.numbers`, `range()` and similar are rejected in the select list and
+  as table functions in `FROM`; string amplifiers (`repeat`, `lpad`, `rpad`,
+  `space`, `replicate`) need a constant length of at most 10,000. Opt in with
+  `SQLAnalystPipeline(allow_set_returning_sql=True)`. The lexical guard blocks
+  the generator names even without sqlglot.
+- **SQL guard accepts SQLAlchemy dialect names.** `ReadOnlySQLGuard.check(sql,
+  dialect="postgresql")` used to make the syntax-tree check fail to parse and
+  silently fall back to the lexical check. (`SQLAnalystPipeline` already
+  converted the name and was not affected.)
+- **Aadhaar Virtual IDs** (16 digits, Verhoeff-checked) are redacted by
+  `PIIRedactor` (`AADHAAR_VID`), and `RactoMailKit` treats Aadhaar numbers as
+  sensitive.
+- The Ollama helpers refuse non-http(s) base URLs before calling `urlopen`.
+- Wheels and sdists exclude `*.bak` / `*.orig` / `*.rej` files.
+
+### Added
+
+- `UnknownPricePolicy` (`"max_known"` default, `"fixed"`, `"reject"`): the one
+  rule for pricing a model missing from the price table, used by the budget
+  estimate, settlement and `record()`. `pricing.price_of()`,
+  `pricing.enforced_cost()`.
+- `SpendBudget`: settles against actual token usage
+  (`settle(res, cost, model=..., usage=...)`), caps in-flight reservations per
+  user (`max_in_flight=16` by default for per-user budgets,
+  `TooManyInFlightError`) and expires unsettled holds (`hold_ttl_seconds=900`).
+  New `held()`, `in_flight()`, `cost_of()`.
+- `ractogateway.identifiers`: `verhoeff_valid`, `verhoeff_check_digit`,
+  `luhn_valid`, `iban_valid`, `is_valid_aadhaar`, `is_valid_aadhaar_vid`,
+  `mask_aadhaar`, and the `Aadhaar` / `AadhaarNumber` Pydantic type (validated,
+  serialised masked unless `context={"reveal_pii": True}`).
+- `RetryBudget` and `FallbackKit(retry_budget=...)`: every retry layer in one
+  request (fallback chain, per-kit `RetryPolicy`, stream retries) draws from
+  one shared budget; `resilience.retry_budget()` context manager.
+- `RedisRateLimiter` sliding-window log (default): `RateLimitConfig(
+  window_seconds=60, algorithm="sliding" | "fixed")`, Redis server time,
+  Redis-Cluster-safe keys.
+- `SemanticCache(index="auto" | "numpy" | "faiss" | "python" | factory)`:
+  per-scope vector index (about 0.2 ms vs 53 ms per lookup at 5,000 × 256).
+- `RactoGatewayDeprecationWarning` and a written versioning and deprecation
+  policy (`docs/guide/versioning.md`).
+- The **hardened core** (`ractogateway._core.CORE_MODULES`): Pydantic-only
+  imports (tested), 85% branch-coverage gate (`scripts/check_core_coverage.py`),
+  public API snapshot (`tests/test_public_api.py`).
+- Tests: provider contract tests against the real OpenAI, Anthropic, Google,
+  Bedrock, Ollama and Hugging Face SDKs over mock transports; hypothesis
+  property / fuzz tests (checksums, redaction, SQL guard, budget and retry
+  budget under concurrency); chaos tests with random provider faults; an
+  exception-policy test. 2,293 tests; core coverage 88.6%, package 76.2%.
+- CI: bandit (medium+), pip-audit (core with no ignores; extras with a
+  reviewed list), strict mypy with no per-module exemptions, a latest-SDK
+  contract job, the core coverage gate.
+- Releases: GitHub build-provenance attestations, CycloneDX SBOMs (core and
+  all extras) and Sigstore signatures attached to each GitHub release.
+- `GOVERNANCE.md`, `MAINTAINERS.md`, `ADOPTERS.md`, `.github/CODEOWNERS`.
+
+### Changed
+
+- `RedisRateLimiter` uses a sliding window by default. Counters live under new
+  keys, so limits start fresh after the upgrade; `algorithm="fixed"` keeps the
+  old behaviour.
+- Telemetry reports the cost of a model with no price as unknown:
+  `SpanRecord.cost_usd` is `None` and the `llm.cost_usd` span attribute and
+  cost metric are omitted (they used to record `0.0`).
+- Provider SDK caps raised after contract tests passed: `openai<4`,
+  `google-genai<4`, `anthropic<3`, `sentence-transformers<7`, `redis<9`,
+  `opencv-python<6`.
+- The six developer kits share client caching, adapter pooling and
+  `embed()` / `aembed()` through `KitPlumbingMixin` and
+  `EmbeddingPipelineMixin` (kit code 2,706 → 2,149 lines).
+- Broad `except Exception` handlers cut from 162 to 104; each remaining one
+  states its reason (ruff `BLE` is enabled).
+- Coverage ratchet raised to 75% (whole package).
+
+### Fixed
+
+- Gemini tool calling: function declarations are wrapped in a `Tool`
+  (`{"function_declarations": [...]}`) as the SDK requires.
+- Ollama and Hugging Face kits no longer pass `native_thinking`,
+  `thinking_budget` or `reasoning_effort` through to the SDK (`TypeError`).
+- Anthropic SDK 2.x: arguments the installed SDK does not accept are sent in
+  `extra_body` instead of raising (`adapters._sdk_compat.fit_to_signature`).
+- Pipelines (`list_classifier`, `sql_analyst`, `video_processor`) now pass
+  strict mypy (they were exempt); `ClassifierResult.as_enum()` and the
+  video transcribers gained correct types.
+
+### Deprecated
+
+- `SpendBudget(unknown_cost_usd=x)` → `SpendBudget(unknown_price=UnknownPricePolicy("fixed", x))`;
+  `SpendBudget(strict_unknown_price=True)` → `SpendBudget(unknown_price="reject")`.
+  Both still work and warn; removal in 0.6.0.
+
+### Not done in this release (needs people, not code)
+
+An independent external security review, a second maintainer, named
+production users and a defect-free period are tracked in `GOVERNANCE.md`.
+
 ## [0.4.2] - 2026-12-13
 
 Fixes every finding of the 0.4.0 deep audit (ids F-xx) except the package split (F-22,
@@ -434,7 +613,9 @@ worker.
 
 ---
 
-[Unreleased]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.3...v0.5.0
+[0.4.3]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.0...v0.4.2
 [0.4.0]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.2.1...v0.3.0

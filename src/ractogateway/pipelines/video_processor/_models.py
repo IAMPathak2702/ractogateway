@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -61,7 +62,7 @@ class TranscriberBackend(str, Enum):
 #:  - str / Path  → local file path, or http/https URL, or YouTube URL
 #:  - bytes       → raw video bytes (written to a temp file internally)
 #:  - list        → pre-extracted frame image paths (skip extraction step)
-VideoInput = str | Path | bytes | list
+VideoInput = str | Path | bytes | list[Any]
 
 
 # ---------------------------------------------------------------------------

@@ -22,7 +22,7 @@ from ractogateway.adapters.base import (
     LLMResponse,
     ToolCallResult,
 )
-from ractogateway.exceptions import RactoGatewayError, _wrap_provider_error
+from ractogateway.exceptions import provider_errors
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.tools.registry import ToolRegistry
 
@@ -203,6 +203,10 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
 
         exchanges, followup = pop_tool_kwargs(kwargs)
         _atts = list(kwargs.pop("attachments", None) or [])
+        # No portable reasoning controls on this API: drop them instead of
+        # passing unknown keywords to the SDK (TypeError).
+        for key in ("native_thinking", "thinking_budget", "reasoning_effort"):
+            kwargs.pop(key, None)
         messages = prompt.to_messages(user_message, attachments=_atts, provider="openai")
         if history:
             messages = [
@@ -251,12 +255,8 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
             max_tokens=max_tokens,
             **kwargs,
         )
-        try:
+        with provider_errors("huggingface"):
             response = client.chat_completion(**request)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "huggingface") from exc
         return self._normalise(response)
 
     async def arun(
@@ -281,10 +281,6 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
             max_tokens=max_tokens,
             **kwargs,
         )
-        try:
+        with provider_errors("huggingface"):
             response = await client.chat_completion(**request)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "huggingface") from exc
         return self._normalise(response)

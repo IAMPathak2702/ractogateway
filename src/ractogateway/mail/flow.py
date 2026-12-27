@@ -162,7 +162,7 @@ class RactoDAG:
                     finished_at=datetime.now(tz=timezone.utc),
                     output=output,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - user operator code: failure recorded as a FAILED task run
                 return TaskRun(
                     task_id=operator.task_id,
                     status="FAILED",

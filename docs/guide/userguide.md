@@ -99,7 +99,7 @@ pip install "ractogateway[google]"
 # Anthropic (Claude models)
 pip install "ractogateway[anthropic]"
 
-# All three providers at once
+# All six providers at once
 pip install "ractogateway[all]"
 
 # RAG (document reading, chunking, embedding, stores)

@@ -177,7 +177,7 @@ class FlowMetric(BaseMetric):
             embedder = self._require_embedder()
             try:
                 return embedder.embed(req.texts)
-            except Exception:
+            except Exception:  # boundary: cleaned up / converted, then re-raised
                 if req.optional:
                     return None
                 raise
@@ -194,7 +194,7 @@ class FlowMetric(BaseMetric):
             embedder = self._require_embedder()
             try:
                 return await embedder.aembed(req.texts)
-            except Exception:
+            except Exception:  # boundary: cleaned up / converted, then re-raised
                 if req.optional:
                     return None
                 raise

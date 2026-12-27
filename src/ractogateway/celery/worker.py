@@ -199,7 +199,7 @@ class RactoCeleryWorker:
                 response = kit.chat(config)
                 # ``raw`` is the provider SDK object: not JSON-serialisable for the broker.
                 return cast("dict[str, Any]", response.model_dump(mode="json", exclude={"raw"}))
-            except Exception as exc:
+            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
                 if not _transient(exc):
                     raise  # auth, bad request, validation: retrying cannot help
                 delay = _backoff_delay(cfg, task_self.request.retries)
@@ -232,7 +232,7 @@ class RactoCeleryWorker:
             try:
                 chunks = rag.ingest(path, **metadata)
                 return [c.model_dump(mode="json") for c in chunks]
-            except Exception as exc:
+            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
                 if not _transient(exc):
                     raise
                 delay = _backoff_delay(cfg, task_self.request.retries)
@@ -408,7 +408,7 @@ class RactoCeleryWorker:
         try:
             value = async_result.get(timeout=timeout_s)
             return TaskResult(task_id=task_id, status=TaskStatus.SUCCESS, result=value)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - Celery re-raises the task's own exception, of any type
             return TaskResult(
                 task_id=task_id,
                 status=TaskStatus.FAILURE,
@@ -448,7 +448,7 @@ class RactoCeleryWorker:
                         result=value,
                     )
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - Celery re-raises the task's own exception, of any type
             # At least one task failed — collect per-task states
             for async_r in group_result.results:
                 results.append(_map_task_result(async_r, async_r.id))

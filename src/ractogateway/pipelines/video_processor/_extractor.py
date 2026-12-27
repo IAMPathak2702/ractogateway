@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import io
 import os
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from ._models import DeduplicationMethod, FrameEntry
 
@@ -21,7 +22,7 @@ from ._models import DeduplicationMethod, FrameEntry
 # ---------------------------------------------------------------------------
 
 
-def _require_cv2():  # type: ignore[return]
+def _require_cv2() -> Any:
     try:
         import cv2
 
@@ -33,7 +34,7 @@ def _require_cv2():  # type: ignore[return]
         ) from exc
 
 
-def _require_imagehash():  # type: ignore[return]
+def _require_imagehash() -> Any:
     try:
         import imagehash
 
@@ -45,7 +46,7 @@ def _require_imagehash():  # type: ignore[return]
         ) from exc
 
 
-def _require_pil():  # type: ignore[return]
+def _require_pil() -> Any:
     try:
         from PIL import Image
 
@@ -57,7 +58,7 @@ def _require_pil():  # type: ignore[return]
         ) from exc
 
 
-def _require_skimage():  # type: ignore[return]
+def _require_skimage() -> Any:
     try:
         from skimage.metrics import structural_similarity
 
@@ -69,7 +70,7 @@ def _require_skimage():  # type: ignore[return]
         ) from exc
 
 
-def _require_numpy():  # type: ignore[return]
+def _require_numpy() -> Any:
     try:
         import numpy as np
 
@@ -168,7 +169,7 @@ def extract_frames(
     n_workers = min(max_process_workers, os.cpu_count() or 1)
     path_str = str(video_path)
 
-    futures_map: dict = {}
+    futures_map: dict[Future[list[tuple[int, float, bytes]]], int] = {}
     with ProcessPoolExecutor(max_workers=n_workers) as pool:
         for idx in range(n_workers):
             fut = pool.submit(
@@ -297,7 +298,7 @@ def _phash_similarity(img_bytes_a: bytes, img_bytes_b: bytes) -> float:
     hash_b = imagehash.phash(img_b)
 
     # pHash produces a 64-bit hash; max hamming distance = 64
-    distance = hash_a - hash_b
+    distance = int(hash_a - hash_b)
     return (1.0 - distance / 64.0) * 100.0
 
 

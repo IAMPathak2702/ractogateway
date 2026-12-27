@@ -1,8 +1,7 @@
 """Spend budgets — stop calling the model once a USD limit is reached.
 
-Every :class:`~ractogateway.adapters.base.LLMResponse` carries ``cost_usd``.
-A :class:`SpendBudget` adds those costs up per user (or globally) over a
-rolling window and refuses further calls once the limit is hit::
+A :class:`SpendBudget` adds up what each user (or everyone together) spent
+over a rolling window and refuses further calls once the limit is hit::
 
     from ractogateway import GuardedKit, SpendBudget
 
@@ -10,21 +9,37 @@ rolling window and refuses further calls once the limit is hit::
     kit = GuardedKit(base_kit, budget=budget)
     kit.chat(config, user_id="alice")     # raises BudgetExceededError past $5
 
-Concurrency
------------
-:class:`~ractogateway.guardrails.GuardedKit` calls :meth:`SpendBudget.reserve`
-before each call: it atomically checks ``spent + held`` against the limit and
-holds the estimate (``max_tokens`` x output price + prompt x input price,
-capped at what is left) while the call is in flight.  :meth:`SpendBudget.settle` then records
-the real cost and releases the hold.  N concurrent callers therefore cannot
-all pass a check that only one of them fits under.
+How a call is charged
+---------------------
+1. **Reserve.**  Before the call :meth:`SpendBudget.reserve` atomically checks
+   ``spent + held`` against the limit and *holds* an upper-bound estimate
+   (prompt x input price + ``max_tokens`` x output price, capped at what is
+   left).  Concurrent callers see each other's holds, so a burst cannot all
+   pass a check that only one of them fits under.
+2. **Settle against actual usage.**  After the call :meth:`SpendBudget.settle`
+   releases the hold and records the cost of the tokens the provider actually
+   reported (``response.usage``), priced from the table.  The estimate is only
+   charged when the provider reported no usage at all.
+3. **Release.**  A call that fails before billing drops its hold
+   (:meth:`SpendBudget.release`).
+
+In-flight limits
+----------------
+Each user may hold at most ``max_in_flight`` reservations at once (default
+16 per user; unlimited for a global budget).  A further call raises
+:class:`TooManyInFlightError` instead of queueing more unpriced work.  A hold
+that is never settled (a crashed worker, an abandoned stream) expires after
+``hold_ttl_seconds`` so it cannot lock a user out forever.
 
 Unknown prices
 --------------
-A model missing from the pricing table has ``cost_usd=None``.  By default the
-budget **fails closed**: it charges ``unknown_cost_usd`` (when set) or the
-reserved estimate, and logs one warning per budget key.  Pass
-``strict_unknown_price=True`` to refuse calls whose price is unknown.
+One :class:`~ractogateway.pricing.UnknownPricePolicy` (``unknown_price=``)
+decides what a call to an unpriced model costs, for the estimate, the settled
+charge and :meth:`SpendBudget.record` alike.  The default ``"max_known"``
+prices the call's real tokens at the highest rates in the table (fail closed);
+``"fixed"`` charges ``unknown_cost_usd`` per call; ``"reject"`` refuses the
+call with :class:`UnknownModelPriceError`.  The older ``unknown_cost_usd=`` /
+``strict_unknown_price=`` arguments map onto this policy.
 
 Multiple workers
 ----------------
@@ -37,19 +52,36 @@ each process, and the shared store bounds the fleet to roughly
 
 from __future__ import annotations
 
+import itertools
 import logging
 import threading
 import time
 from collections import defaultdict, deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Protocol
+from types import EllipsisType
+from typing import Any, Protocol
 
+from ractogateway._deprecation import warn_deprecated
 from ractogateway.exceptions import RactoGatewayError
+from ractogateway.pricing import (
+    ModelPricing,
+    UnknownModelPriceError,
+    UnknownPriceMode,
+    UnknownPricePolicy,
+    enforced_cost,
+)
 
 logger = logging.getLogger(__name__)
 
 #: Holds below this are treated as zero (float rounding).
 _EPSILON_USD = 1e-12
+#: Default per-user cap on concurrent reservations.
+DEFAULT_MAX_IN_FLIGHT = 16
+#: Default lifetime of an unsettled hold, in seconds.
+DEFAULT_HOLD_TTL_SECONDS = 900.0
+
+_reservation_ids = itertools.count(1)
 
 
 class BudgetExceededError(RactoGatewayError):
@@ -60,7 +92,7 @@ class BudgetExceededError(RactoGatewayError):
     user_id:
         Whose budget ran out (``"*"`` for a global budget).
     spent_usd:
-        Spend inside the current window.
+        Spend plus in-flight holds inside the current window.
     limit_usd:
         The configured limit.
     """
@@ -74,16 +106,33 @@ class BudgetExceededError(RactoGatewayError):
         self.limit_usd = limit_usd
 
 
-class UnknownModelPriceError(RactoGatewayError):
-    """The model has no pricing entry and the budget is set to refuse such calls."""
+class TooManyInFlightError(RactoGatewayError):
+    """The caller already has ``max_in_flight`` calls holding budget."""
+
+    def __init__(self, user_id: str, in_flight: int, limit: int) -> None:
+        super().__init__(
+            f"{user_id!r} already has {in_flight} calls in flight (limit {limit}); "
+            "wait for one to finish."
+        )
+        self.user_id = user_id
+        self.in_flight = in_flight
+        self.limit = limit
 
 
 @dataclass
 class Reservation:
-    """An in-flight hold created by :meth:`SpendBudget.reserve`."""
+    """An in-flight hold created by :meth:`SpendBudget.reserve`.
+
+    ``amount_usd`` is what is held (the estimate capped at what was left);
+    ``estimate_usd`` is the uncapped estimate, charged only when the call
+    reports no usage at all.
+    """
 
     key: str
     amount_usd: float
+    estimate_usd: float = 0.0
+    id: int = field(default_factory=lambda: next(_reservation_ids))
+    created_at: float = field(default_factory=time.monotonic)
     settled: bool = field(default=False)
 
 
@@ -123,6 +172,41 @@ class InMemorySpendStore:
             return sum(amount for _, amount in self._events[key])
 
 
+def _legacy_policy(
+    unknown_price: UnknownPricePolicy | UnknownPriceMode | None,
+    unknown_cost_usd: float | None,
+    strict_unknown_price: bool,
+) -> UnknownPricePolicy:
+    """Map the pre-0.4.3 arguments onto one :class:`UnknownPricePolicy`."""
+    if unknown_cost_usd is not None and unknown_cost_usd < 0:
+        raise ValueError("unknown_cost_usd must be >= 0.")
+    legacy = strict_unknown_price or unknown_cost_usd is not None
+    if unknown_price is not None and legacy:
+        raise ValueError(
+            "Pass either unknown_price= or the older unknown_cost_usd= / "
+            "strict_unknown_price=, not both."
+        )
+    if strict_unknown_price:
+        warn_deprecated(
+            "SpendBudget(strict_unknown_price=True)",
+            since="0.4.3",
+            removed_in="0.6.0",
+            alternative='SpendBudget(unknown_price="reject")',
+            stacklevel=4,
+        )
+        return UnknownPricePolicy(mode="reject")
+    if unknown_cost_usd is not None:
+        warn_deprecated(
+            "SpendBudget(unknown_cost_usd=...)",
+            since="0.4.3",
+            removed_in="0.6.0",
+            alternative='SpendBudget(unknown_price=UnknownPricePolicy("fixed", usd))',
+            stacklevel=4,
+        )
+        return UnknownPricePolicy(mode="fixed", fixed_usd=unknown_cost_usd)
+    return UnknownPricePolicy.coerce(unknown_price)
+
+
 class SpendBudget:
     """A USD limit over a rolling time window.
 
@@ -137,12 +221,21 @@ class SpendBudget:
         ``False`` shares one global budget.
     store:
         Optional :class:`SpendStore`; defaults to :class:`InMemorySpendStore`.
+    unknown_price:
+        :class:`~ractogateway.pricing.UnknownPricePolicy` (or its mode string)
+        for models with no price.  Default ``"max_known"``.
+    max_in_flight:
+        Most reservations one key may hold at once.  Default 16 for a
+        per-user budget, unlimited (``None``) for a global one; ``0`` or
+        ``None`` disables the cap.
+    hold_ttl_seconds:
+        An unsettled hold expires after this long (default 15 minutes).
+    price_table:
+        Extra ``{model: ModelPricing}`` entries used when settling.
     unknown_cost_usd:
-        USD charged for a call whose model has no price.  ``None`` charges the
-        reserved estimate instead (fail closed).
+        Older spelling of ``unknown_price=UnknownPricePolicy("fixed", x)``.
     strict_unknown_price:
-        ``True`` makes :class:`~ractogateway.guardrails.GuardedKit` refuse calls
-        to models with no price, raising :class:`UnknownModelPriceError`.
+        Older spelling of ``unknown_price="reject"``.
     """
 
     def __init__(
@@ -152,6 +245,10 @@ class SpendBudget:
         window_seconds: float = 86_400.0,
         per_user: bool = True,
         store: SpendStore | None = None,
+        unknown_price: UnknownPricePolicy | UnknownPriceMode | None = None,
+        max_in_flight: int | EllipsisType | None = ...,
+        hold_ttl_seconds: float = DEFAULT_HOLD_TTL_SECONDS,
+        price_table: Mapping[str, ModelPricing] | None = None,
         unknown_cost_usd: float | None = None,
         strict_unknown_price: bool = False,
     ) -> None:
@@ -159,20 +256,67 @@ class SpendBudget:
             raise ValueError("max_usd must be positive.")
         if window_seconds <= 0:
             raise ValueError("window_seconds must be positive.")
-        if unknown_cost_usd is not None and unknown_cost_usd < 0:
-            raise ValueError("unknown_cost_usd must be >= 0.")
+        if hold_ttl_seconds <= 0:
+            raise ValueError("hold_ttl_seconds must be positive.")
+        if isinstance(max_in_flight, EllipsisType):
+            max_in_flight = DEFAULT_MAX_IN_FLIGHT if per_user else None
+        if max_in_flight is not None and max_in_flight < 0:
+            raise ValueError("max_in_flight must be a non-negative int or None.")
         self.max_usd = max_usd
         self.window_seconds = window_seconds
         self.per_user = per_user
-        self.unknown_cost_usd = unknown_cost_usd
-        self.strict_unknown_price = strict_unknown_price
+        self.unknown_price = _legacy_policy(unknown_price, unknown_cost_usd, strict_unknown_price)
+        self.max_in_flight: int | None = max_in_flight or None
+        self.hold_ttl_seconds = hold_ttl_seconds
+        self.price_table = dict(price_table) if price_table else None
         self._store: SpendStore = store or InMemorySpendStore()
         self._lock = threading.Lock()
-        self._held: dict[str, float] = defaultdict(float)
+        # key -> {reservation id -> Reservation}
+        self._holds: dict[str, dict[int, Reservation]] = defaultdict(dict)
         self._warned_unknown: set[str] = set()
+
+    # -- compatibility views of the policy -------------------------------
+
+    @property
+    def strict_unknown_price(self) -> bool:
+        """``True`` when the policy refuses unknown prices."""
+        return self.unknown_price.mode == "reject"
+
+    @property
+    def unknown_cost_usd(self) -> float | None:
+        """The flat unknown-price charge, when the policy is ``"fixed"``."""
+        return self.unknown_price.fixed_usd if self.unknown_price.mode == "fixed" else None
+
+    # -- holds -------------------------------------------------------------
 
     def _key(self, user_id: str | None) -> str:
         return (user_id or "default") if self.per_user else "*"
+
+    def _live_holds(self, key: str, now: float) -> dict[int, Reservation]:
+        """Holds for *key* after dropping expired ones (caller holds the lock)."""
+        holds = self._holds.get(key)
+        if not holds:
+            return {}
+        cutoff = now - self.hold_ttl_seconds
+        expired = [rid for rid, r in holds.items() if r.created_at < cutoff]
+        for rid in expired:
+            stale = holds.pop(rid)
+            stale.settled = True
+            logger.warning(
+                "SpendBudget: hold of $%.6f for %r expired after %.0fs without being "
+                "settled; released.",
+                stale.amount_usd,
+                key,
+                self.hold_ttl_seconds,
+            )
+        if not holds:
+            self._holds.pop(key, None)
+            return {}
+        return holds
+
+    def _held_locked(self, key: str, now: float) -> float:
+        total = sum(r.amount_usd for r in self._live_holds(key, now).values())
+        return total if total > _EPSILON_USD else 0.0
 
     def spent(self, user_id: str | None = None) -> float:
         """USD recorded inside the current window (in-flight holds excluded)."""
@@ -181,7 +325,12 @@ class SpendBudget:
     def held(self, user_id: str | None = None) -> float:
         """USD currently reserved by in-flight calls."""
         with self._lock:
-            return self._held.get(self._key(user_id), 0.0)
+            return self._held_locked(self._key(user_id), time.monotonic())
+
+    def in_flight(self, user_id: str | None = None) -> int:
+        """Number of reservations currently held."""
+        with self._lock:
+            return len(self._live_holds(self._key(user_id), time.monotonic()))
 
     def remaining(self, user_id: str | None = None) -> float:
         """USD left inside the current window, after in-flight holds (never negative)."""
@@ -191,93 +340,168 @@ class SpendBudget:
         """Raise :class:`BudgetExceededError` when the budget is used up."""
         key = self._key(user_id)
         with self._lock:
-            used = self._store.total(key, self.window_seconds) + self._held.get(key, 0.0)
+            used = self._store.total(key, self.window_seconds) + self._held_locked(
+                key, time.monotonic()
+            )
         if used >= self.max_usd:
             raise BudgetExceededError(key, used, self.max_usd)
 
     def reserve(self, estimate_usd: float, user_id: str | None = None) -> Reservation:
         """Atomically admit a call and hold budget for it while it is in flight.
 
-        A call is admitted while ``spent + held < max_usd``; it then holds
-        ``min(estimate_usd, remaining)``.  Concurrent callers see that hold, so
-        a burst cannot all pass a check that only one of them fits under: the
-        worst case is one call overshooting by its own cost, never N calls.
+        A call is admitted while ``spent + held < max_usd`` and the key holds
+        fewer than ``max_in_flight`` reservations; it then holds
+        ``min(estimate_usd, remaining)``.  The worst case is one call
+        overshooting by its own cost, never N calls.
 
-        Raises :class:`BudgetExceededError` when nothing is left.
+        Raises
+        ------
+        BudgetExceededError
+            Nothing is left in the window.
+        TooManyInFlightError
+            The key already holds ``max_in_flight`` reservations.
         """
         key = self._key(user_id)
         est = max(float(estimate_usd), 0.0)
+        now = time.monotonic()
         with self._lock:
-            used = self._store.total(key, self.window_seconds) + self._held.get(key, 0.0)
+            holds = self._live_holds(key, now)
+            if self.max_in_flight is not None and len(holds) >= self.max_in_flight:
+                raise TooManyInFlightError(key, len(holds), self.max_in_flight)
+            used = self._store.total(key, self.window_seconds) + sum(
+                r.amount_usd for r in holds.values()
+            )
             if used >= self.max_usd:
                 raise BudgetExceededError(key, used, self.max_usd)
-            hold = min(est, self.max_usd - used)
-            self._held[key] += hold
-        return Reservation(key=key, amount_usd=hold)
+            reservation = Reservation(
+                key=key, amount_usd=min(est, self.max_usd - used), estimate_usd=est, created_at=now
+            )
+            self._holds[key][reservation.id] = reservation
+        return reservation
 
-    def _release(self, reservation: Reservation) -> None:
-        held = self._held.get(reservation.key, 0.0) - reservation.amount_usd
-        if held <= _EPSILON_USD:
-            self._held.pop(reservation.key, None)
-        else:
-            self._held[reservation.key] = held
+    def _drop_hold(self, reservation: Reservation) -> None:
+        holds = self._holds.get(reservation.key)
+        if holds is not None:
+            holds.pop(reservation.id, None)
+            if not holds:
+                self._holds.pop(reservation.key, None)
 
-    def settle(self, reservation: Reservation, actual_usd: float | None) -> None:
-        """Release the hold and record the real cost of the call.
+    # -- charging ------------------------------------------------------------
 
-        ``actual_usd=None`` (unknown price) is charged ``unknown_cost_usd``
-        when configured, otherwise the reserved estimate (fail closed).
+    def _warn_unknown(self, key: str, charge: float) -> None:
+        if key in self._warned_unknown:
+            return
+        self._warned_unknown.add(key)
+        logger.warning(
+            "SpendBudget: model has no price; the %r unknown-price policy charged $%.6f "
+            "for %r. Add the model with price_table= or RACTOGATEWAY_PRICE_TABLE.",
+            self.unknown_price.mode,
+            charge,
+            key,
+        )
+
+    def cost_of(
+        self,
+        actual_usd: float | None,
+        *,
+        model: str | None = None,
+        usage: Mapping[str, Any] | None = None,
+        fallback: float = 0.0,
+        key: str = "default",
+    ) -> float:
+        """USD to charge for one call (the single place the policy is applied).
+
+        * ``actual_usd`` known: that value.
+        * Otherwise, token ``usage`` known: the table price of those tokens, or
+          the unknown-price policy applied to them.
+        * Otherwise: ``fixed_usd`` for a ``"fixed"`` policy, else *fallback*
+          (the reserved estimate when settling).
+        """
+        if actual_usd is not None:
+            return max(float(actual_usd), 0.0)
+        policy = self.unknown_price
+        if policy.mode == "reject":
+            # The call already happened (it was priced at reserve time or the
+            # caller bypassed the check): charge what we can measure.
+            policy = UnknownPricePolicy()
+        charge = enforced_cost(model, usage, policy, self.price_table)
+        if charge is None:
+            charge = policy.fixed_usd if policy.mode == "fixed" else fallback
+        self._warn_unknown(key, charge)
+        return max(charge, 0.0)
+
+    def settle(
+        self,
+        reservation: Reservation,
+        actual_usd: float | None = None,
+        *,
+        model: str | None = None,
+        usage: Mapping[str, Any] | None = None,
+    ) -> float:
+        """Release the hold and record what the call really cost.
+
+        Pass the response's ``cost_usd`` and, so unknown prices can be settled
+        from real tokens, its ``model`` and ``usage``.  When the call reported
+        no usage at all the uncapped estimate is charged (fail closed).
+
+        Returns the USD recorded.
         """
         if reservation.settled:
-            return
-        cost = self._resolve_cost(actual_usd, reservation.key, fallback=reservation.amount_usd)
+            return 0.0
+        cost = self.cost_of(
+            actual_usd,
+            model=model,
+            usage=usage,
+            fallback=reservation.estimate_usd or reservation.amount_usd,
+            key=reservation.key,
+        )
         with self._lock:
+            if reservation.settled:
+                return 0.0
             reservation.settled = True
-            self._release(reservation)
+            self._drop_hold(reservation)
             if cost > 0:
                 self._store.add(reservation.key, cost, self.window_seconds)
+        return cost
 
     def release(self, reservation: Reservation) -> None:
         """Drop a hold without recording spend (the call failed before billing)."""
-        if reservation.settled:
-            return
         with self._lock:
+            if reservation.settled:
+                return
             reservation.settled = True
-            self._release(reservation)
+            self._drop_hold(reservation)
 
-    def _resolve_cost(self, cost_usd: float | None, key: str, *, fallback: float) -> float:
-        if cost_usd is not None:
-            return max(float(cost_usd), 0.0)
-        charge = self.unknown_cost_usd if self.unknown_cost_usd is not None else fallback
-        if key not in self._warned_unknown:
-            self._warned_unknown.add(key)
-            logger.warning(
-                "SpendBudget: response has no price (model missing from the pricing "
-                "table); charging $%.6f for %r. Add the model with price_table= or set "
-                "unknown_cost_usd=.",
-                charge,
-                key,
-            )
-        return charge
+    def record(
+        self,
+        cost_usd: float | None,
+        user_id: str | None = None,
+        *,
+        model: str | None = None,
+        usage: Mapping[str, Any] | None = None,
+    ) -> float:
+        """Add one call's cost without a reservation.
 
-    def record(self, cost_usd: float | None, user_id: str | None = None) -> None:
-        """Add one call's cost.
-
-        ``None`` (unknown model price) is charged ``unknown_cost_usd`` when set;
-        otherwise nothing is recorded and a warning is logged once per key.
-        Prefer :meth:`reserve` / :meth:`settle`, which fail closed.
+        Unknown costs follow the same policy as :meth:`settle`; with no usage
+        to price, only a ``"fixed"`` policy charges anything.  Prefer
+        :meth:`reserve` / :meth:`settle`.  Returns the USD recorded.
         """
         key = self._key(user_id)
-        cost = self._resolve_cost(cost_usd, key, fallback=0.0)
+        cost = self.cost_of(cost_usd, model=model, usage=usage, fallback=0.0, key=key)
         if cost > 0:
             self._store.add(key, cost, self.window_seconds)
+        return cost
 
 
 __all__ = [
+    "DEFAULT_HOLD_TTL_SECONDS",
+    "DEFAULT_MAX_IN_FLIGHT",
     "BudgetExceededError",
     "InMemorySpendStore",
     "Reservation",
     "SpendBudget",
     "SpendStore",
+    "TooManyInFlightError",
     "UnknownModelPriceError",
+    "UnknownPricePolicy",
 ]

@@ -178,7 +178,7 @@ class SQLAnalystResult(BaseModel):
             Excel sheet name (default: ``"Results"``).
         """
         try:
-            import pandas as pd  # noqa: PLC0415
+            import pandas as pd
         except ImportError as exc:
             raise ImportError(
                 "pandas is required for to_excel(). "

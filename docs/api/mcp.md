@@ -16,6 +16,24 @@
    :show-inheritance:
 ```
 
+## Context and settings
+
+```{eval-rst}
+.. autoclass:: ractogateway.mcp.MCPContext
+   :members:
+
+.. autoclass:: ractogateway.mcp.MCPServerSettings
+   :members:
+```
+
+## Persistent session
+
+```{eval-rst}
+.. automodule:: ractogateway.mcp.session
+   :members:
+   :show-inheritance:
+```
+
 ## Client
 
 ```{eval-rst}

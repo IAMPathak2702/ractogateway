@@ -1,19 +1,19 @@
 # RactoGateway
 > Unified Python SDK for OpenAI, Claude, Gemini, Amazon Bedrock, Ollama and Hugging Face:
 > chat, structured outputs, tools, streaming, embeddings, RAG, AI agents and production
-> caching, routing and observability. Current version: 0.4.0.
+> caching, routing and observability. Current version: 0.5.0.
 >
 > Every page below is also available as Markdown at the same path with `.md`.
-> Last updated: 2026-11-30
 
 ## Canonical Documentation
 
 - https://ractogateway.readthedocs.io/llms-full.txt : The complete docs in one file (agent guide, API summary, every page). Regenerated on every docs build.
-- https://ractogateway.readthedocs.io/agents.md : Correct usage patterns and common mistakes, for coding assistants (also shipped as `ractogateway/AGENTS.md`).
+- https://ractogateway.readthedocs.io/en/latest/agents.md : Correct usage patterns and common mistakes, for coding assistants (also shipped as `ractogateway/AGENTS.md`).
 
 - https://ractogateway.readthedocs.io/en/latest/index.md : Docs homepage and architecture overview.
 - https://ractogateway.readthedocs.io/en/latest/installation.md : Installation and extras.
 - https://ractogateway.readthedocs.io/en/latest/quickstart.md : Fastest end-to-end start.
+- https://ractogateway.readthedocs.io/en/latest/guide/whats_new_0_5_0.md : What changed in 0.5.0 and how to upgrade.
 
 ## Core Guides
 
@@ -35,7 +35,7 @@
 - https://ractogateway.readthedocs.io/en/latest/guide/redis.md : Distributed cache/memory/rate limit.
 - https://ractogateway.readthedocs.io/en/latest/guide/celery.md : Background jobs and retries.
 - https://ractogateway.readthedocs.io/en/latest/guide/kafka.md : Event-driven integration.
-- https://ractogateway.readthedocs.io/en/latest/guide/mcp.md : MCP server/client integration.
+- https://ractogateway.readthedocs.io/en/latest/guide/mcp.md : MCP server (tools, resources, prompts, caller memory, run-once calls, limits), client, persistent session and agent.
 - https://ractogateway.readthedocs.io/en/latest/guide/security.md : Security protections and 0.3.0 breaking defaults.
 
 ## API Reference

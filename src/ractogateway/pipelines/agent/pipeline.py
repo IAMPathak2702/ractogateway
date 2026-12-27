@@ -47,6 +47,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from ractogateway.exceptions import RactoGatewayError
+
 from ._checkpoint import CheckpointStore, validate_run_id
 from ._executor import (
     FINISH_TOOL,
@@ -271,7 +273,7 @@ def _coerce_response_format(
         if m:
             raw = m.group(0)
         return model_class.model_validate(json.loads(raw))
-    except Exception:
+    except (ValueError, RactoGatewayError):  # bad JSON / validation / LLM call failed
         return None
 
 
@@ -306,7 +308,7 @@ async def _acoerce_response_format(
         if m:
             raw = m.group(0)
         return model_class.model_validate(json.loads(raw))
-    except Exception:
+    except (ValueError, RactoGatewayError):  # bad JSON / validation / LLM call failed
         return None
 
 
@@ -531,7 +533,7 @@ class AgentPipeline:
                 result = self._run_loop(goal, steps_cap, uid, session_id, response_format, run_id)
                 self._finish_checkpoint(run_id, result)
                 return result
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - safe_mode contract: every failure becomes result.error
                 return AgentResult(
                     goal=goal,
                     stop_reason=StopReason.ERROR,
@@ -581,7 +583,7 @@ class AgentPipeline:
                 )
                 self._finish_checkpoint(run_id, result)
                 return result
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - safe_mode contract: every failure becomes result.error
                 return AgentResult(
                     goal=goal,
                     stop_reason=StopReason.ERROR,

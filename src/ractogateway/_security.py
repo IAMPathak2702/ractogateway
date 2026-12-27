@@ -181,7 +181,7 @@ def safe_http_download(
                         fh.write(chunk)
             finally:
                 response.close()
-    except BaseException:
+    except BaseException:  # boundary: cleaned up / converted, then re-raised
         dest.unlink(missing_ok=True)
         raise
     return dest

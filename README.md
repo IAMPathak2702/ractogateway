@@ -11,6 +11,31 @@ RactoGateway is a unified AI SDK that gives you a single, clean interface to Ope
 
 ---
 
+## What's New in 0.5.0
+
+The MCP release, tested end to end against real servers on MCP SDK 1.x and 2.x.
+
+- **Every transport works**: `streamable-http` client and server, auth headers, timeouts, clean connection errors.
+- **Servers remember callers**: `MCPContext` gives tools the session, user, stored state and call count; `MCPSession` keeps one connection open.
+- **Requests run once**: resent requests return the first result; `idempotency_key=` makes retries safe.
+- **Decorators**: `@server.tool`, `@server.resource`, `@server.prompt`.
+- **Production settings**: per-user tokens, rate limits, timeouts, concurrency caps, `/health`, stateless mode.
+
+Upgrading from 0.4.3? Read [docs/guide/whats_new_0_5_0.md](docs/guide/whats_new_0_5_0.md).
+
+## What's New in 0.4.3
+
+A hardening release that closes the known gaps.
+
+- **Budgets settle against real usage** with one `UnknownPricePolicy` for unpriced models, a per-user in-flight cap (`TooManyInFlightError`) and hold expiry.
+- **One retry budget per request** shared by `FallbackKit`, each kit's `RetryPolicy` and stream retries (`retry_budget=`).
+- **Sliding-window `RedisRateLimiter`** (no minute-boundary bursts) and a **vector index for `SemanticCache`** (0.2 ms vs 53 ms per lookup at 5,000 entries).
+- **SQL guard blocks row generators** (`generate_series`, `numbers()`, `repeat('x', 1e9)` ...); **`AadhaarNumber`** Pydantic type and Aadhaar VID redaction.
+- **Hardened core**: Pydantic-only, 88.6% branch coverage (gate 85%; whole package 76.2%), public-API snapshot, strict mypy with no exemptions, bandit and pip-audit in CI, provider contract tests against the real SDKs, property and chaos tests. [Versioning and deprecation policy](docs/guide/versioning.md).
+- **Verifiable releases**: Sigstore signatures, GitHub build provenance and CycloneDX SBOMs on every release.
+
+Upgrading from 0.4.2? Read [docs/guide/whats_new_0_4_3.md](docs/guide/whats_new_0_4_3.md).
+
 ## What's New in 0.4.2
 
 A stability and safety release: the library now does what the docs always said.
@@ -55,6 +80,8 @@ Full details: [CHANGELOG.md](CHANGELOG.md).
 
 ## Table of Contents
 
+- [What's New in 0.5.0](#whats-new-in-050)
+- [What's New in 0.4.3](#whats-new-in-043)
 - [What's New in 0.4.2](#whats-new-in-042)
 - [What's New in 0.4.0](#whats-new-in-040)
 - [What's New in 0.3.0](#whats-new-in-030)
@@ -253,8 +280,8 @@ pip install ractogateway[rag-pgvector]  # PostgreSQL pgvector
 pip install ractogateway[rag-voyage]    # Voyage AI embeddings
 
 # MCP extras
-pip install ractogateway[mcp]           # MCP core (stdio + SSE client)
-pip install ractogateway[mcp-sse]       # MCP SSE server (Starlette + Uvicorn)
+pip install ractogateway[mcp]           # MCP core (stdio server, all clients)
+pip install ractogateway[mcp-sse]       # MCP HTTP server (Starlette + Uvicorn)
 
 # Gateway server (0.4.0): ractogateway serve
 pip install ractogateway[server]        # OpenAI-compatible HTTP proxy (Starlette + Uvicorn)
@@ -3401,7 +3428,7 @@ src/ractogateway/
 ├── redis/                               # Redis Infrastructure (pip install ractogateway[redis])
 │   ├── _models.py                       #   RateLimitConfig, ChatMemoryConfig
 │   ├── exact_cache.py                   #   RedisExactCache (drop-in for ExactMatchCache)
-│   ├── rate_limiter.py                  #   RedisRateLimiter (fleet-wide fixed-window, atomic Lua)
+│   ├── rate_limiter.py                  #   RedisRateLimiter (fleet-wide sliding window, atomic Lua)
 │   └── chat_memory.py                   #   RedisChatMemory (sliding-window conversation history)
 │
 ├── celery/                              # Celery Task Queue (pip install ractogateway[celery])
@@ -3437,13 +3464,16 @@ RactoGateway includes first-class MCP support for serving tools, consuming remot
 
 | Component | What it does |
 | --- | --- |
-| `RactoMCPServer` | Exposes a `ToolRegistry` as an MCP server (`stdio` or `sse`). |
+| `RactoMCPServer` | Exposes a `ToolRegistry` as an MCP server (`stdio`, `streamable-http` or `sse`). |
 | `RactoMCPClient` | Connects to one MCP server and calls tools. |
 | `MCPMultiClient` | Connects to multiple MCP servers and merges tools. |
+| `MCPSession` | Keeps one connection open, so the server remembers the caller. |
+| `MCPContext` | Injected into tools: session, user, memory, call count, progress. |
+| `MCPServerSettings` | Timeout, concurrency, rate limit, error masking, stateless mode. |
 | `MCPAgent` | Runs `LLM -> tool -> continue` loops automatically. |
-| `MCPClientConfig` | Transport config (`stdio`, `sse`, `streamable-http`). |
+| `MCPClientConfig` | Transport config (`stdio`, `sse`, `streamable-http`), HTTP `headers`, `timeout`. |
 | `MCPServerConfig` | Server metadata (`name`, `description`, `version`). |
-| `MCPToolResult` | Normalized tool result (`content`, `is_error`). |
+| `MCPToolResult` | Normalized tool result (`content`, `is_error`, `structured_content`). |
 
 ### 1) Build an MCP server (stdio)
 
@@ -3502,8 +3532,6 @@ False
 ### 3) Convert MCP tools to `ToolRegistry` and use with any kit
 
 ```python
-import asyncio
-
 from ractogateway import openai_developer_kit as gpt
 from ractogateway.mcp import MCPClientConfig, RactoMCPClient
 
@@ -3513,17 +3541,17 @@ config = MCPClientConfig(
     args=["-m", "my_package.weather_server"],
 )
 
-async def load_registry():
-    async with RactoMCPClient(config) as client:
-        return await client.to_registry()
-
-registry = asyncio.run(load_registry())
+registry = RactoMCPClient(config).to_registry_sync()
+# In async code:
+#     async with RactoMCPClient(config) as client:
+#         registry = await client.to_registry()
 
 kit = gpt.Chat(model="gpt-4o")
 response = kit.chat(
     gpt.ChatConfig(
         user_message="What is weather in Tokyo?",
         tools=registry,
+        auto_execute_tools=True,  # run the MCP tools and continue to a final answer
     )
 )
 print(response.content)
@@ -3603,9 +3631,10 @@ What is 45 + 55?
 45 + 55 = 100.
 ```
 
-### SSE server mode
+### HTTP server mode (streamable HTTP or SSE)
 
-If you want to host your MCP server over HTTP/SSE:
+`streamable-http` is the current MCP HTTP transport; `sse` is the older one.
+A bind other than `127.0.0.1` needs a token:
 
 ```python
 from ractogateway import ToolRegistry
@@ -3618,15 +3647,29 @@ def ping() -> str:
     return "pong"
 
 server = RactoMCPServer.from_registry(registry, name="network-tools")
-server.run(transport="sse", host="0.0.0.0", port=8000)
+server.run(transport="streamable-http", host="0.0.0.0", port=8000, auth_token="change-me")
 ```
 
-SSE endpoint: `http://localhost:8000/sse`
+Endpoints: `http://localhost:8000/mcp` (`streamable-http`) or `http://localhost:8000/sse` (`sse`).
+
+```python
+from ractogateway.mcp import MCPClientConfig
+
+config = MCPClientConfig(
+    transport="streamable-http",
+    url="http://localhost:8000/mcp",
+    headers={"Authorization": "Bearer change-me"},
+    timeout=30,
+)
+```
 
 ### Important notes
 
 - Use `pip install ractogateway[mcp]` for MCP core support.
-- Use `pip install ractogateway[mcp-sse]` when running SSE server transport.
+- Use `pip install ractogateway[mcp-sse]` when running an HTTP server transport.
+- MCP SDK 1.x (1.30+) and 2.x are both supported.
+- `@server.tool`, `@server.resource` and `@server.prompt`, user memory, run-once calls and production settings: see the [MCP guide](docs/guide/mcp.md).
+- stdio servers receive only a safe subset of your environment. Pass the keys a server needs with `env={...}`.
 - Sync helpers (`*_sync`) should not be called inside a running event loop.
 
 ---
@@ -3740,7 +3783,9 @@ print(f"Tokens remaining this minute: {remaining}")
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `max_tokens_per_minute` | `int` | `10_000` | Maximum LLM tokens a single user may consume per minute |
+| `max_tokens_per_minute` | `int` | `10_000` | Maximum LLM tokens a single user may consume per window |
+| `window_seconds` | `float` | `60` | Window length (0.4.3) |
+| `algorithm` | `"sliding" \| "fixed"` | `"sliding"` | Sliding log over the last `window_seconds` (0.4.3 default) or the old per-clock-minute counter |
 | `key_prefix` | `str` | `"ractogateway:ratelimit"` | Redis key namespace |
 
 **Methods:**

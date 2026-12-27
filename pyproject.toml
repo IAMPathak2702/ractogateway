@@ -118,17 +118,17 @@ dependencies = [
 
 [project.optional-dependencies]
 # ── LLM providers ────────────────────────────────────────────────────────────
-openai = ["openai>=1.0,<3.0"]
-google = ["google-genai>=1.0,<2.0"]
-anthropic = ["anthropic>=0.80,<2.0"]
+openai = ["openai>=1.0,<4.0"]
+google = ["google-genai>=1.0,<4.0"]
+anthropic = ["anthropic>=0.80,<3.0"]
 # Amazon Bedrock (Converse API — Nova, Claude, Llama, Mistral, Cohere, DeepSeek, ...)
 bedrock = ["boto3>=1.38,<2.0"]
 # Local / self-hosted model inference
 ollama = ["ollama>=0.3,<1.0"]
-huggingface = ["huggingface_hub>=0.23,<2.0"]
+huggingface = ["huggingface_hub>=0.23,<3.0"]
 # Privacy-first local LLM — runs on your laptop, zero data egress
-local-llamacpp = ["llama-cpp-python>=0.2,<1.0", "huggingface_hub>=0.23,<2.0"]
-local-llamacpp-gpu = ["llama-cpp-python>=0.2,<1.0", "huggingface_hub>=0.23,<2.0"]
+local-llamacpp = ["llama-cpp-python>=0.2,<1.0", "huggingface_hub>=0.23,<3.0"]
+local-llamacpp-gpu = ["llama-cpp-python>=0.2,<1.0", "huggingface_hub>=0.23,<3.0"]
 local = ["ractogateway[ollama]", "ractogateway[local-llamacpp]"]
 all = [
     "ractogateway[openai]",
@@ -163,7 +163,7 @@ rag-ocr-azure     = [
 ]
 
 # ── RAG file readers (each optional) ─────────────────────────────────────────
-rag-pdf     = ["pypdf>=6.21.4,<7.0"]
+rag-pdf     = ["pypdf>=6.21.4,<8.0"]
 rag-word    = ["python-docx>=1.1,<2.0"]
 rag-excel   = ["openpyxl>=3.1,<4.0"]
 rag-image   = ["pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'"]
@@ -212,10 +212,10 @@ rag-all = [
 ]
 
 # ── MCP (Model Context Protocol) ─────────────────────────────────────────────
-# Core: stdio + SSE client transport.
-mcp     = ["mcp>=1.30,<2.0"]
-# Server SSE transport: requires starlette ASGI framework + uvicorn web server.
-mcp-sse = ["mcp>=1.30,<2.0", "starlette>=1.3.1,<2.0", "uvicorn>=0.32,<1.0"]
+# Core: stdio server and every client transport. SDK 1.x and 2.x are both supported.
+mcp     = ["mcp>=1.30,<3.0"]
+# HTTP server transports (SSE, streamable HTTP): require starlette ASGI framework + uvicorn web server.
+mcp-sse = ["mcp>=1.30,<3.0", "starlette>=1.3.1,<2.0", "uvicorn>=0.32,<1.0"]
 
 # ── OpenAI-compatible gateway server (`ractogateway serve`) ─────────────────
 server = ["starlette>=1.3.1,<2.0", "uvicorn>=0.32,<1.0"]
@@ -227,8 +227,8 @@ cache = ["tiktoken>=0.7,<1.0"]
 
 # ── Multilingual embedders (optional) ────────────────────────────────────────
 # Local Hugging Face models — downloaded once, run fully offline afterwards.
-rag-local-embed = ["sentence-transformers>=3.0,<6.0"]
-rag-hf-embed = ["transformers>=4.41,<6.0", "torch>=2.1", "huggingface_hub>=0.23,<2.0"]
+rag-local-embed = ["sentence-transformers>=3.0,<7.0"]
+rag-hf-embed = ["transformers>=4.41,<6.0", "torch>=2.1", "huggingface_hub>=0.23,<3.0"]
 rag-fastembed = ["fastembed>=0.4,<1.0"]
 # Production APIs (OpenAI / Google / Voyage / Bedrock / Ollama reuse existing extras)
 rag-cohere = ["cohere>=5.5,<6.0"]
@@ -244,7 +244,7 @@ rag-embed-all = [
 # ── Evaluation (optional) ────────────────────────────────────────────────────
 # Core metrics are dependency-free. These speed up fuzzy matching, read YAML golden
 # sets and enable embedding-based metrics / embedding sanity checks.
-evaluation = ["rapidfuzz>=3.0,<4.0", "pyyaml>=6.0,<7.0", "numpy>=1.24,<3.0"]
+evaluation = ["rapidfuzz>=3.0,<5.0", "pyyaml>=6.0,<7.0", "numpy>=1.24,<3.0"]
 
 # ── RactoSearch (optional) ───────────────────────────────────────────────────
 # Embedded Meilisearch-style search: typo-tolerant full-text, filters, facets,
@@ -256,7 +256,7 @@ search = ["pyroaring>=1.0,<2.0", "numpy>=1.24,<3.0"]
 # ── Redis infrastructure (optional) ───────────────────────────────────────────
 # Distributed exact-match cache, token-bucket rate limiter, and sliding-window
 # chat memory — all backed by a shared Redis instance.
-redis = ["redis>=5.0,<6.0"]
+redis = ["redis>=5.0,<9.0"]
 
 # ── Celery task queue (optional) ──────────────────────────────────────────────
 # Background document ingestion, never-fail LLM retries, parallel batch inference.
@@ -296,11 +296,11 @@ observability = [
 # pip install ractogateway[pipelines-agent-http]           — AgentPipeline + http_get tool
 # pip install ractogateway[pipelines]                      — all pipelines bundled
 mail = []
-pipelines-sql = ["sqlalchemy>=2.0,<3.0", "pandas>=2.0,<3.0", "sqlglot>=25.0,<31.0"]
+pipelines-sql = ["sqlalchemy>=2.0,<3.0", "pandas>=2.0,<4.0", "sqlglot>=25.0,<31.0"]
 pipelines-sql-viz = [
     "sqlalchemy>=2.0,<3.0",
-    "pandas>=2.0,<3.0",
-    "plotly>=5.0,<7.0",
+    "pandas>=2.0,<4.0",
+    "plotly>=5.0,<8.0",
     "sqlglot>=25.0,<31.0",
 ]
 pipelines-sql-polars = ["sqlalchemy>=2.0,<3.0", "polars>=0.20,<2.0", "sqlglot>=25.0,<31.0"]
@@ -311,8 +311,8 @@ pipelines-agent = []
 pipelines-agent-http = ["httpx>=0.27,<1.0"]
 # Video Processor — frame extraction, dedup, audio extraction, vision analysis
 pipelines-video = [
-    "opencv-python>=4.8,<5.0",
-    "imagehash>=4.3,<5.0",
+    "opencv-python>=4.8,<6.0",
+    "imagehash>=4.3,<6.0",
     "pillow>=13.0,<14.0; python_version >= '3.11'", "pillow>=12.3,<13.0; python_version < '3.11'",
     "ffmpeg-python>=0.2,<1.0",
     "scikit-image>=0.22,<2.0",
@@ -345,6 +345,7 @@ dev = [
     "ractogateway[celery]",
     "ractogateway[kafka]",
     "ractogateway[mcp]",
+    "ractogateway[mcp-sse]",
     "ractogateway[observability]",
     "ractogateway[pipelines-sql-viz]",
     "pytest>=9.0.3",
@@ -353,9 +354,15 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "pre-commit>=4.0",
+    # property / fuzz / chaos tests and the Redis limiter tests
+    "hypothesis>=6.100",
+    "fakeredis[lua]>=2.26",
+    # security gates (CI runs the same commands)
+    "bandit>=1.8",
+    "pip-audit>=2.7",
     # local-model extras for development
     "ollama>=0.3,<1.0",
-    "huggingface_hub>=0.23,<2.0",
+    "huggingface_hub>=0.23,<3.0",
 ]
 # Sphinx docs (Read the Docs installs this extra). docs/conf.py needs Sphinx 8+
 # (RemovedInSphinx10Warning); tested with Sphinx 9.0 / typehints 3.6 / MyST 5.0.
@@ -382,6 +389,7 @@ path = "src/ractogateway/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ractogateway"]
+exclude = ["*.bak", "*.orig", "*.rej"]
 
 [tool.hatch.build.targets.sdist]
 include = [
@@ -393,7 +401,9 @@ include = [
     "CONTRIBUTING.md",
     "LICENSE",
     "pyproject.toml",
+    "scripts",
 ]
+exclude = ["*.bak", "*.orig", "*.rej"]
 
 [tool.ruff]
 target-version = "py310"
@@ -418,6 +428,7 @@ select = [
     "C4",   # flake8-comprehensions
     "PTH",  # flake8-use-pathlib
     "PL",   # pylint
+    "BLE",  # blind except: every broad catch needs a "# noqa: BLE001 - reason"
 ]
 ignore = [
     "S101",    # assert used in tests is fine
@@ -435,7 +446,7 @@ ignore = [
 known-first-party = ["ractogateway"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S101", "PLR2004"]
+"tests/**/*.py" = ["S101", "PLR2004", "S311", "S608"]  # seeded RNGs and SQL fuzz strings are test data
 # Command dispatchers / request translators: one branch per command or field.
 "src/ractogateway/cli.py" = ["PLR0911"]
 "src/ractogateway/factory.py" = ["PLR0911", "PLR0912"]
@@ -464,10 +475,10 @@ known-first-party = ["ractogateway"]
 "src/ractogateway/adapters/huggingface_kit.py" = ["PLC0415"]
 # Redis: 5-param signatures mirror ExactMatchCache; SCAN-based clear is intentional
 "src/ractogateway/redis/exact_cache.py" = ["PLR0913"]
-# Celery: worker registers dynamic tasks via closures; BLE001 for broad except in wait()
-"src/ractogateway/celery/worker.py" = ["PLR0913", "BLE001"]
+# Celery: worker registers dynamic tasks via closures
+"src/ractogateway/celery/worker.py" = ["PLR0913"]
 # MCP: agentic loop branches; SLF001 for intentional private-attr access within package
-"src/ractogateway/mcp/agent.py" = ["PLR0912", "BLE001"]
+"src/ractogateway/mcp/agent.py" = ["PLR0912"]
 "src/ractogateway/mcp/multi_client.py" = ["PLR0912"]
 "src/ractogateway/mcp/client.py" = ["SLF001"]
 "src/ractogateway/mcp/server.py" = ["SLF001"]
@@ -490,83 +501,30 @@ known-first-party = ["ractogateway"]
 "src/ractogateway/ractosearch/index.py" = ["PLR2004"]
 # Package __init__ collects a large TYPE_CHECKING import surface for re-exports.
 "src/ractogateway/__init__.py" = ["I001"]
-# Prebuilt pipelines are currently under active development.
-"src/ractogateway/pipelines/list_classifier/pipeline.py" = [
-    "B905",
-    "C408",
-    "E501",
-    "F401",
-    "PLR0912",
-    "PLR0915",
-    "RUF001",
-    "RUF002",
-    "RUF100",
-    "S110",
-    "SIM105",
-    "UP037",
-]
+# Prebuilt pipelines: long prompt strings and branchy dispatchers.
+"src/ractogateway/pipelines/list_classifier/pipeline.py" = ["E501", "PLR0912", "PLR0915", "RUF001", "RUF002"]
 # Telemetry tests use local inline imports and runtime-only symbols by design.
 "tests/test_telemetry.py" = ["E501", "F821", "I001", "UP037"]
 # Sphinx config and SQL pipeline internals are WIP and intentionally permissive.
 "docs/conf.py" = ["I001"]
-"src/ractogateway/pipelines/sql_analyst/_models.py" = ["RUF100"]
-"src/ractogateway/pipelines/sql_analyst/_schema.py" = [
-    "E501",
-    "PLR0911",
-    "PLR0912",
-    "PLR0915",
-    "RUF100",
-    "S110",
-    "S608",
-]
-"src/ractogateway/pipelines/sql_analyst/_viz.py" = [
-    "I001",
-    "PLR0911",
-    "PLR2004",
-    "RUF100",
-]
-"src/ractogateway/pipelines/sql_analyst/pipeline.py" = [
-    "B905",
-    "E501",
-    "RUF100",
-    "S110",
-]
+"src/ractogateway/pipelines/sql_analyst/_schema.py" = ["E501", "PLR0911", "PLR0912", "PLR0915", "S608"]
+"src/ractogateway/pipelines/sql_analyst/_viz.py" = ["PLR0911", "PLR2004"]
+"src/ractogateway/pipelines/sql_analyst/pipeline.py" = ["E501"]
 # Video Processor pipeline — complex async/sync concurrency + many-branch dispatch
 "src/ractogateway/pipelines/video_processor/pipeline.py" = [
-    "B905",
     "E501",
     "PLR0911",
     "PLR0912",
     "PLR0915",
     "PLR2004",
-    "RUF100",
 ]
-"src/ractogateway/pipelines/video_processor/_extractor.py" = [
-    "E501",
-    "PLR0912",
-    "PLR0915",
-    "S603",
-]
-"src/ractogateway/pipelines/video_processor/_transcriber.py" = [
-    "E501",
-    "PLR0911",
-    "PLR0912",
-    "RUF100",
-    "S110",
-]
-"src/ractogateway/pipelines/video_processor/_analyzer.py" = [
-    "E501",
-    "PLR0912",
-    "RUF100",
-    "S110",
-    "S112",
-]
-"src/ractogateway/pipelines/video_processor/_summarizer.py" = ["E501", "RUF100"]
-"src/ractogateway/pipelines/video_processor/_rag.py" = ["E501", "S110"]
+"src/ractogateway/pipelines/video_processor/_extractor.py" = ["E501", "PLR0912", "PLR0915", "S603"]
+"src/ractogateway/pipelines/video_processor/_transcriber.py" = ["E501", "PLR0911", "PLR0912"]
+"src/ractogateway/pipelines/video_processor/_analyzer.py" = ["E501", "PLR0912"]
+"src/ractogateway/pipelines/video_processor/_summarizer.py" = ["E501"]
+"src/ractogateway/pipelines/video_processor/_rag.py" = ["E501"]
 "src/ractogateway/pipelines/video_processor/_loader.py" = ["E501", "S108"]
-# Agent Pipeline — broad BLE001/S110 used intentionally for tool execution safety net
-"src/ractogateway/pipelines/agent/_executor.py" = ["BLE001"]
-"src/ractogateway/pipelines/agent/pipeline.py" = ["BLE001", "E501", "S110"]
+"src/ractogateway/pipelines/agent/pipeline.py" = ["E501"]
 "tests/test_agent_pipeline.py" = [
     "E501",
     "PLR2004",
@@ -618,6 +576,12 @@ module = [
     "PIL.*",
     "nltk.*",
     # Pipelines optional deps
+    "cv2",
+    "cv2.*",
+    "imagehash",
+    "skimage.*",
+    "sqlglot",
+    "sqlglot.*",
     "sqlalchemy.*",
     "pandas.*",
     "polars.*",
@@ -648,6 +612,14 @@ module = [
     "llama_cpp.*",
     # MCP
     "mcp.*",
+    # Video pipeline backends (no type stubs)
+    "yt_dlp.*",
+    "ffmpeg.*",
+    "faster_whisper.*",
+    "whisper.*",
+    "transformers.*",
+    "groq.*",
+    "deepgram.*",
     "starlette.*",
     "uvicorn.*",
     # Observability
@@ -658,14 +630,6 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = ["tests.*"]
-ignore_errors = true
-
-[[tool.mypy.overrides]]
-module = [
-    "ractogateway.pipelines.list_classifier.*",
-    "ractogateway.pipelines.sql_analyst.*",
-    "ractogateway.pipelines.video_processor.*",
-]
 ignore_errors = true
 
 [tool.pytest.ini_options]
@@ -686,5 +650,6 @@ branch = true
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
-# Ratchet: 73.6% measured on 2026-12-13 (0.4.2) with all extras installed. Only raise this.
-fail_under = 65
+# Ratchet: 76.2% measured on 2026-12-15 (0.4.3) with all extras installed (core: 88.6%,
+# gate 85% via scripts/check_core_coverage.py). Only raise this.
+fail_under = 75

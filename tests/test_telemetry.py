@@ -221,7 +221,7 @@ class TestSpanRecord:
         )
         assert s.input_tokens == 0
         assert s.output_tokens == 0
-        assert s.cost_usd == 0.0
+        assert s.cost_usd is None  # unknown until priced, never 0
         assert s.cache_hit == "miss"
         assert s.tool_calls == 0
         assert s.status == "ok"

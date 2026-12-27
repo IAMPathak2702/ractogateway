@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import os
 import time
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any
 
 from ractogateway.finetune.dataset import RactoDataset
@@ -239,7 +240,7 @@ class GeminiFineTuner:
             try:
                 operation.result(timeout=poll_interval)
                 break
-            except Exception:
+            except (TimeoutError, FuturesTimeoutError):  # still running: poll again
                 time.sleep(poll_interval)
 
         if "FAILED" in state:

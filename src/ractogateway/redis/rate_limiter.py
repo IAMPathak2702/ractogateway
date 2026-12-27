@@ -1,18 +1,25 @@
-"""Distributed fixed-window rate limiter backed by Redis.
-
-Each request adds to a counter stored at
-``"{key_prefix}:{user_id}:{unix_minute}"`` which expires after 60 seconds.
+"""Distributed sliding-window rate limiter backed by Redis.
 
 Algorithm and guarantees
 ------------------------
-This is a **fixed one-minute window**, not a sliding window or token bucket.
-A caller can spend up to ``max_tokens_per_minute`` at the end of one minute
-and again at the start of the next, so short bursts of up to 2x the limit are
-possible across a window boundary.
+The default is a **sliding-window log**: every admitted request is stored in
+a per-user sorted set, scored by the Redis server's clock, together with its
+token count.  A request is admitted only when the tokens used in the *last*
+``window_seconds`` (not the current calendar minute) plus the new tokens stay
+within ``max_tokens_per_minute``.  There is no window boundary to exploit, so
+the 2x burst of a fixed window cannot happen.
 
-Check-and-increment runs as a single Lua script, so it is atomic across every
-worker sharing the Redis instance: concurrent requests can never push a window
-past its limit.
+* **Atomic.**  Pruning, summing, checking and recording run in one Lua script,
+  so concurrent requests on any number of workers cannot overshoot the limit.
+* **One clock.**  Timestamps come from ``redis.call('TIME')`` inside the
+  script, so clock skew between workers does not matter.
+* **Cluster-safe.**  Both keys of a user share a ``{hash tag}``.
+* **Bounded memory.**  Entries older than the window are removed on every
+  call and the keys expire after one idle window.
+
+``algorithm="fixed"`` keeps the pre-0.4.3 fixed one-minute window (cheaper:
+one counter per user, but bursts of up to 2x the limit across a minute
+boundary).
 
 Example::
 
@@ -24,7 +31,7 @@ Example::
     )
 
     if not limiter.check_and_consume(user_id="user_42", tokens=estimated_tokens):
-        raise RuntimeError("Rate limit exceeded — try again in a minute.")
+        raise RuntimeError("Rate limit exceeded — try again shortly.")
 """
 
 from __future__ import annotations
@@ -47,9 +54,9 @@ def _require_redis() -> Any:
     return redis_lib
 
 
-#: KEYS[1] = window key, ARGV[1] = tokens, ARGV[2] = limit, ARGV[3] = ttl seconds.
+#: Fixed window.  KEYS[1] = window key; ARGV = tokens, limit, ttl seconds.
 #: Returns 1 when consumed, 0 when the request would exceed the limit.
-_CONSUME_LUA = """
+_FIXED_LUA = """
 local current = tonumber(redis.call('GET', KEYS[1]) or '0')
 local tokens = tonumber(ARGV[1])
 if current + tokens > tonumber(ARGV[2]) then
@@ -61,6 +68,42 @@ if after == tokens then
 end
 return 1
 """
+
+#: Sliding-window log.
+#: KEYS[1] = sorted set of "<seq>:<tokens>" members scored by time (ms),
+#: KEYS[2] = sequence counter (unique members for identical timestamps).
+#: ARGV = tokens, limit, window ms, mode ("consume" | "peek").
+#: Returns {admitted (1/0), tokens used in the window after this call}.
+_SLIDING_LUA = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local tokens = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+local window = tonumber(ARGV[3])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
+local used = 0
+for _, member in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
+  used = used + tonumber(string.match(member, ':(%d+)$'))
+end
+if ARGV[4] == 'peek' then
+  return {1, used}
+end
+if used + tokens > limit then
+  return {0, used}
+end
+local seq = redis.call('INCR', KEYS[2])
+redis.call('ZADD', KEYS[1], now, seq .. ':' .. tokens)
+redis.call('PEXPIRE', KEYS[1], window)
+redis.call('PEXPIRE', KEYS[2], window)
+return {1, used + tokens}
+"""
+
+
+def _first(result: Any) -> int:
+    """Admitted flag from either script (an int, or a ``[flag, used]`` reply)."""
+    if isinstance(result, (list, tuple)):
+        return int(result[0])
+    return int(result)
 
 
 class RedisRateLimiter:
@@ -75,7 +118,7 @@ class RedisRateLimiter:
         or unit-test mocking.
     config:
         :class:`~ractogateway.redis.RateLimitConfig` controlling the token
-        budget and Redis key namespace.  Defaults are applied when ``None``.
+        budget, window, algorithm and key namespace.
     """
 
     def __init__(
@@ -92,6 +135,11 @@ class RedisRateLimiter:
         self._script: Any | None = None
         self._init_lock = threading.Lock()
 
+    @property
+    def config(self) -> RateLimitConfig:
+        """The active configuration."""
+        return self._config
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -107,22 +155,39 @@ class RedisRateLimiter:
                     )
         return self._cached_client
 
+    @property
+    def _sliding(self) -> bool:
+        return self._config.algorithm == "sliding"
+
+    def _window_ms(self) -> int:
+        return int(self._config.window_seconds * 1000)
+
     def _current_key(self, user_id: str) -> str:
-        """Build the Redis key for the current 60-second window."""
-        unix_minute = int(time.time()) // 60
-        return f"{self._config.key_prefix}:{user_id}:{unix_minute}"
+        """Redis key for the current fixed window (``algorithm="fixed"``)."""
+        window = max(int(self._config.window_seconds), 1)
+        bucket = int(time.time()) // window
+        return f"{self._config.key_prefix}:{user_id}:{bucket}"
+
+    def _sliding_keys(self, user_id: str) -> list[str]:
+        """Sorted-set and sequence keys; the hash tag keeps them on one cluster slot."""
+        base = f"{self._config.key_prefix}:{{{user_id}}}:sw"
+        return [base, f"{base}:seq"]
+
+    def _run(self, keys: list[str], args: list[Any]) -> Any:
+        cli = self._client()
+        if self._script is None:
+            self._script = cli.register_script(_SLIDING_LUA if self._sliding else _FIXED_LUA)
+        return self._script(keys=keys, args=args)
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
     def check_and_consume(self, user_id: str, tokens: int = 1) -> bool:
-        """Atomically consume *tokens* from *user_id*'s current-minute budget.
+        """Atomically consume *tokens* from *user_id*'s budget for the window.
 
         Returns ``True`` when the tokens were consumed, or ``False`` (nothing
-        consumed) when they would push the window past the limit.  The check
-        and the increment run in one Lua script, so concurrent callers on any
-        number of workers cannot overshoot the limit inside a window.
+        consumed) when they would push the window past the limit.
 
         Parameters
         ----------
@@ -134,32 +199,34 @@ class RedisRateLimiter:
         """
         if tokens <= 0:
             return True
-        cli = self._client()
-        if self._script is None:
-            self._script = cli.register_script(_CONSUME_LUA)
-        result = self._script(
-            keys=[self._current_key(user_id)],
-            args=[int(tokens), int(self._config.max_tokens_per_minute), 60],
-        )
-        return bool(int(result))
+        limit = int(self._config.max_tokens_per_minute)
+        if self._sliding:
+            result = self._run(
+                self._sliding_keys(user_id), [int(tokens), limit, self._window_ms(), "consume"]
+            )
+        else:
+            result = self._run(
+                [self._current_key(user_id)],
+                [int(tokens), limit, max(int(self._config.window_seconds), 1)],
+            )
+        return bool(_first(result))
 
     def get_remaining(self, user_id: str) -> int:
-        """Return the remaining token budget for the current minute.
-
-        Returns ``max_tokens_per_minute`` if the user has not made any requests
-        in the current window.
-        """
-        key = self._current_key(user_id)
-        raw = self._client().get(key)
-        used = int(raw) if raw is not None else 0
-        return max(0, self._config.max_tokens_per_minute - used)
+        """Tokens still available to *user_id* in the window right now."""
+        limit = self._config.max_tokens_per_minute
+        if self._sliding:
+            result = self._run(self._sliding_keys(user_id), [0, limit, self._window_ms(), "peek"])
+            used = int(result[1]) if isinstance(result, (list, tuple)) else 0
+        else:
+            raw = self._client().get(self._current_key(user_id))
+            used = int(raw) if raw is not None else 0
+        return max(0, limit - used)
 
     def reset(self, user_id: str) -> None:
-        """Delete *all* rate-limit keys for *user_id* (current and any stale windows).
-
-        Intended for admin / testing use.  Uses SCAN to avoid blocking.
-        """
+        """Delete every rate-limit key for *user_id* (admin / testing use)."""
         cli = self._client()
+        if self._sliding:
+            cli.delete(*self._sliding_keys(user_id))
         pattern = f"{self._config.key_prefix}:{user_id}:*"
         cursor = 0
         while True:
@@ -172,5 +239,5 @@ class RedisRateLimiter:
     def __repr__(self) -> str:  # pragma: no cover
         return (
             f"RedisRateLimiter(max_tpm={self._config.max_tokens_per_minute}, "
-            f"prefix={self._config.key_prefix!r})"
+            f"algorithm={self._config.algorithm!r}, prefix={self._config.key_prefix!r})"
         )

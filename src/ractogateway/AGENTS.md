@@ -1,7 +1,7 @@
 # Using RactoGateway: guide for AI coding agents
 
 This file ships inside the `ractogateway` package. It tells coding assistants how to
-write correct code with the library. Version: 0.4.2. Full docs:
+write correct code with the library. Version: 0.5.0. Full docs:
 https://ractogateway.readthedocs.io (complete text: https://ractogateway.readthedocs.io/llms-full.txt).
 
 ## What it is
@@ -193,12 +193,56 @@ kit.chat(rg.ChatConfig(user_message="...", prompt_caching=True), user_id="alice"
 - `GuardrailViolation`, `BudgetExceededError` and `AllProvidersFailedError` are `RactoGatewayError`s.
 - Server: `ractogateway serve --model alias=a/b,c/d --api-key KEY` (extra `[server]`); no tool calling through the proxy.
   Only aliases are served unless `--allow-any-model`; a non-local `--host` needs `--api-key`.
-- `SpendBudget` reserves before each call (no concurrent overshoot) and fails closed on
-  unknown model prices (`unknown_cost_usd=`, `strict_unknown_price=True`).
+- `SpendBudget` reserves before each call (no concurrent overshoot), settles against the
+  call's real usage, caps in-flight holds per user (`max_in_flight=16`,
+  `TooManyInFlightError`) and expires stale holds (`hold_ttl_seconds=900`).
+- Unknown model prices: one policy, `SpendBudget(unknown_price="max_known" | "reject" |
+  UnknownPricePolicy("fixed", usd))`. `unknown_cost_usd=` / `strict_unknown_price=` are
+  deprecated (warn; removed in 0.6.0). Telemetry reports unknown cost as `None`.
 - `FallbackKit` falls back only on provider failures (timeouts, 429, 5xx, auth) and has a
-  circuit breaker (`breaker_threshold=5`, `breaker_cooldown=30.0`).
+  circuit breaker (`breaker_threshold=5`, `breaker_cooldown=30.0`). All retry layers in
+  one request share `retry_budget=` (an int or `lambda: RetryBudget(n, max_wait_seconds=s)`).
+- `SemanticCache(embed_fn=..., index="auto")` searches a vector index (NumPy/FAISS).
+- `RedisRateLimiter` is a sliding window by default (`RateLimitConfig(window_seconds=60,
+  algorithm="sliding" | "fixed")`).
+- `AadhaarNumber` (Pydantic type, masked when dumped; `context={"reveal_pii": True}` for the
+  digits) and checksum helpers in `ractogateway.identifiers`.
+- `SQLAnalystPipeline` blocks row generators (`generate_series` ...) unless
+  `allow_set_returning_sql=True`.
+- Deprecations warn with `RactoGatewayDeprecationWarning`; policy: docs/guide/versioning.md.
 - Agents: `make_agent_tool(agent, "ask_x", "what it does")`;
   `AgentPipeline(..., checkpoint_store=FileCheckpointStore(dir))`, `run(goal, run_id=...)`, `resume(run_id)`.
+
+## MCP (0.5.0)
+
+```python
+from ractogateway.mcp import (MCPAgent, MCPClientConfig, MCPContext, MCPServerSettings,
+                              MCPSession, RactoMCPServer)
+
+server = RactoMCPServer("shop", settings=MCPServerSettings(tool_timeout=30, rate_limit_per_minute=120))
+
+@server.tool                                    # also @server.resource("orders://{id}"), @server.prompt
+def add_to_cart(item: str, ctx: MCPContext) -> int:   # ctx is injected, hidden from clients
+    """Add an item to this session's cart."""
+    cart = ctx.state.setdefault("cart", [])     # per session; ctx.user_state is per user
+    cart.append(item)
+    return len(cart)                            # ctx.call_number: 1 on the first call, 2 on the second
+
+server.run("streamable-http", auth_tokens={"token-a": "alice"})   # or "stdio" (default), "sse"
+
+cfg = MCPClientConfig(transport="streamable-http", url="http://127.0.0.1:8000/mcp",
+                      headers={"Authorization": "Bearer token-a"}, timeout=30)
+with MCPSession(cfg) as session:                # one connection, so the server remembers you
+    session.call_tool("add_to_cart", {"item": "pen"}, idempotency_key="cart-1")   # safe to retry
+    MCPAgent(kit, session.to_registry()).run(gpt.ChatConfig(user_message="Buy a pen"))
+```
+
+- `list_tools_sync()` returns schemas only. For kits and `MCPAgent` use `to_registry_sync()`
+  (new connection per call) or `MCPSession(cfg).to_registry()`.
+- `call_tool()` returns `MCPToolResult(is_error=True)` on tool failure; registry callables raise
+  `MCPToolError`. An unreachable server raises `ConnectionError`.
+- Server memory is per process: lost on restart, not shared between workers.
+- stdio servers get a safe subset of the environment; pass API keys with `env={...}`.
 
 ## Security defaults (0.3.0)
 
@@ -212,7 +256,8 @@ kit.chat(rg.ChatConfig(user_message="...", prompt_caching=True), user_id="alice"
 - Prices: `RACTOGATEWAY_PRICE_TABLE=/path/prices.json` overrides the built-in table.
 - The agent HTTP tool and video URL downloads refuse private/loopback addresses unless
   `RACTOGATEWAY_ALLOW_PRIVATE_URLS=1`.
-- `RactoMCPServer.run("sse")` binds `127.0.0.1`; remote binds need `auth_token=`.
+- `RactoMCPServer.run("sse" | "streamable-http")` binds `127.0.0.1`; remote binds need
+  `auth_token=`, `auth_tokens=` or `token_verifier=`.
 - `FAISSStore.load()` refuses pickle files unless `allow_pickle=True`.
 - Errors: `RactoGatewayError` > `RactoGatewayAuthError`, `RactoGatewayTimeoutError`,
   `RactoGatewayAPIError` (> `RactoGatewayRateLimitError`, `RactoGatewayConnectionError`);

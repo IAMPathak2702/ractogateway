@@ -45,7 +45,7 @@ from ractogateway.adapters.base import (
     try_parse_json,
 )
 from ractogateway.batch._models import BatchItem, BatchJobInfo, BatchResult, BatchStatus
-from ractogateway.exceptions import RactoGatewayError, _wrap_provider_error
+from ractogateway.exceptions import provider_errors
 from ractogateway.prompts.engine import RactoPrompt
 
 
@@ -237,12 +237,8 @@ class AnthropicBatchProcessor:
         requests = _build_requests(items, resolved_prompt, self._model)
         client = self._sync_client()
 
-        try:
+        with provider_errors("anthropic"):
             batch = client.beta.messages.batches.create(requests=requests)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "anthropic") from exc
 
         created_ts = _ts(batch.created_at)
         return BatchJobInfo(
@@ -257,12 +253,8 @@ class AnthropicBatchProcessor:
     def poll_status(self, job_id: str) -> BatchJobInfo:
         """Fetch the current status of batch job *job_id*."""
         client = self._sync_client()
-        try:
+        with provider_errors("anthropic"):
             batch = client.beta.messages.batches.retrieve(job_id)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "anthropic") from exc
 
         created_ts = _ts(batch.created_at)
         rc = batch.request_counts
@@ -286,12 +278,8 @@ class AnthropicBatchProcessor:
             If the job is not yet completed.
         """
         client = self._sync_client()
-        try:
+        with provider_errors("anthropic"):
             batch = client.beta.messages.batches.retrieve(job_id)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "anthropic") from exc
 
         if batch.processing_status != "ended":
             raise RuntimeError(
@@ -300,13 +288,9 @@ class AnthropicBatchProcessor:
             )
 
         results: list[BatchResult] = []
-        try:
+        with provider_errors("anthropic"):
             for result in client.beta.messages.batches.results(job_id):
                 results.append(_parse_anthropic_result(result))
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "anthropic") from exc
         return results
 
     def submit_and_wait(
@@ -358,12 +342,8 @@ class AnthropicBatchProcessor:
         requests = _build_requests(items, resolved_prompt, self._model)
         client = self._async_client()
 
-        try:
+        with provider_errors("anthropic"):
             batch = await client.beta.messages.batches.create(requests=requests)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "anthropic") from exc
 
         created_ts = _ts(batch.created_at)
         return BatchJobInfo(
@@ -378,12 +358,8 @@ class AnthropicBatchProcessor:
     async def apoll_status(self, job_id: str) -> BatchJobInfo:
         """Async variant of :meth:`poll_status`."""
         client = self._async_client()
-        try:
+        with provider_errors("anthropic"):
             batch = await client.beta.messages.batches.retrieve(job_id)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "anthropic") from exc
 
         created_ts = _ts(batch.created_at)
         rc = batch.request_counts
@@ -400,12 +376,8 @@ class AnthropicBatchProcessor:
     async def aget_results(self, job_id: str) -> list[BatchResult]:
         """Async variant of :meth:`get_results`."""
         client = self._async_client()
-        try:
+        with provider_errors("anthropic"):
             batch = await client.beta.messages.batches.retrieve(job_id)
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "anthropic") from exc
 
         if batch.processing_status != "ended":
             raise RuntimeError(
@@ -414,13 +386,9 @@ class AnthropicBatchProcessor:
             )
 
         results: list[BatchResult] = []
-        try:
+        with provider_errors("anthropic"):
             async for result in await client.beta.messages.batches.results(job_id):
                 results.append(_parse_anthropic_result(result))
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "anthropic") from exc
         return results
 
     async def asubmit_and_wait(

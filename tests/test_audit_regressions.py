@@ -21,6 +21,7 @@ from ractogateway.adapters.base import FinishReason, LLMResponse, ToolCallResult
 from ractogateway.budget import BudgetExceededError, SpendBudget, UnknownModelPriceError
 from ractogateway.cache.exact_cache import ExactMatchCache
 from ractogateway.cache.semantic_cache import SemanticCache
+from ractogateway.pricing import UnknownPricePolicy
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.tools.registry import ToolRegistry
 
@@ -326,7 +327,7 @@ class TestBudget:
         assert budget.held("u") == 0.0
 
     def test_f07_unknown_price_is_not_free(self) -> None:
-        budget = SpendBudget(max_usd=1.0, unknown_cost_usd=0.25)
+        budget = SpendBudget(max_usd=1.0, unknown_price=UnknownPricePolicy("fixed", 0.25))
         budget.record(None, "u")
         assert budget.spent("u") == pytest.approx(0.25)
         r = budget.reserve(0.1, "u")
@@ -348,7 +349,7 @@ class TestBudget:
             def chat(self, config: ChatConfig) -> LLMResponse:
                 return LLMResponse(content="x")
 
-        kit = GuardedKit(Kit(), budget=SpendBudget(1.0, strict_unknown_price=True))
+        kit = GuardedKit(Kit(), budget=SpendBudget(1.0, unknown_price="reject"))
         with pytest.raises(UnknownModelPriceError):
             kit.chat(ChatConfig(user_message="hi"))
 

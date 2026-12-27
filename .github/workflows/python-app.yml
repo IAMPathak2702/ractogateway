@@ -34,7 +34,7 @@ jobs:
 
   # ── Type check ───────────────────────────────────────────────────────────────
   typecheck:
-    name: Type check (mypy)
+    name: Type check (mypy --strict, no per-module exemptions)
     runs-on: ubuntu-latest
 
     steps:
@@ -47,8 +47,80 @@ jobs:
       - name: Install package with all extras + mypy
         run: pip install -e ".[all]" mypy
 
-      - name: Run mypy
+      - name: Run mypy (strict = true in pyproject.toml)
         run: mypy src/
+
+  # ── Security gates ───────────────────────────────────────────────────────────
+  security:
+    name: Security (bandit + pip-audit)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install tools
+        run: pip install bandit pip-audit
+
+      # Medium and high findings fail the build. Each accepted finding carries
+      # an inline "# nosec BXXX - reason" comment next to the code.
+      - name: Bandit (medium+ severity)
+        run: bandit -r src -ll -q
+
+      # The core install must have zero known vulnerabilities, no exceptions.
+      # The venv's bundled pip is audited too, so upgrade it first.
+      - name: pip-audit (core install, no ignores)
+        run: |
+          python -m venv /tmp/core
+          /tmp/core/bin/pip install -q --upgrade pip
+          /tmp/core/bin/pip install -q .
+          PIPAPI_PYTHON_LOCATION=/tmp/core/bin/python pip-audit --progress-spinner off
+
+      # Every extra installed. Advisories with no fixed release are listed, with
+      # the reason, in .github/pip-audit-ignore.txt (reviewed each release).
+      - name: pip-audit (all extras, reviewed ignore list)
+        run: |
+          python -m venv /tmp/full
+          /tmp/full/bin/pip install -q --upgrade pip
+          /tmp/full/bin/pip install -q ".[dev]"
+          IGNORES=$(sed -e 's/#.*//' -e '/^\s*$/d' .github/pip-audit-ignore.txt \
+                    | awk '{printf "--ignore-vuln %s ", $1}')
+          PIPAPI_PYTHON_LOCATION=/tmp/full/bin/python pip-audit --progress-spinner off $IGNORES
+
+  # ── Provider SDK contract tests (newest allowed majors) ──────────────────────
+  # Builds requests through our adapters and hands them to the real SDK
+  # clients over a mock transport, so an SDK major that renames or removes a
+  # parameter fails here before users see it.
+  contracts:
+    name: Provider contracts (latest SDKs)
+    runs-on: ubuntu-latest
+    needs: [lint]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install newest SDKs allowed by our caps
+        run: |
+          pip install --upgrade -e ".[openai,google,anthropic,bedrock,ollama,huggingface,mcp-sse]" \
+            pytest pytest-asyncio
+          pip list | grep -Ei "^(openai|anthropic|google-genai|boto3|ollama|huggingface|mcp)"
+
+      - name: Run contract tests
+        run: pytest tests/test_provider_contracts.py tests/test_kits_contract.py -q
+
+      # Real stdio / SSE / streamable-HTTP servers on both supported SDK majors.
+      - name: MCP end-to-end tests (newest SDK, then 1.x)
+        run: |
+          pytest tests/test_mcp.py tests/test_mcp_integration.py tests/test_mcp_production.py tests/test_mcp_reported_bugs.py -q
+          pip install "mcp>=1.30,<2.0"
+          pytest tests/test_mcp.py tests/test_mcp_integration.py tests/test_mcp_production.py tests/test_mcp_reported_bugs.py -q
 
   # ── Tests (matrix) ───────────────────────────────────────────────────────────
   test:
@@ -72,14 +144,21 @@ jobs:
         # Installs the project + all providers + pytest + ruff + mypy + coverage
         run: pip install -e ".[dev]" pytest-cov
 
+      # --cov reads [tool.coverage] from pyproject.toml, whose fail_under is
+      # the whole-package ratchet; the core has its own, higher gate below.
       - name: Run unit tests (skip integration tests — no API keys in CI)
         run: |
           pytest tests/ \
             -m "not integration" \
             --tb=short \
             --cov \
-            --cov-report=term-missing \
-            --cov-report=xml:coverage.xml
+            --cov-report=term:skip-covered \
+            --cov-report=xml:coverage.xml \
+            --cov-report=json:coverage.json
+
+      - name: Core coverage gate (>= 85%, see ractogateway/_core.py)
+        if: matrix.python-version == '3.12'
+        run: python scripts/check_core_coverage.py coverage.json
 
       - name: Upload coverage report
         if: matrix.python-version == '3.12'   # upload once, not 4×
@@ -136,7 +215,7 @@ jobs:
   build:
     name: Build distribution
     runs-on: ubuntu-latest
-    needs: [test, test-minimal, docs]
+    needs: [test, test-minimal, docs, typecheck, security, contracts]
 
     steps:
       - uses: actions/checkout@v7

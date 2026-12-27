@@ -18,11 +18,13 @@ No API key is needed. Start the Ollama server and pull a model first::
 
 from __future__ import annotations
 
-import time
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
-from ractogateway._chat_pipeline import ChatPipelineMixin
+from ractogateway._chat_pipeline import (
+    ChatPipelineMixin,
+    EmbeddingPipelineMixin,
+)
 from ractogateway._models.chat import ChatConfig
 from ractogateway._models.embedding import EmbeddingConfig, EmbeddingResponse, EmbeddingVector
 from ractogateway._models.stream import StreamChunk, StreamDelta
@@ -51,7 +53,7 @@ def _require_ollama() -> Any:
     return ollama
 
 
-class OllamaDeveloperKit(ChatPipelineMixin):
+class OllamaDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
     """Complete Ollama local-model developer kit — chat, stream, embeddings,
     and optional performance/cost optimisation middleware.
 
@@ -106,55 +108,27 @@ class OllamaDeveloperKit(ChatPipelineMixin):
         metrics: GatewayMetricsMiddleware | None = None,
         retry: RetryPolicy | None = None,
     ) -> None:
-        if model == "auto" and router is None:
-            raise ValueError(
-                "model='auto' requires a CostAwareRouter.  "
-                "Pass router=CostAwareRouter([...]) to the kit."
-            )
-        self._model = model
         self._base_url = base_url
         self._embedding_model = embedding_model
-        self._default_prompt = default_prompt
-        self._exact_cache = exact_cache
-        self._semantic_cache = semantic_cache
-        self._router = router
-        self._truncator = truncator
-        self._tracer = tracer
-        self._metrics = metrics
-        self._retry = retry
-        self._adapters: dict[str, OllamaLLMKit] = {}
-        if model != "auto":
-            self._adapter = self._get_adapter(model)
-        else:
-            self._adapter = self._get_adapter("llama3.2")  # placeholder
+        self._init_pipeline(
+            model=model,
+            placeholder_model="llama3.2",
+            default_prompt=default_prompt,
+            exact_cache=exact_cache,
+            semantic_cache=semantic_cache,
+            router=router,
+            truncator=truncator,
+            tracer=tracer,
+            metrics=metrics,
+            retry=retry,
+        )
 
-    # ------------------------------------------------------------------
-    # Adapter pool
-    # ------------------------------------------------------------------
-
-    def _get_adapter(self, model: str) -> OllamaLLMKit:
-        """Return (or lazily create) an adapter for *model*."""
-        if model not in self._adapters:
-            self._adapters[model] = OllamaLLMKit(model=model, base_url=self._base_url)
-        adapter = self._adapters[model]
-        adapter.retry_policy = self._retry
-        return adapter
+    def _new_adapter(self, model: str) -> OllamaLLMKit:
+        return OllamaLLMKit(model=model, base_url=self._base_url)
 
     # ------------------------------------------------------------------
     # Ollama client factory (for streaming / embeddings)
     # ------------------------------------------------------------------
-
-    def _sync_client(self) -> Any:
-        """Cached sync SDK client (one connection pool reused across calls)."""
-        from ractogateway.adapters._client_cache import cache_for
-
-        return cache_for(self).sync(self._new_sync_client)
-
-    def _async_client(self) -> Any:
-        """Cached async SDK client, one per event loop."""
-        from ractogateway.adapters._client_cache import cache_for
-
-        return cache_for(self).async_(self._new_async_client)
 
     def _new_sync_client(self) -> Any:
         ollama = _require_ollama()
@@ -215,96 +189,6 @@ class OllamaDeveloperKit(ChatPipelineMixin):
     # ------------------------------------------------------------------
     # Embeddings  (sync / async)
     # ------------------------------------------------------------------
-
-    def embed(self, config: EmbeddingConfig) -> EmbeddingResponse:
-        """Synchronous embedding via Ollama's embed API.
-
-        Example::
-
-            resp = kit.embed(EmbeddingConfig(texts=["hello", "world"]))
-            print(resp.vectors[0].embedding[:5])
-        """
-        t0 = time.perf_counter()
-        client = self._sync_client()
-        try:
-            result = self._do_embed(client, config)
-            _lat = (time.perf_counter() - t0) * 1000
-            _model = config.model or self._embedding_model
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider, model=_model, latency_ms=_lat
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=_model,
-                    operation="embed",
-                    status="ok",
-                    latency_s=_lat / 1000,
-                )
-            return result
-        except Exception as _exc:
-            _lat = (time.perf_counter() - t0) * 1000
-            _model = config.model or self._embedding_model
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider,
-                    model=_model,
-                    latency_ms=_lat,
-                    status="error",
-                    error_type=type(_exc).__name__,
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=_model,
-                    operation="embed",
-                    status="error",
-                    latency_s=_lat / 1000,
-                )
-            raise
-
-    async def aembed(self, config: EmbeddingConfig) -> EmbeddingResponse:
-        """Async embedding via Ollama's embed API."""
-        t0 = time.perf_counter()
-        client = self._async_client()
-        try:
-            result = await self._do_aembed(client, config)
-            _lat = (time.perf_counter() - t0) * 1000
-            _model = config.model or self._embedding_model
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider, model=_model, latency_ms=_lat
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=_model,
-                    operation="embed",
-                    status="ok",
-                    latency_s=_lat / 1000,
-                )
-            return result
-        except Exception as _exc:
-            _lat = (time.perf_counter() - t0) * 1000
-            _model = config.model or self._embedding_model
-            if self._tracer is not None:
-                self._tracer.record_embed_span(
-                    provider=self.provider,
-                    model=_model,
-                    latency_ms=_lat,
-                    status="error",
-                    error_type=type(_exc).__name__,
-                )
-            if self._metrics is not None:
-                self._metrics.record_request(
-                    provider=self.provider,
-                    model=_model,
-                    operation="embed",
-                    status="error",
-                    latency_s=_lat / 1000,
-                )
-            raise
 
     # ------------------------------------------------------------------
     # Internal — Ollama streaming event processing

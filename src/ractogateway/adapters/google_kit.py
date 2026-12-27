@@ -14,7 +14,7 @@ from ractogateway.adapters.base import (
     LLMResponse,
     ToolCallResult,
 )
-from ractogateway.exceptions import RactoGatewayError, _wrap_provider_error
+from ractogateway.exceptions import provider_errors
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.tools.registry import ToolRegistry
 
@@ -258,7 +258,7 @@ class GoogleLLMKit(BaseLLMAdapter):
         contents = _with_tool_turns(
             build_google_contents(history, user_message, attachments=_atts), exchanges, followup
         )
-        try:
+        with provider_errors("google"):
             response = client.models.generate_content(
                 model=self.model,
                 contents=contents,
@@ -267,10 +267,6 @@ class GoogleLLMKit(BaseLLMAdapter):
                     **gen_config,
                 ),
             )
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "google") from exc
         return self._normalise(response)
 
     async def arun(
@@ -299,7 +295,7 @@ class GoogleLLMKit(BaseLLMAdapter):
         contents = _with_tool_turns(
             build_google_contents(history, user_message, attachments=_atts), exchanges, followup
         )
-        try:
+        with provider_errors("google"):
             response = await client.aio.models.generate_content(
                 model=self.model,
                 contents=contents,
@@ -308,10 +304,6 @@ class GoogleLLMKit(BaseLLMAdapter):
                     **gen_config,
                 ),
             )
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise _wrap_provider_error(exc, "google") from exc
         return self._normalise(response)
 
     # ------------------------------------------------------------------
@@ -352,6 +344,8 @@ class GoogleLLMKit(BaseLLMAdapter):
             except (AttributeError, ImportError, TypeError):
                 config["thinking_config"] = thinking_cfg
         if tools and len(tools) > 0:
-            config["tools"] = self.translate_tools(tools)
+            # GenerateContentConfig.tools takes Tool objects; function
+            # declarations go inside one (bare declarations fail validation).
+            config["tools"] = [{"function_declarations": self.translate_tools(tools)}]
         config.update(kwargs)
         return config

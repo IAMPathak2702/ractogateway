@@ -6,13 +6,15 @@ even without the ``mcp`` package installed.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from ractogateway.exceptions import RactoGatewayError
+
 
 class MCPServerConfig(BaseModel):
-    """Configuration for a :class:`RactoMCPServer` instance.
+    """Configuration for a :class:`~ractogateway.mcp.server.RactoMCPServer` instance.
 
     Parameters
     ----------
@@ -25,8 +27,8 @@ class MCPServerConfig(BaseModel):
     """
 
     name: str = Field(..., description="Server name shown to MCP clients.")
-    description: str = Field("", description="Optional server description.")
-    version: str = Field("0.1.0", description="Server version string (SemVer).")
+    description: str = Field(default="", description="Optional server description.")
+    version: str = Field(default="0.1.0", description="Server version string (SemVer).")
 
     model_config = {"frozen": True}
 
@@ -46,10 +48,20 @@ class MCPClientConfig(BaseModel):
         Command-line arguments passed to *command* (stdio only).
     env:
         Extra environment variables injected into the server process
-        (stdio only).  Merged on top of the inherited environment.
+        (stdio only).  Merged on top of the MCP SDK's *safe* default
+        environment (``PATH``, home, temp, ...), **not** your full
+        environment: API keys and other secrets are never passed to a server
+        unless you list them here.
     url:
         Server URL — **required for sse / streamable-http**.
-        Example: ``"http://localhost:8000/sse"``.
+        Examples: ``"http://localhost:8000/sse"`` (sse),
+        ``"http://localhost:8000/mcp"`` (streamable-http).
+    headers:
+        HTTP headers sent with every request (sse / streamable-http only),
+        e.g. ``{"Authorization": "Bearer <token>"}``.
+    timeout:
+        Seconds to wait for each server response, including the connection
+        handshake.  ``None`` waits indefinitely.
     """
 
     transport: Literal["stdio", "sse", "streamable-http"] = Field(
@@ -57,7 +69,7 @@ class MCPClientConfig(BaseModel):
         description="MCP transport protocol.",
     )
     command: str | None = Field(
-        None,
+        default=None,
         description="Server process command (stdio transport only).",
     )
     args: list[str] = Field(
@@ -67,10 +79,21 @@ class MCPClientConfig(BaseModel):
     env: dict[str, str] = Field(
         default_factory=dict,
         description="Extra environment variables (stdio transport only).",
+        repr=False,
     )
     url: str | None = Field(
-        None,
+        default=None,
         description="Server URL (sse / streamable-http transport only).",
+    )
+    headers: dict[str, str] = Field(
+        default_factory=dict,
+        description="HTTP headers (sse / streamable-http transport only).",
+        repr=False,
+    )
+    timeout: float | None = Field(
+        default=None,
+        gt=0,
+        description="Seconds to wait for each server response (None = no limit).",
     )
 
     model_config = {"frozen": True}
@@ -83,10 +106,20 @@ class MCPToolResult(BaseModel):
     ----------
     content:
         Text content of the tool response.  Multiple content blocks
-        (e.g. from parallel calls) are joined with ``"\\n"``.
+        are joined with ``"\\n"``; binary blocks (images, audio) appear as a
+        short placeholder.
     is_error:
         ``True`` when the tool itself reported an error condition.
+    structured_content:
+        The tool's structured JSON output, when the server returns one.
     """
 
     content: str = Field(..., description="Text content of the tool response.")
-    is_error: bool = Field(False, description="True if the tool reported an error.")
+    is_error: bool = Field(default=False, description="True if the tool reported an error.")
+    structured_content: dict[str, Any] | None = Field(
+        default=None, description="Structured JSON output, when the server returns one."
+    )
+
+
+class MCPToolError(RactoGatewayError):
+    """A remote MCP tool called through a ``ToolRegistry`` reported an error."""

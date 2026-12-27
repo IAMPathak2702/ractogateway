@@ -23,15 +23,15 @@ Google kits for embeddings.
 
 from __future__ import annotations
 
-import json as _json
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
-from ractogateway._chat_pipeline import ChatPipelineMixin
+from ractogateway._chat_pipeline import ChatPipelineMixin, flush_tool_calls
 from ractogateway._models.chat import ChatConfig
 from ractogateway._models.stream import StreamChunk, StreamDelta
+from ractogateway.adapters._sdk_compat import fit_to_signature
 from ractogateway.adapters.anthropic_kit import AnthropicLLMKit, make_anthropic_client
-from ractogateway.adapters.base import FinishReason, ToolCallResult
+from ractogateway.adapters.base import FinishReason
 from ractogateway.prompts.engine import RactoPrompt
 
 if TYPE_CHECKING:
@@ -107,60 +107,33 @@ class AnthropicDeveloperKit(ChatPipelineMixin):
         platform: str = "anthropic",
         client_kwargs: dict[str, Any] | None = None,
     ) -> None:
-        if model == "auto" and router is None:
-            raise ValueError(
-                "model='auto' requires a CostAwareRouter.  "
-                "Pass router=CostAwareRouter([...]) to the kit."
-            )
-        self._model = model
         self._api_key = api_key
-        self._default_prompt = default_prompt
-        self._exact_cache = exact_cache
-        self._semantic_cache = semantic_cache
-        self._router = router
-        self._truncator = truncator
-        self._tracer = tracer
-        self._metrics = metrics
-        self._retry = retry
         self._platform = platform
         self._client_kwargs = dict(client_kwargs or {})
-        # Adapter pool for cost-aware routing
-        self._adapters: dict[str, AnthropicLLMKit] = {}
-        fallback = "claude-haiku-5-5"
-        self._adapter = self._get_adapter(model if model != "auto" else fallback)
+        self._init_pipeline(
+            model=model,
+            placeholder_model="claude-haiku-5-5",
+            default_prompt=default_prompt,
+            exact_cache=exact_cache,
+            semantic_cache=semantic_cache,
+            router=router,
+            truncator=truncator,
+            tracer=tracer,
+            metrics=metrics,
+            retry=retry,
+        )
 
-    # ------------------------------------------------------------------
-    # Adapter pool
-    # ------------------------------------------------------------------
-
-    def _get_adapter(self, model: str) -> AnthropicLLMKit:
-        """Return (or lazily create) an adapter for *model*."""
-        if model not in self._adapters:
-            self._adapters[model] = AnthropicLLMKit(
-                model=model,
-                api_key=self._api_key,
-                platform=self._platform,
-                client_kwargs=self._client_kwargs,
-            )
-        adapter = self._adapters[model]
-        adapter.retry_policy = self._retry
-        return adapter
+    def _new_adapter(self, model: str) -> AnthropicLLMKit:
+        return AnthropicLLMKit(
+            model=model,
+            api_key=self._api_key,
+            platform=self._platform,
+            client_kwargs=self._client_kwargs,
+        )
 
     # ------------------------------------------------------------------
     # Client factories
     # ------------------------------------------------------------------
-
-    def _sync_client(self) -> Any:
-        """Cached sync SDK client (one connection pool reused across calls)."""
-        from ractogateway.adapters._client_cache import cache_for
-
-        return cache_for(self).sync(self._new_sync_client)
-
-    def _async_client(self) -> Any:
-        """Cached async SDK client, one per event loop."""
-        from ractogateway.adapters._client_cache import cache_for
-
-        return cache_for(self).async_(self._new_async_client)
 
     def _new_sync_client(self) -> Any:
         return make_anthropic_client(
@@ -231,7 +204,8 @@ class AnthropicDeveloperKit(ChatPipelineMixin):
         """Anthropic Messages stream (text, thinking and tool-use deltas)."""
         client = self._sync_client()
         convert = self._anthropic_chunks()
-        with client.messages.stream(**request) as stream_resp:
+        stream = client.messages.stream
+        with stream(**fit_to_signature(stream, request)) as stream_resp:
             for event in stream_resp:
                 chunk = convert(event)
                 if chunk is not None:
@@ -241,7 +215,8 @@ class AnthropicDeveloperKit(ChatPipelineMixin):
         """Async Anthropic Messages stream."""
         client = self._async_client()
         convert = self._anthropic_chunks()
-        async with client.messages.stream(**request) as stream_resp:
+        stream = client.messages.stream
+        async with stream(**fit_to_signature(stream, request)) as stream_resp:
             async for event in stream_resp:
                 chunk = convert(event)
                 if chunk is not None:
@@ -352,28 +327,10 @@ class AnthropicDeveloperKit(ChatPipelineMixin):
                 accumulated_text=accumulated,
                 accumulated_thinking=accumulated_thinking,
                 finish_reason=finish_reason,
-                tool_calls=_flush_tool_calls(tc_acc),
+                tool_calls=flush_tool_calls(tc_acc),
                 usage=usage,
                 is_final=True,
                 raw=event,
             )
 
         return None
-
-
-# ======================================================================
-# Module-level helpers
-# ======================================================================
-
-
-def _flush_tool_calls(acc: dict[int, dict[str, Any]]) -> list[ToolCallResult]:
-    results: list[ToolCallResult] = []
-    for entry in acc.values():
-        try:
-            args = _json.loads(entry["args"]) if entry["args"] else {}
-        except _json.JSONDecodeError:
-            args = {"_raw": entry["args"]}
-        results.append(
-            ToolCallResult(id=entry["id"], name=entry["name"], arguments=args),
-        )
-    return results

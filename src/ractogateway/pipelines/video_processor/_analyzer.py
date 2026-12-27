@@ -30,9 +30,9 @@ from ._models import FrameAnalysisMode, FrameEntry, VideoProcessorUsage
 logger = logging.getLogger(__name__)
 
 
-def _require_pil():  # type: ignore[return]
+def _require_pil() -> Any:
     try:
-        from PIL import Image  # noqa: PLC0415
+        from PIL import Image
 
         return Image
     except ImportError as exc:
@@ -79,11 +79,11 @@ Be precise. Do not hallucinate content not visible in the image."""
 
 def _build_attachment_config(
     kit: Any,
-    attachments: list,
+    attachments: list[Any],
     *,
     user_message: str,
     prompt: Any,
-) -> Any:  # noqa: ANN401
+) -> Any:
     """Return a ``ChatConfig(attachments=...)`` instance for *kit*'s provider.
 
     Resolves the correct ``ChatConfig`` class from the kit's own package by
@@ -94,7 +94,7 @@ def _build_attachment_config(
     """
     kit_mod = getattr(type(kit), "__module__", "") or ""
     parts = kit_mod.split(".")
-    for end in range(len(parts), 0, -1):  # noqa: B905 — intentional range
+    for end in range(len(parts), 0, -1):
         pkg = ".".join(parts[:end])
         try:
             mod = importlib.import_module(pkg)
@@ -114,7 +114,7 @@ def _build_attachment_config(
                     except Exception as exc:  # noqa: BLE001 - try the next config shape
                         logger.debug("ChatConfig shape %s rejected: %s", sorted(payload), exc)
                         continue
-        except ImportError:  # noqa: S110
+        except ImportError:
             continue
     return None
 
@@ -124,10 +124,10 @@ def _chat_with_prompt_sync(
     *,
     prompt: Any,
     user_message: str,
-    attachments: list | None = None,
-) -> Any:  # noqa: ANN401
+    attachments: list[Any] | None = None,
+) -> Any:
     """Call ``kit.chat`` with modern ChatConfig, with legacy fallback."""
-    from ractogateway._models.chat import ChatConfig  # noqa: PLC0415
+    from ractogateway._models.chat import ChatConfig
 
     att = attachments or []
     try:
@@ -157,10 +157,10 @@ async def _chat_with_prompt_async(
     *,
     prompt: Any,
     user_message: str,
-    attachments: list | None = None,
-) -> Any:  # noqa: ANN401
+    attachments: list[Any] | None = None,
+) -> Any:
     """Call ``kit.achat`` with modern ChatConfig, with legacy fallback."""
-    from ractogateway._models.chat import ChatConfig  # noqa: PLC0415
+    from ractogateway._models.chat import ChatConfig
 
     att = attachments or []
     try:
@@ -222,9 +222,9 @@ def _build_grid(frames_bytes: list[bytes], grid_cols: int = 2) -> bytes:
 # ---------------------------------------------------------------------------
 
 
-def _analyze_single_frame_sync(frame: FrameEntry, kit: Any) -> tuple[str, dict]:  # noqa: ANN401
+def _analyze_single_frame_sync(frame: FrameEntry, kit: Any) -> tuple[str, dict[str, Any]]:
     """Analyse one frame synchronously. Returns (analysis_text, usage_dict)."""
-    from ractogateway.prompts.engine import RactoFile, RactoPrompt  # noqa: PLC0415
+    from ractogateway.prompts.engine import RactoFile, RactoPrompt
 
     if not frame.image_data:
         return "", {}
@@ -260,15 +260,15 @@ def _analyze_grid_sync(
     frames: list[FrameEntry],
     kit: Any,
     grid_cols: int,
-) -> tuple[str, dict]:  # noqa: ANN401
+) -> tuple[str, dict[str, Any]]:
     """Analyse a batch of frames as a grid collage. Returns (analysis_text, usage_dict)."""
-    from ractogateway.prompts.engine import RactoFile, RactoPrompt  # noqa: PLC0415
+    from ractogateway.prompts.engine import RactoFile, RactoPrompt
 
     valid = [f for f in frames if f.image_data]
     if not valid:
         return "", {}
 
-    grid_bytes = _build_grid([f.image_data for f in valid], grid_cols=grid_cols)  # type: ignore[arg-type]
+    grid_bytes = _build_grid([f.image_data for f in valid if f.image_data], grid_cols=grid_cols)
     rf = RactoFile.from_bytes(grid_bytes, "image/jpeg")
 
     n = len(valid)
@@ -297,9 +297,9 @@ def _analyze_grid_sync(
 # ---------------------------------------------------------------------------
 
 
-async def _analyze_single_frame_async(frame: FrameEntry, kit: Any) -> tuple[str, dict]:  # noqa: ANN401
+async def _analyze_single_frame_async(frame: FrameEntry, kit: Any) -> tuple[str, dict[str, Any]]:
     """Async variant of single-frame analysis."""
-    from ractogateway.prompts.engine import RactoFile, RactoPrompt  # noqa: PLC0415
+    from ractogateway.prompts.engine import RactoFile, RactoPrompt
 
     if not frame.image_data:
         return "", {}
@@ -413,7 +413,7 @@ async def analyze_frames_async(
 
     if mode == FrameAnalysisMode.INDIVIDUAL:
 
-        async def _bounded_single(frame: FrameEntry) -> tuple[int, str, dict]:  # noqa: ANN401
+        async def _bounded_single(frame: FrameEntry) -> tuple[int, str, dict[str, Any]]:
             async with sem:
                 text, usg = await _analyze_single_frame_async(frame, kit)
                 return frame.frame_id, text, usg
@@ -427,7 +427,9 @@ async def analyze_frames_async(
         # GRID: CPU-bound PIL stitching + sync kit call — run in thread via to_thread
         grid_batches = [kept[i : i + grid_size] for i in range(0, len(kept), grid_size)]
 
-        async def _bounded_grid(gb: list[FrameEntry]) -> tuple[list[FrameEntry], str, dict]:  # noqa: ANN401
+        async def _bounded_grid(
+            gb: list[FrameEntry],
+        ) -> tuple[list[FrameEntry], str, dict[str, Any]]:
             async with sem:
                 text, usg = await asyncio.to_thread(_analyze_grid_sync, gb, kit, 2)
                 return gb, text, usg

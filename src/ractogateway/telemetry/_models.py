@@ -34,7 +34,8 @@ class SpanRecord(BaseModel):
     output_tokens:
         Number of completion / output tokens produced.
     cost_usd:
-        Estimated cost in USD derived from the built-in pricing table.
+        Estimated cost in USD derived from the pricing table; ``None`` when the
+        model has no price (unknown is never reported as ``0``).
     cache_hit:
         Which cache served the result: ``"exact"``, ``"semantic"``,
         or ``"miss"`` when the LLM API was actually called.
@@ -55,7 +56,7 @@ class SpanRecord(BaseModel):
     latency_ms: float = Field(ge=0)
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
-    cost_usd: float = Field(default=0.0, ge=0)
+    cost_usd: float | None = Field(default=None, ge=0)
     cache_hit: str = Field(default="miss")
     tool_calls: int = Field(default=0, ge=0)
     status: str = Field(default="ok")

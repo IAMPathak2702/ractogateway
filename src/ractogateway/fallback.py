@@ -26,6 +26,17 @@ provider).  Request problems — 4xx bad requests, guardrail violations, budget
 limits, structured-output validation — are raised at once, because another
 provider would not fix them.
 
+Shared retry budget
+-------------------
+Every call opens one :class:`~ractogateway.resilience.RetryBudget` that all
+retry layers draw from: this kit's ``retry=`` policy, each member kit's own
+``retry=`` and stream restarts.  So ``retry=RetryPolicy(max_attempts=3)`` over
+three kits makes at most ``3 + 2`` provider calls, not ``3 x 3`` (or ``27``
+with kit-level retries too).  The default budget is ``max_attempts - 1``
+retries per call (2 without a policy); pass ``retry_budget=`` an int, a
+factory returning a :class:`~ractogateway.resilience.RetryBudget`, or
+``None`` for the old independent per-layer retries.
+
 Circuit breaker
 ---------------
 After ``breaker_threshold`` consecutive provider failures a kit is skipped for
@@ -41,6 +52,7 @@ import functools
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from types import EllipsisType
 from typing import Any
 
 from ractogateway._models.chat import ChatConfig
@@ -53,7 +65,13 @@ from ractogateway.exceptions import (
     RactoGatewayError,
     RactoGatewayTimeoutError,
 )
-from ractogateway.resilience import RetryPolicy, aretry_call, retry_call
+from ractogateway.resilience import (
+    RetryBudget,
+    RetryPolicy,
+    aretry_call,
+    retry_budget,
+    retry_call,
+)
 
 #: Called as ``on_fallback(failed_index, error, next_index)`` before moving on.
 FallbackHook = Callable[[int, BaseException, int], None]
@@ -167,6 +185,11 @@ class FallbackKit:
         (default 5; ``0`` disables the breaker).
     breaker_cooldown:
         Seconds an open breaker skips its kit before a half-open trial.
+    retry_budget:
+        Retries allowed per call across *all* layers (see module docs).
+        Default ``retry.max_attempts - 1`` (2 without a policy); an int, a
+        zero-argument factory returning a :class:`RetryBudget`, or ``None`` to
+        disable sharing.
     **kit_kwargs:
         Constructor arguments for kits built from model strings
         (``default_prompt=``, ``tracer=`` ...).
@@ -183,6 +206,7 @@ class FallbackKit:
         on_fallback: FallbackHook | None = None,
         breaker_threshold: int = 5,
         breaker_cooldown: float = 30.0,
+        retry_budget: int | Callable[[], RetryBudget] | EllipsisType | None = ...,
         **kit_kwargs: Any,
     ) -> None:
         if not kits:
@@ -200,6 +224,20 @@ class FallbackKit:
         self._should_fallback = should_fallback or _default_should_fallback
         self._on_fallback = on_fallback
         self._breakers = [_Breaker(breaker_threshold, breaker_cooldown) for _ in resolved]
+        if isinstance(retry_budget, EllipsisType):
+            retry_budget = max(retry.max_attempts - 1, 0) if retry is not None else 2
+        if isinstance(retry_budget, int) and retry_budget < 0:
+            raise ValueError("retry_budget must be >= 0.")
+        self._retry_budget = retry_budget
+
+    def _new_budget(self) -> RetryBudget | None:
+        """A fresh shared budget for one call (``None`` when sharing is off)."""
+        spec = self._retry_budget
+        if spec is None:
+            return None
+        if isinstance(spec, int):
+            return RetryBudget(spec)
+        return spec()
 
     @property
     def _model(self) -> str:
@@ -238,6 +276,10 @@ class FallbackKit:
             self._on_fallback(index, exc, members[position + 1][0])
 
     def _call(self, method: str, arg: Any) -> Any:
+        with retry_budget(self._new_budget()):
+            return self._call_chain(method, arg)
+
+    def _call_chain(self, method: str, arg: Any) -> Any:
         members = self._members(method)
         errors: list[tuple[str, BaseException]] = []
         for position, (index, kit) in enumerate(members):
@@ -249,11 +291,15 @@ class FallbackKit:
                     result = fn(arg)
                 self._breakers[index].success()
                 return result
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - classified by should_fallback; non-provider errors re-raised
                 self._handle(exc, index, position, members, errors, kit)
         raise AllProvidersFailedError(errors) from errors[-1][1]
 
     async def _acall(self, method: str, arg: Any) -> Any:
+        with retry_budget(self._new_budget()):
+            return await self._acall_chain(method, arg)
+
+    async def _acall_chain(self, method: str, arg: Any) -> Any:
         members = self._members(method)
         errors: list[tuple[str, BaseException]] = []
         for position, (index, kit) in enumerate(members):
@@ -265,7 +311,7 @@ class FallbackKit:
                     result = await fn(arg)
                 self._breakers[index].success()
                 return result
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - classified by should_fallback; non-provider errors re-raised
                 self._handle(exc, index, position, members, errors, kit)
         raise AllProvidersFailedError(errors) from errors[-1][1]
 
@@ -287,11 +333,23 @@ class FallbackKit:
     # Streaming — fall back only before the first chunk
     # ------------------------------------------------------------------
 
+    def _stream_retry_delay(
+        self, attempt: int, exc: BaseException, budget: RetryBudget | None
+    ) -> float | None:
+        """Backoff before restarting a stream that failed before its first chunk."""
+        if self._retry is None or not self._retry.should_retry(attempt, exc):
+            return None
+        delay = self._retry.delay_for(attempt, exc)
+        if budget is not None and not budget.try_acquire(delay):
+            return None
+        return delay
+
     def stream(self, config: ChatConfig) -> Iterator[StreamChunk]:
         """Stream from the first kit that starts successfully."""
         members = self._members("stream")
         errors: list[tuple[str, BaseException]] = []
         attempts = self._retry.max_attempts if self._retry is not None else 1
+        budget = self._new_budget()
         for position, (index, kit) in enumerate(members):
             for attempt in range(1, attempts + 1):
                 started = False
@@ -303,13 +361,14 @@ class FallbackKit:
                         yield chunk
                     self._breakers[index].success()
                     return
-                except Exception as exc:
+                except Exception as exc:  # boundary: cleaned up / converted, then re-raised
                     if started:
                         raise
-                    if self._retry is not None and self._retry.should_retry(attempt, exc):
+                    delay = self._stream_retry_delay(attempt, exc, budget)
+                    if delay is not None:
                         from ractogateway import resilience
 
-                        resilience._sleep(self._retry.delay_for(attempt, exc))
+                        resilience._sleep(delay)
                         continue
                     self._handle(exc, index, position, members, errors, kit)
                     break
@@ -320,6 +379,7 @@ class FallbackKit:
         members = self._members("astream")
         errors: list[tuple[str, BaseException]] = []
         attempts = self._retry.max_attempts if self._retry is not None else 1
+        budget = self._new_budget()
         for position, (index, kit) in enumerate(members):
             for attempt in range(1, attempts + 1):
                 started = False
@@ -331,13 +391,14 @@ class FallbackKit:
                         yield chunk
                     self._breakers[index].success()
                     return
-                except Exception as exc:
+                except Exception as exc:  # boundary: cleaned up / converted, then re-raised
                     if started:
                         raise
-                    if self._retry is not None and self._retry.should_retry(attempt, exc):
+                    delay = self._stream_retry_delay(attempt, exc, budget)
+                    if delay is not None:
                         from ractogateway import resilience
 
-                        await resilience._asleep(self._retry.delay_for(attempt, exc))
+                        await resilience._asleep(delay)
                         continue
                     self._handle(exc, index, position, members, errors, kit)
                     break

@@ -24,6 +24,7 @@ Notes
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import threading
@@ -127,6 +128,23 @@ def raise_bedrock_error(exc: Exception) -> NoReturn:
     if wrapped is exc:
         raise exc
     raise wrapped from exc
+
+
+@contextlib.contextmanager
+def bedrock_errors() -> Iterator[None]:
+    """The Bedrock SDK boundary: botocore errors leave as RactoGateway errors."""
+    try:
+        yield
+    except RactoGatewayError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - AWS SDK boundary: classified, never swallowed
+        raise_bedrock_error(exc)
+
+
+def _original(exc: BaseException) -> Exception:
+    """The botocore exception behind a translated error (for message inspection)."""
+    cause = exc.__cause__
+    return cause if isinstance(cause, Exception) else exc  # type: ignore[return-value]
 
 
 # ---------------------------------------------------------------------------
@@ -600,14 +618,13 @@ class BedrockLLMKit(BaseLLMAdapter):
         """Call ``converse``; if the model rejects system prompts, retry folded."""
         client = self._make_client()
         try:
-            return dict(client.converse(**request))
-        except Exception as exc:
-            if "system" in request and _rejects_system_prompt(exc):
-                try:
-                    return dict(client.converse(**fold_system_into_messages(request)))
-                except Exception as exc2:
-                    raise_bedrock_error(exc2)
-            raise_bedrock_error(exc)
+            with bedrock_errors():
+                return dict(client.converse(**request))
+        except RactoGatewayAPIError as exc:
+            if "system" not in request or not _rejects_system_prompt(_original(exc)):
+                raise
+        with bedrock_errors():
+            return dict(client.converse(**fold_system_into_messages(request)))
 
     async def arun(
         self,
@@ -640,18 +657,20 @@ class BedrockLLMKit(BaseLLMAdapter):
     def iter_stream_events(self, request: dict[str, Any]) -> Iterator[dict[str, Any]]:
         """Yield raw ``converse_stream`` events, mapping errors."""
         try:
-            try:
+            with bedrock_errors():
                 response = self._make_client().converse_stream(**request)
-            except Exception as exc:
-                if "system" in request and _rejects_system_prompt(exc):
-                    yield from self.iter_stream_events(fold_system_into_messages(request))
-                    return
-                if _rejects_streaming(exc):
-                    # Some models cannot stream (e.g. with tools): fall back to a
-                    # single converse call replayed as stream events.
-                    yield from synthesize_stream_events(self.converse_with_fallback(request))
-                    return
-                raise
+        except RactoGatewayAPIError as exc:
+            original = _original(exc)
+            if "system" in request and _rejects_system_prompt(original):
+                yield from self.iter_stream_events(fold_system_into_messages(request))
+                return
+            if _rejects_streaming(original):
+                # Some models cannot stream (e.g. with tools): fall back to a
+                # single converse call replayed as stream events.
+                yield from synthesize_stream_events(self.converse_with_fallback(request))
+                return
+            raise
+        with bedrock_errors():
             for event in response["stream"]:
                 for key in _STREAM_ERROR_KEYS:
                     if key in event:
@@ -664,10 +683,6 @@ class BedrockLLMKit(BaseLLMAdapter):
                             status_code=_BEDROCK_STATUS_BY_CODE.get(code),
                         )
                 yield event
-        except RactoGatewayError:
-            raise
-        except Exception as exc:
-            raise_bedrock_error(exc)
 
     async def aiter_stream_events(self, request: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
         """Async wrapper: a worker thread drives the blocking event stream."""
@@ -796,7 +811,7 @@ async def _aiter_from_thread(
                 if stop.is_set():
                     return
                 _put(item)
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 - forwarded to the consumer thread, re-raised there
             _put(exc)
             return
         _put(_SENTINEL)

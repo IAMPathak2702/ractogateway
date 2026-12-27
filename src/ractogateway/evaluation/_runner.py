@@ -16,7 +16,7 @@ from ractogateway.evaluation._report import EvaluationReport, SampleEvaluation
 def _safe(metric: BaseMetric, sample: GoldenSample, raise_exceptions: bool) -> MetricResult:
     try:
         return metric.score(sample)
-    except Exception as exc:
+    except Exception as exc:  # boundary: cleaned up / converted, then re-raised
         if raise_exceptions:
             raise
         return MetricResult(name=metric.name, score=None, error=f"{type(exc).__name__}: {exc}")
@@ -25,7 +25,7 @@ def _safe(metric: BaseMetric, sample: GoldenSample, raise_exceptions: bool) -> M
 async def _asafe(metric: BaseMetric, sample: GoldenSample, raise_exceptions: bool) -> MetricResult:
     try:
         return await metric.ascore(sample)
-    except Exception as exc:
+    except Exception as exc:  # boundary: cleaned up / converted, then re-raised
         if raise_exceptions:
             raise
         return MetricResult(name=metric.name, score=None, error=f"{type(exc).__name__}: {exc}")

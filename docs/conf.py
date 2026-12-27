@@ -354,6 +354,19 @@ _API_SUMMARY: list[tuple[str, list[tuple[str, str]]]] = [
     ),
     ("Tools", [("ractogateway", "ToolRegistry")]),
     (
+        "MCP",
+        [
+            ("ractogateway.mcp", "RactoMCPServer"),
+            ("ractogateway.mcp", "MCPServerSettings"),
+            ("ractogateway.mcp", "MCPContext"),
+            ("ractogateway.mcp", "MCPClientConfig"),
+            ("ractogateway.mcp", "RactoMCPClient"),
+            ("ractogateway.mcp", "MCPSession"),
+            ("ractogateway.mcp", "MCPMultiClient"),
+            ("ractogateway.mcp", "MCPAgent"),
+        ],
+    ),
+    (
         "RAG",
         [
             ("ractogateway.rag", "RactoRAG"),

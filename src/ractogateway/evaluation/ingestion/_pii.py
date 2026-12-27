@@ -6,60 +6,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-# Verhoeff tables (Aadhaar check digit)
-_VD = (
-    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
-    (1, 2, 3, 4, 0, 6, 7, 8, 9, 5),
-    (2, 3, 4, 0, 1, 7, 8, 9, 5, 6),
-    (3, 4, 0, 1, 2, 8, 9, 5, 6, 7),
-    (4, 0, 1, 2, 3, 9, 5, 6, 7, 8),
-    (5, 9, 8, 7, 6, 0, 4, 3, 2, 1),
-    (6, 5, 9, 8, 7, 1, 0, 4, 3, 2),
-    (7, 6, 5, 9, 8, 2, 1, 0, 4, 3),
-    (8, 7, 6, 5, 9, 3, 2, 1, 0, 4),
-    (9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
-)
-_VP = (
-    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
-    (1, 5, 7, 6, 2, 8, 3, 0, 9, 4),
-    (5, 8, 0, 3, 7, 9, 6, 1, 4, 2),
-    (8, 9, 1, 6, 0, 4, 3, 5, 2, 7),
-    (9, 4, 5, 3, 1, 2, 6, 8, 7, 0),
-    (4, 2, 8, 6, 5, 7, 3, 9, 0, 1),
-    (2, 7, 9, 3, 8, 0, 6, 4, 1, 5),
-    (7, 0, 4, 6, 9, 1, 3, 2, 5, 8),
-)
+from ractogateway.identifiers import iban_valid, is_valid_aadhaar, verhoeff_valid
+from ractogateway.identifiers import luhn_valid as _luhn_valid
+
+# Re-exported for callers of the former local implementations.
+__all__ = ["PiiMatch", "iban_valid", "luhn_valid", "mask", "scan_pii", "verhoeff_valid"]
 
 
 def luhn_valid(digits: str) -> bool:
-    total = 0
-    for i, ch in enumerate(reversed(digits)):
-        d = int(ch)
-        if i % 2 == 1:
-            d *= 2
-            if d > 9:
-                d -= 9
-        total += d
-    return total % 10 == 0
-
-
-def verhoeff_valid(digits: str) -> bool:
-    c = 0
-    for i, ch in enumerate(reversed(digits)):
-        c = _VD[c][_VP[i % 8][int(ch)]]
-    return c == 0
-
-
-def iban_valid(iban: str) -> bool:
-    s = iban.replace(" ", "").upper()
-    if not 15 <= len(s) <= 34:
-        return False
-    rearranged = s[4:] + s[:4]
-    try:
-        number = int("".join(str(int(ch, 36)) for ch in rearranged))
-    except ValueError:
-        return False
-    return number % 97 == 1
+    """Luhn check (13-19 digits); shared implementation in :mod:`ractogateway.identifiers`."""
+    return _luhn_valid(digits)
 
 
 def mask(value: str) -> str:
@@ -136,8 +92,7 @@ def _valid(kind: str, value: str) -> bool:
     if kind == "iban":
         return iban_valid(value)
     if kind == "aadhaar":
-        d = _digits(value)
-        return len(d) == 12 and verhoeff_valid(d)
+        return is_valid_aadhaar(value)
     if kind == "phone":
         d = _digits(value)
         # needs a phone-like shape: E.164 '+' prefix, NANP 3-3-4 or Indian 5-5 mobile

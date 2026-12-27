@@ -210,7 +210,7 @@ class RetrieverEvaluator:
         for m in self.metrics:
             try:
                 out[m.name] = m.score(sample)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - metric isolation: one failing metric is recorded, not fatal
                 out[m.name] = MetricResult(
                     name=m.name, score=None, error=f"{type(exc).__name__}: {exc}"
                 )
@@ -220,7 +220,7 @@ class RetrieverEvaluator:
         async def one(m: BaseMetric) -> MetricResult:
             try:
                 return await m.ascore(sample)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - metric isolation: one failing metric is recorded, not fatal
                 return MetricResult(name=m.name, score=None, error=f"{type(exc).__name__}: {exc}")
 
         values = await asyncio.gather(*(one(m) for m in self.metrics))
@@ -233,7 +233,7 @@ class RetrieverEvaluator:
         t0 = time.perf_counter()
         try:
             out = self.adapter.call(sample.user_input, max(self.ks))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - user retriever: failure recorded for this sample
             return SampleEvaluation(
                 sample_id=sample.id or "", results=self._errors(self.metrics, exc)
             ), None
@@ -256,7 +256,7 @@ class RetrieverEvaluator:
             t0 = time.perf_counter()
             try:
                 out = await self.adapter.acall(sample.user_input, max(self.ks))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - user retriever: failure recorded for this sample
                 return SampleEvaluation(
                     sample_id=sample.id or "", results=self._errors(self.metrics, exc)
                 ), None

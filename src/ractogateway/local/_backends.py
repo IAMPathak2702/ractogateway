@@ -113,13 +113,20 @@ class BaseLocalBackend(ABC):
 # ── Ollama backend ────────────────────────────────────────────────────────────
 
 
+def _check_http_url(url: str) -> str:
+    """Return *url* if it is http(s); urlopen would also follow file:// and ftp://."""
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError(f"Ollama base_url must be http(s), got {url!r}.")
+    return url
+
+
 def _ollama_is_reachable(base_url: str = _OLLAMA_DEFAULT_URL) -> bool:
     try:
-        with urllib.request.urlopen(  # noqa: S310
-            f"{base_url}/api/tags", timeout=2
+        with urllib.request.urlopen(  # nosec B310 - http(s) scheme checked by _check_http_url  # noqa: S310
+            _check_http_url(f"{base_url}/api/tags"), timeout=2
         ):
             return True
-    except Exception:
+    except (OSError, ValueError):  # URLError / timeout / refused: not reachable
         return False
 
 
@@ -172,8 +179,8 @@ class OllamaBackend(BaseLocalBackend):
 
     def is_model_ready(self, model: LocalModelInfo) -> bool:
         try:
-            with urllib.request.urlopen(  # noqa: S310
-                f"{self._base_url}/api/tags", timeout=3
+            with urllib.request.urlopen(  # nosec B310 - http(s) scheme checked by _check_http_url  # noqa: S310
+                _check_http_url(f"{self._base_url}/api/tags"), timeout=3
             ) as resp:
                 data: dict[str, Any] = json.loads(resp.read())
             names = {m["name"] for m in data.get("models", [])}
@@ -183,7 +190,7 @@ class OllamaBackend(BaseLocalBackend):
                 or f"{tag}:latest" in names
                 or any(n.startswith(tag.split(":")[0] + ":") for n in names)
             )
-        except Exception:
+        except (OSError, ValueError, KeyError, TypeError):  # unreachable or unexpected JSON
             return False
 
     def download(

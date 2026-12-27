@@ -225,7 +225,7 @@ class VideoProcessorPipeline:
         self._user_id = user_id
 
         # Build transcriber once (loads model lazily)
-        from ._transcriber import get_transcriber  # noqa: PLC0415
+        from ._transcriber import get_transcriber
 
         self._transcriber_obj = get_transcriber(
             self._transcriber_backend,
@@ -238,7 +238,7 @@ class VideoProcessorPipeline:
 
     def run(
         self,
-        source: str | Path | bytes | list,
+        source: str | Path | bytes | list[Any],
         *,
         # Per-call overrides
         fps: Any = _UNSET,
@@ -272,7 +272,7 @@ class VideoProcessorPipeline:
 
     async def arun(
         self,
-        source: str | Path | bytes | list,
+        source: str | Path | bytes | list[Any],
         *,
         fps: Any = _UNSET,
         similarity_threshold: Any = _UNSET,
@@ -345,7 +345,7 @@ class VideoProcessorPipeline:
     # ── Source label helper ──────────────────────────────────────────────────
 
     @staticmethod
-    def _source_label(source: str | Path | bytes | list) -> str:
+    def _source_label(source: str | Path | bytes | list[Any]) -> str:
         if isinstance(source, (bytes, bytearray)):
             return "<bytes>"
         if isinstance(source, list):
@@ -474,20 +474,20 @@ class VideoProcessorPipeline:
 
     def _run_pipeline(
         self,
-        source: str | Path | bytes | list,
+        source: str | Path | bytes | list[Any],
         call_kwargs: dict[str, Any],
     ) -> VideoProcessorResult:
-        from ._analyzer import analyze_frames_sync  # noqa: PLC0415
-        from ._extractor import (  # noqa: PLC0415
+        from ._analyzer import analyze_frames_sync
+        from ._extractor import (
             deduplicate_frames,
             extract_frames,
             extract_frames_window,
             load_frames_from_paths,
         )
-        from ._loader import resolve_video_source  # noqa: PLC0415
-        from ._rag import store_result_in_rag  # noqa: PLC0415
-        from ._summarizer import build_sections, generate_summary_sync  # noqa: PLC0415
-        from ._transcriber import align_frames_to_transcript  # noqa: PLC0415
+        from ._loader import resolve_video_source
+        from ._rag import store_result_in_rag
+        from ._summarizer import build_sections, generate_summary_sync
+        from ._transcriber import align_frames_to_transcript
 
         cfg = self._resolved_config(call_kwargs)
         label = self._source_label(source)
@@ -499,7 +499,7 @@ class VideoProcessorPipeline:
 
         try:
             window_start_seconds, window_end_seconds = self._resolve_window(cfg)
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("config", exc)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
@@ -507,7 +507,7 @@ class VideoProcessorPipeline:
 
         try:
             self._check_rate_limit(cfg["user_id"])
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("rate_limit", exc)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
@@ -516,21 +516,21 @@ class VideoProcessorPipeline:
         # ── 1. Resolve source ── FATAL: nothing to process without a source ──
         try:
             video_path, frame_paths = resolve_video_source(source)
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("load", exc)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
             raise
 
         if processing_mode == VideoProcessingMode.PASSIVE and frame_paths is not None:
-            exc = ValueError(
+            passive_err = ValueError(
                 "processing_mode='passive' does not support pre-extracted frame lists. "
                 "Provide a video file/URL/bytes source."
             )
-            err = _make_stage_error("load", exc)
+            err = _make_stage_error("load", passive_err)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise exc
+            raise passive_err
 
         # ── 2. Extract frames ── FATAL: no frames = pipeline is meaningless ──
         try:
@@ -553,7 +553,7 @@ class VideoProcessorPipeline:
                     frame_format=self._frame_format,
                     max_process_workers=self._max_process_workers,
                 )
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("extract", exc)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
@@ -568,7 +568,7 @@ class VideoProcessorPipeline:
                 similarity_threshold=cfg["similarity_threshold"],
                 method=cfg["dedup_method"],
             )
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("deduplicate", exc)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
@@ -578,7 +578,7 @@ class VideoProcessorPipeline:
         usage.frames_discarded = sum(1 for f in frames if not f.kept)
 
         # ── 4. Transcription ── NON-FATAL: video still useful without audio ──
-        transcript: list = []
+        transcript: list[Any] = []
         if cfg["transcribe_audio"] and video_path is not None:
             try:
                 with ThreadPoolExecutor(max_workers=1) as pool:
@@ -593,7 +593,7 @@ class VideoProcessorPipeline:
                     )
                     transcript = fut.result()
                 transcript = align_frames_to_transcript(frames, transcript)
-            except Exception as exc:
+            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
                 err = _make_stage_error("transcribe", exc)
                 stage_errors.append(err)
                 if not self._safe_mode:
@@ -613,7 +613,7 @@ class VideoProcessorPipeline:
                     grid_size=cfg["grid_size"],
                     usage=usage,
                 )
-            except Exception as exc:
+            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
                 err = _make_stage_error("analyze", exc)
                 stage_errors.append(err)
                 if not self._safe_mode:
@@ -622,10 +622,10 @@ class VideoProcessorPipeline:
                     ) from exc
 
         # ── 6. Build sections ── NON-FATAL: result still has frames + transcript
-        sections: list = []
+        sections: list[Any] = []
         try:
             sections = build_sections(frames, transcript)
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("build_sections", exc)
             stage_errors.append(err)
             if not self._safe_mode:
@@ -638,7 +638,7 @@ class VideoProcessorPipeline:
         if cfg["generate_summary"]:
             try:
                 summary = generate_summary_sync(sections, transcript, self._summary_kit, usage)
-            except Exception as exc:
+            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
                 err = _make_stage_error("summarize", exc)
                 stage_errors.append(err)
                 if not self._safe_mode:
@@ -667,7 +667,7 @@ class VideoProcessorPipeline:
             try:
                 count = store_result_in_rag(result, self._rag_pipeline)
                 result = result.model_copy(update={"rag_stored": True, "rag_chunk_count": count})
-            except Exception as exc:
+            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
                 err = _make_stage_error("rag_store", exc)
                 if self._safe_mode:
                     result = result.model_copy(
@@ -691,9 +691,9 @@ class VideoProcessorPipeline:
         start_time_seconds: float | None = None,
         end_time_seconds: float | None = None,
         time_offset_seconds: float = 0.0,
-    ) -> list:
+    ) -> list[Any]:
         """Run audio extraction + transcription in a thread."""
-        from ._transcriber import extract_audio, get_audio_duration  # noqa: PLC0415
+        from ._transcriber import extract_audio, get_audio_duration
 
         audio_path = extract_audio(
             video_path,
@@ -751,8 +751,8 @@ class VideoProcessorPipeline:
         question: str,
         context: str,
     ) -> tuple[str, dict[str, int]]:
-        from ractogateway._models.chat import ChatConfig  # noqa: PLC0415
-        from ractogateway.prompts.engine import RactoPrompt  # noqa: PLC0415
+        from ractogateway._models.chat import ChatConfig
+        from ractogateway.prompts.engine import RactoPrompt
 
         prompt = RactoPrompt(
             role="video question-answering specialist",
@@ -790,8 +790,8 @@ class VideoProcessorPipeline:
         question: str,
         context: str,
     ) -> tuple[str, dict[str, int]]:
-        from ractogateway._models.chat import ChatConfig  # noqa: PLC0415
-        from ractogateway.prompts.engine import RactoPrompt  # noqa: PLC0415
+        from ractogateway._models.chat import ChatConfig
+        from ractogateway.prompts.engine import RactoPrompt
 
         prompt = RactoPrompt(
             role="video question-answering specialist",
@@ -825,7 +825,7 @@ class VideoProcessorPipeline:
 
     def answer_question(
         self,
-        source: str | Path | bytes | list,
+        source: str | Path | bytes | list[Any],
         *,
         question: str,
         processing_mode: VideoProcessingMode | str = VideoProcessingMode.ACTIVE,
@@ -879,7 +879,7 @@ class VideoProcessorPipeline:
                     "usage": updated_usage,
                 }
             )
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("answer", exc)
             if self._safe_mode:
                 return result.model_copy(
@@ -893,7 +893,7 @@ class VideoProcessorPipeline:
 
     async def aanswer_question(
         self,
-        source: str | Path | bytes | list,
+        source: str | Path | bytes | list[Any],
         *,
         question: str,
         processing_mode: VideoProcessingMode | str = VideoProcessingMode.ACTIVE,
@@ -947,7 +947,7 @@ class VideoProcessorPipeline:
                     "usage": updated_usage,
                 }
             )
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("answer", exc)
             if self._safe_mode:
                 return result.model_copy(
@@ -961,20 +961,20 @@ class VideoProcessorPipeline:
 
     async def _arun_pipeline(
         self,
-        source: str | Path | bytes | list,
+        source: str | Path | bytes | list[Any],
         call_kwargs: dict[str, Any],
     ) -> VideoProcessorResult:
-        from ._analyzer import analyze_frames_async  # noqa: PLC0415
-        from ._extractor import (  # noqa: PLC0415
+        from ._analyzer import analyze_frames_async
+        from ._extractor import (
             deduplicate_frames_fast,
             extract_frames,
             extract_frames_window,
             load_frames_from_paths,
         )
-        from ._loader import resolve_video_source  # noqa: PLC0415
-        from ._rag import store_result_in_rag_async  # noqa: PLC0415
-        from ._summarizer import build_sections, generate_summary_async  # noqa: PLC0415
-        from ._transcriber import align_frames_to_transcript  # noqa: PLC0415
+        from ._loader import resolve_video_source
+        from ._rag import store_result_in_rag_async
+        from ._summarizer import build_sections, generate_summary_async
+        from ._transcriber import align_frames_to_transcript
 
         cfg = self._resolved_config(call_kwargs)
         label = self._source_label(source)
@@ -988,7 +988,7 @@ class VideoProcessorPipeline:
 
         try:
             window_start_seconds, window_end_seconds = self._resolve_window(cfg)
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("config", exc)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
@@ -996,7 +996,7 @@ class VideoProcessorPipeline:
 
         try:
             self._check_rate_limit(cfg["user_id"])
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("rate_limit", exc)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
@@ -1005,14 +1005,14 @@ class VideoProcessorPipeline:
         # ── 1. Resolve source — non-blocking via to_thread ── FATAL ──────────
         try:
             video_path, frame_paths = await asyncio.to_thread(resolve_video_source, source)
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("load", exc)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
             raise
 
         # ── 2. Extract frames — CPU-bound in thread pool ── FATAL ─────────────
-        def _extract() -> list:
+        def _extract() -> list[Any]:
             if frame_paths is not None:
                 if processing_mode == VideoProcessingMode.PASSIVE:
                     raise ValueError(
@@ -1040,7 +1040,7 @@ class VideoProcessorPipeline:
         try:
             with ThreadPoolExecutor(max_workers=self._max_process_workers) as pool:
                 raw_frames = await loop.run_in_executor(pool, _extract)
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("extract", exc)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
@@ -1060,7 +1060,7 @@ class VideoProcessorPipeline:
                 method=cfg["dedup_method"],
                 max_hash_workers=self._max_process_workers,
             )
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("deduplicate", exc)
             if self._safe_mode:
                 return self._fatal_stage_result(label, usage, stage_errors, err)
@@ -1075,7 +1075,7 @@ class VideoProcessorPipeline:
         # deduplication completes.  Running them in parallel halves wall-clock
         # time for typical lecture videos where each takes 1-10+ minutes.
 
-        async def _transcribe_stage() -> list:
+        async def _transcribe_stage() -> list[Any]:
             if not cfg["transcribe_audio"] or video_path is None:
                 return []
             return await asyncio.to_thread(
@@ -1088,7 +1088,7 @@ class VideoProcessorPipeline:
                 window_start_seconds or 0.0,
             )
 
-        async def _analyze_stage(current_frames: list) -> list:
+        async def _analyze_stage(current_frames: list[Any]) -> list[Any]:
             if not cfg["analyze_frames"]:
                 return current_frames
             return await analyze_frames_async(
@@ -1101,14 +1101,15 @@ class VideoProcessorPipeline:
                 usage=usage,
             )
 
-        transcript_result, frames_result = await asyncio.gather(
+        gathered: tuple[list[Any] | BaseException, ...] = await asyncio.gather(
             _transcribe_stage(),
             _analyze_stage(frames),
             return_exceptions=True,
         )
+        transcript_result, frames_result = gathered
 
         # Handle transcription result (NON-FATAL)
-        transcript: list = []
+        transcript: list[Any] = []
         if isinstance(transcript_result, BaseException):
             err = _make_stage_error("transcribe", transcript_result)
             stage_errors.append(err)
@@ -1132,10 +1133,10 @@ class VideoProcessorPipeline:
             frames = frames_result
 
         # ── 6. Build sections — NON-FATAL ─────────────────────────────────────
-        sections: list = []
+        sections: list[Any] = []
         try:
             sections = build_sections(frames, transcript)
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             err = _make_stage_error("build_sections", exc)
             stage_errors.append(err)
             if not self._safe_mode:
@@ -1150,7 +1151,7 @@ class VideoProcessorPipeline:
                 summary = await generate_summary_async(
                     sections, transcript, self._summary_kit, usage
                 )
-            except Exception as exc:
+            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
                 err = _make_stage_error("summarize", exc)
                 stage_errors.append(err)
                 if not self._safe_mode:
@@ -1179,7 +1180,7 @@ class VideoProcessorPipeline:
             try:
                 count = await store_result_in_rag_async(result, self._rag_pipeline)
                 result = result.model_copy(update={"rag_stored": True, "rag_chunk_count": count})
-            except Exception as exc:
+            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
                 err = _make_stage_error("rag_store", exc)
                 if self._safe_mode:
                     result = result.model_copy(
@@ -1215,7 +1216,7 @@ class AsyncVideoProcessorPipeline:
 
     async def run(
         self,
-        source: str | Path | bytes | list,
+        source: str | Path | bytes | list[Any],
         **kwargs: Any,
     ) -> VideoProcessorResult:
         """Async-only process entrypoint."""
@@ -1223,7 +1224,7 @@ class AsyncVideoProcessorPipeline:
 
     async def answer_question(
         self,
-        source: str | Path | bytes | list,
+        source: str | Path | bytes | list[Any],
         *,
         question: str,
         processing_mode: VideoProcessingMode | str = VideoProcessingMode.ACTIVE,

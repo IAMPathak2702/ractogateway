@@ -145,10 +145,11 @@ class GatewayMetricsMiddleware:
     # Private — cost helper
     # ------------------------------------------------------------------
 
-    def _compute_cost(self, model: str, input_tokens: int, output_tokens: int) -> float:
+    def _compute_cost(self, model: str, input_tokens: int, output_tokens: int) -> float | None:
+        """Cost of the call, ``None`` when the model has no price (never reported as 0)."""
         pricing = lookup_model(self._price_table, model)
         if pricing is None:
-            return 0.0
+            return None
         return (
             input_tokens * pricing.input_per_million / 1_000_000
             + output_tokens * pricing.output_per_million / 1_000_000
@@ -210,7 +211,7 @@ class GatewayMetricsMiddleware:
             )
 
         cost = self._compute_cost(model, input_tokens, output_tokens)
-        if cost > 0:
+        if cost is not None and cost > 0:
             m["cost_usd_total"].labels(provider=provider, model=model).inc(cost)
 
         for tc in tool_calls or []:

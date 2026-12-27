@@ -18,7 +18,7 @@ more MCP servers) by running the full agentic loop automatically:
 The loop repeats up to *max_turns* times to prevent infinite recursion.
 
 Works with all three provider developer kits — the kit is duck-typed via a
-lightweight :class:`_ChatKitProtocol` so no provider package is needed at
+lightweight ``_ChatKitProtocol`` so no provider package is needed at
 import time.
 
 Usage
@@ -32,7 +32,7 @@ Usage
     # Build a ToolRegistry from an MCP server
     config = MCPClientConfig(transport="stdio", command="python",
                              args=["-m", "my_server"])
-    registry = RactoMCPClient(config).list_tools_sync()   # one-shot fetch
+    registry = RactoMCPClient(config).to_registry_sync()   # one-shot fetch
 
     # Or build the registry async:
     # async with RactoMCPClient(config) as c:
@@ -59,14 +59,26 @@ Same code works for Google and Anthropic::
 
 from __future__ import annotations
 
-import asyncio
-import inspect
+import logging
 from typing import Any, Protocol, runtime_checkable
 
 from ractogateway._models.chat import ChatConfig, Message, MessageRole
-from ractogateway.adapters.base import FinishReason, LLMResponse, ToolCallResult
+from ractogateway._tool_runtime import (
+    DEFAULT_TOOL_TIMEOUT_S,
+    build_tool_followup_user_message,
+)
+from ractogateway._tool_runtime import (
+    execute_tool_calls_async as _execute_tool_calls_async,
+)
+from ractogateway._tool_runtime import (
+    execute_tool_calls_sync as _execute_tool_calls_sync,
+)
+from ractogateway.adapters.base import FinishReason, LLMResponse, accumulate_response
+from ractogateway.mcp._compat import run_sync
 from ractogateway.mcp._models import MCPClientConfig
 from ractogateway.tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Duck-typed kit protocol — no provider SDK imported here
@@ -84,83 +96,6 @@ class _ChatKitProtocol(Protocol):
     async def achat(self, config: ChatConfig) -> LLMResponse:
         """Asynchronous chat completion."""
         ...
-
-
-# ---------------------------------------------------------------------------
-# Tool result formatting
-# ---------------------------------------------------------------------------
-
-_TOOL_RESULTS_HEADER = "Tool execution results (use these to answer the user):\n"
-
-
-def _format_tool_results(
-    tool_calls: list[ToolCallResult],
-    results: list[str],
-) -> str:
-    """Format tool call results as a plain-text follow-up user message.
-
-    This provider-agnostic format works with the existing
-    :class:`~ractogateway._models.chat.Message` model (``role`` + ``content``)
-    across all three developer kits without any schema changes.
-
-    Parameters
-    ----------
-    tool_calls:
-        The tool calls requested by the LLM in the previous turn.
-    results:
-        String output for each call (parallel ordering with *tool_calls*).
-
-    Returns
-    -------
-    str
-        A human-readable summary that the LLM can consume as a user message.
-    """
-    lines: list[str] = [_TOOL_RESULTS_HEADER]
-    for tc, result in zip(tool_calls, results, strict=True):
-        args_repr = ", ".join(f"{k}={v!r}" for k, v in tc.arguments.items())
-        lines.append(f"  {tc.name}({args_repr}) → {result}")
-    return "\n".join(lines)
-
-
-def _execute_tool_calls_sync(
-    tool_calls: list[ToolCallResult],
-    registry: ToolRegistry,
-) -> list[str]:
-    """Execute tool calls synchronously; return string results."""
-    results: list[str] = []
-    for tc in tool_calls:
-        fn = registry.get_callable(tc.name)
-        if fn is None:
-            results.append(f"[Error: no callable registered for tool {tc.name!r}]")
-            continue
-        try:
-            raw = fn(**tc.arguments)
-            results.append(str(raw))
-        except Exception as exc:
-            results.append(f"[Error executing {tc.name!r}: {exc}]")
-    return results
-
-
-async def _execute_tool_calls_async(
-    tool_calls: list[ToolCallResult],
-    registry: ToolRegistry,
-) -> list[str]:
-    """Execute tool calls (sync or async); return string results."""
-    results: list[str] = []
-    for tc in tool_calls:
-        fn = registry.get_callable(tc.name)
-        if fn is None:
-            results.append(f"[Error: no callable registered for tool {tc.name!r}]")
-            continue
-        try:
-            if inspect.iscoroutinefunction(fn):
-                raw = await fn(**tc.arguments)
-            else:
-                raw = fn(**tc.arguments)
-            results.append(str(raw))
-        except Exception as exc:
-            results.append(f"[Error executing {tc.name!r}: {exc}]")
-    return results
 
 
 # ---------------------------------------------------------------------------
@@ -184,11 +119,14 @@ class MCPAgent:
         or :class:`~ractogateway.anthropic_developer_kit.AnthropicDeveloperKit`.
     registry:
         Tool registry containing callables for each tool the LLM can call.
-        Typically populated via :meth:`RactoMCPClient.to_registry` or
-        :meth:`MCPMultiClient.to_registry`.
+        Typically populated via :meth:`~ractogateway.mcp.client.RactoMCPClient.to_registry` or
+        :meth:`~ractogateway.mcp.multi_client.MCPMultiClient.to_registry`.
     max_turns:
         Maximum number of tool-call rounds before the loop stops and
         returns the last response.  Prevents infinite recursion.
+    tool_timeout:
+        Seconds each tool call may take in ``arun`` (``None`` = no limit).
+        In ``run``, bound remote calls with ``MCPClientConfig(timeout=...)``.
 
     Example
     -------
@@ -200,7 +138,7 @@ class MCPAgent:
 
         cfg    = MCPClientConfig(transport="stdio", command="python",
                                  args=["-m", "my_server"])
-        reg    = RactoMCPClient(cfg).list_tools_sync()
+        reg    = RactoMCPClient(cfg).to_registry_sync()
         kit    = OpenAIDeveloperKit(model="gpt-4o")
         agent  = MCPAgent(kit, reg, max_turns=6)
         result = agent.run(ChatConfig(user_message="Search for recent AI papers"))
@@ -213,6 +151,7 @@ class MCPAgent:
         registry: ToolRegistry,
         *,
         max_turns: int = 10,
+        tool_timeout: float | None = DEFAULT_TOOL_TIMEOUT_S,
     ) -> None:
         if not isinstance(kit, _ChatKitProtocol):
             raise TypeError(
@@ -220,11 +159,18 @@ class MCPAgent:
                 "Pass an OpenAIDeveloperKit, GoogleDeveloperKit, or "
                 "AnthropicDeveloperKit instance."
             )
+        if not isinstance(registry, ToolRegistry):
+            raise TypeError(
+                f"registry must be a ToolRegistry, got {type(registry).__name__!r}.\n"
+                "Use RactoMCPClient(config).to_registry_sync() (not list_tools_sync()) "
+                "or 'await client.to_registry()'."
+            )
         if max_turns < 1:
             raise ValueError(f"max_turns must be >= 1, got {max_turns}.")
         self._kit = kit
         self._registry = registry
         self._max_turns = max_turns
+        self._tool_timeout = tool_timeout
 
     # ------------------------------------------------------------------
     # Classmethod constructors
@@ -237,6 +183,7 @@ class MCPAgent:
         configs: list[MCPClientConfig],
         *,
         max_turns: int = 10,
+        tool_timeout: float | None = DEFAULT_TOOL_TIMEOUT_S,
     ) -> MCPAgent:
         """Build an agent by fetching tools from one or more MCP servers.
 
@@ -261,31 +208,70 @@ class MCPAgent:
             MCP server connection configs.
         max_turns:
             Maximum tool-call rounds.
+        tool_timeout:
+            Seconds each tool call may take in :meth:`~ractogateway.mcp.agent.MCPAgent.arun`.
 
         Returns
         -------
         MCPAgent
-            Ready to call :meth:`run` or :meth:`arun`.
+            Ready to call ``run`` or ``arun``.
         """
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            pass
-        else:
-            raise RuntimeError(
-                "MCPAgent.from_mcp() cannot be called from a running event loop.\n"
-                "Build the registry with 'await MCPMultiClient(configs).to_registry()' "
-                "and pass it to MCPAgent() directly."
+        from ractogateway.mcp.multi_client import _one_shot_multi_registry
+
+        registry = run_sync(
+            lambda: _one_shot_multi_registry(configs),
+            "MCPAgent.from_mcp() cannot be called from a running event loop.\n"
+            "Build the registry inside 'async with MCPMultiClient(configs) as multi:' with "
+            "'await multi.to_registry()' and pass it to MCPAgent() directly.",
+        )
+        return cls(kit, registry, max_turns=max_turns, tool_timeout=tool_timeout)
+
+    # ------------------------------------------------------------------
+    # Shared loop steps
+    # ------------------------------------------------------------------
+
+    def _first_config(self, config: ChatConfig) -> ChatConfig:
+        # This loop executes the tools, so the kit's own loop must stay off.
+        return config.model_copy(update={"tools": self._registry, "auto_execute_tools": False})
+
+    @staticmethod
+    def _wants_tools(response: LLMResponse) -> bool:
+        return response.finish_reason == FinishReason.TOOL_CALL and bool(response.tool_calls)
+
+    @staticmethod
+    def _next_config(
+        working: ChatConfig, question: str, response: LLMResponse, results: list[str]
+    ) -> ChatConfig:
+        """Config for the next turn; the user's question and earlier results stay in history."""
+        calls = ", ".join(
+            f"{tc.name}({', '.join(f'{k}={v!r}' for k, v in tc.arguments.items())})"
+            for tc in response.tool_calls
+        )
+        # Providers reject empty assistant messages, so always name the calls.
+        requested = f"[Requested tools: {calls}]"
+        said = f"{response.content}\n{requested}" if response.content else requested
+        return working.model_copy(
+            update={
+                "history": [
+                    *working.history,
+                    Message(role=MessageRole.USER, content=working.user_message),
+                    Message(role=MessageRole.ASSISTANT, content=said),
+                ],
+                "user_message": build_tool_followup_user_message(
+                    original_user_message=question,
+                    tool_calls=response.tool_calls,
+                    results=results,
+                ),
+            }
+        )
+
+    def _finish(self, response: LLMResponse) -> LLMResponse:
+        if self._wants_tools(response):
+            logger.warning(
+                "MCPAgent stopped after max_turns=%d with tool calls still pending",
+                self._max_turns,
             )
-
-        from ractogateway.mcp.multi_client import MCPMultiClient
-
-        async def _fetch() -> ToolRegistry:
-            async with MCPMultiClient(configs) as multi:
-                return await multi.to_registry()
-
-        registry = asyncio.run(_fetch())
-        return cls(kit, registry, max_turns=max_turns)
+        return response
 
     # ------------------------------------------------------------------
     # Sync agentic loop
@@ -307,31 +293,16 @@ class MCPAgent:
         LLMResponse
             Final response after tool calls are resolved.
         """
-        working_config = config.model_copy(update={"tools": self._registry})
-        response = self._kit.chat(working_config)
-
+        working = self._first_config(config)
+        response: LLMResponse = self._kit.chat(working)
         for _ in range(self._max_turns):
-            if response.finish_reason != FinishReason.TOOL_CALL or not response.tool_calls:
+            if not self._wants_tools(response):
                 break
-
             results = _execute_tool_calls_sync(response.tool_calls, self._registry)
-            tool_msg = _format_tool_results(response.tool_calls, results)
-
-            new_history = [
-                *working_config.history,
-                Message(role=MessageRole.ASSISTANT, content=response.content or ""),
-                Message(role=MessageRole.USER, content=tool_msg),
-            ]
-            working_config = working_config.model_copy(
-                update={
-                    "history": new_history,
-                    "user_message": "Continue based on the tool results above.",
-                    "tools": self._registry,
-                }
-            )
-            response = self._kit.chat(working_config)
-
-        return response
+            working = self._next_config(working, config.user_message, response, results)
+            following: LLMResponse = self._kit.chat(working)
+            response = accumulate_response(response, following.model_copy())
+        return self._finish(response)
 
     # ------------------------------------------------------------------
     # Async agentic loop
@@ -340,8 +311,9 @@ class MCPAgent:
     async def arun(self, config: ChatConfig) -> LLMResponse:
         """Run the agentic loop asynchronously.
 
-        Supports async tool callables (``async def``); sync callables are
-        called directly.
+        Tool calls from one turn run concurrently.  Sync callables, including
+        the remote ones from ``to_registry()``, run in worker threads so the
+        event loop is never blocked.
 
         Parameters
         ----------
@@ -353,31 +325,18 @@ class MCPAgent:
         LLMResponse
             Final response after tool calls are resolved.
         """
-        working_config = config.model_copy(update={"tools": self._registry})
-        response = await self._kit.achat(working_config)
-
+        working = self._first_config(config)
+        response: LLMResponse = await self._kit.achat(working)
         for _ in range(self._max_turns):
-            if response.finish_reason != FinishReason.TOOL_CALL or not response.tool_calls:
+            if not self._wants_tools(response):
                 break
-
-            results = await _execute_tool_calls_async(response.tool_calls, self._registry)
-            tool_msg = _format_tool_results(response.tool_calls, results)
-
-            new_history = [
-                *working_config.history,
-                Message(role=MessageRole.ASSISTANT, content=response.content or ""),
-                Message(role=MessageRole.USER, content=tool_msg),
-            ]
-            working_config = working_config.model_copy(
-                update={
-                    "history": new_history,
-                    "user_message": "Continue based on the tool results above.",
-                    "tools": self._registry,
-                }
+            results = await _execute_tool_calls_async(
+                response.tool_calls, self._registry, timeout=self._tool_timeout
             )
-            response = await self._kit.achat(working_config)
-
-        return response
+            working = self._next_config(working, config.user_message, response, results)
+            following: LLMResponse = await self._kit.achat(working)
+            response = accumulate_response(response, following.model_copy())
+        return self._finish(response)
 
     # ------------------------------------------------------------------
     # Informational
@@ -385,18 +344,16 @@ class MCPAgent:
 
     @property
     def registry(self) -> ToolRegistry:
-        """The :class:`ToolRegistry` used by this agent."""
+        """The :class:`~ractogateway.tools.registry.ToolRegistry` used by this agent."""
         return self._registry
 
     @property
     def max_turns(self) -> int:
-        """Maximum number of tool-call rounds per :meth:`run` call."""
+        """Maximum number of tool-call rounds per ``run`` call."""
         return self._max_turns
 
     def __repr__(self) -> str:
         kit_name = type(self._kit).__name__
         return (
-            f"MCPAgent(kit={kit_name!r}, "
-            f"tools={self._registry.schemas.__len__()}, "
-            f"max_turns={self._max_turns})"
+            f"MCPAgent(kit={kit_name!r}, tools={len(self._registry)}, max_turns={self._max_turns})"
         )

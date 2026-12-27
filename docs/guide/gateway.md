@@ -124,6 +124,37 @@ strings.
 - `embed` uses only the kits that have embeddings (Anthropic has none).
 - When every kit fails, `AllProvidersFailedError.errors` lists each failure.
 
+### One retry budget for the whole chain
+
+Retries at every layer (the fallback chain, each kit's `RetryPolicy`, a
+stream's pre-first-chunk retries) draw from **one shared `RetryBudget`** per
+request. Without it, three kits each retrying three times would mean up to
+nine extra provider calls for one request; with it, the request makes at most
+`len(kits)` first attempts plus the budget.
+
+```python
+from ractogateway import FallbackKit, RetryBudget, RetryPolicy
+
+kit = FallbackKit(
+    ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"],
+    retry=RetryPolicy(max_attempts=3),
+    retry_budget=2,                     # at most 2 retries across the whole chain
+)
+# or a factory, to also cap total back-off time per request:
+kit = FallbackKit(
+    ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"],
+    retry_budget=lambda: RetryBudget(3, max_wait_seconds=10),
+)
+```
+
+The default budget is `retry.max_attempts - 1` (2 without a policy).
+`retry_budget=None` turns sharing off (each layer uses its own policy).
+Budgets nest safely: an inner kit cannot grant itself fresh retries inside an
+outer budget. Use `ractogateway.resilience.retry_budget(...)` to apply one
+budget to your own code paths.
+
+*New in 0.4.3.*
+
 ## Cost on every response
 
 `LLMResponse.cost_usd` is the estimated USD cost of the call. It includes
@@ -253,22 +284,57 @@ kit.chat(config, user_id="alice")      # BudgetExceededError once alice spends $
    requests running at the same time see that reservation, so a burst of 50
    parallel requests cannot all slip under a limit that only one of them
    fits. At most one call can go over the limit, by its own cost.
-2. After the call, the reservation is replaced by the real `cost_usd`
-   (which includes every retry and tool turn).
+2. After the call, the reservation is *settled against what the call really
+   used*: the response's `cost_usd`, or, when the model has no price, its
+   actual token `usage` priced by the unknown-price policy below. Every retry
+   and tool turn is included.
 3. If the call fails, the reservation is released and nothing is charged.
 
-**Models with no known price** (not in the price table) are *not* free.
-By default they are charged the reserved estimate. Choose instead:
+**In-flight cap.** A per-user budget lets each user hold at most
+`max_in_flight` reservations at once (default 16); the next call raises
+`TooManyInFlightError` until one finishes. This stops one user from parking
+the whole budget in slow calls. A reservation that is never settled (a worker
+crashed) expires after `hold_ttl_seconds` (default 15 minutes).
 
-| Option | Effect |
+```python
+from ractogateway import SpendBudget, TooManyInFlightError
+
+budget = SpendBudget(max_usd=5.0, max_in_flight=4, hold_ttl_seconds=600)
+```
+
+### Models with no known price: one policy
+
+A model missing from the price table is never free. One
+`UnknownPricePolicy` decides what it costs, and the same policy is used
+everywhere: the estimate before the call, the settlement after it, and
+`record()`. Telemetry reports the cost as unknown (`None`), never `$0`.
+
+| `unknown_price=` | Effect |
 | --- | --- |
-| `unknown_cost_usd=0.05` | Charge a fixed amount per unpriced call |
-| `strict_unknown_price=True` | Refuse calls to unpriced models |
-| Add the model to the price table | Charge the real price (see [Keeping prices current](#keeping-prices-current)) |
+| `"max_known"` (default) | Price the call's real tokens at the highest input and output rates in the table (fail closed, but proportional) |
+| `UnknownPricePolicy("fixed", 0.05)` | Charge a fixed amount per call |
+| `"reject"` | Refuse the call before it is made (`UnknownModelPriceError`) |
+| add the model to the price table | Charge the real price (see [Keeping prices current](#keeping-prices-current)) |
 
-Use `per_user=False` for one shared budget. The default store is in-process.
-For several workers, pass `store=` an object with `add(key, amount, window)`
-and `total(key, window)`, for example one backed by Redis.
+```python
+from ractogateway import SpendBudget, UnknownPricePolicy
+
+budget = SpendBudget(max_usd=5.0, unknown_price=UnknownPricePolicy("fixed", 0.05))
+```
+
+When a call reports no token usage at all, the reserved estimate is charged.
+
+Use `per_user=False` for one shared budget (no in-flight cap by default).
+The default store is in-process. For several workers, pass `store=` an object
+with `add(key, amount, window)` and `total(key, window)`, for example one
+backed by Redis.
+
+*Changed in 0.4.3:* budgets settle against actual usage, cap in-flight holds
+per user and expire stale holds; `unknown_cost_usd=` and
+`strict_unknown_price=` are deprecated in favour of `unknown_price=` (they
+still work and warn; removal in 0.6.0).
+*Changed in 0.4.2:* unpriced models used to cost `$0` against the budget, and
+parallel requests could overshoot the limit.
 
 *Changed in 0.4.2:* unpriced models used to cost `$0` against the budget, and
 parallel requests could overshoot the limit.

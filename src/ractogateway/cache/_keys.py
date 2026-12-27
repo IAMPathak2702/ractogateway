@@ -38,7 +38,7 @@ def _tools_payload(tools: Any) -> list[Any]:
     for schema in getattr(tools, "schemas", []) or []:
         try:
             body: Any = schema.to_json_schema()
-        except Exception:
+        except (TypeError, ValueError, AttributeError):  # schema not JSON-serialisable
             body = repr(schema)
         out.append([getattr(schema, "name", ""), getattr(schema, "description", ""), body])
     out.sort(key=lambda item: str(item[0]))
@@ -61,7 +61,7 @@ def _response_model_payload(response_model: Any) -> Any:
         return None
     try:
         return response_model.model_json_schema()
-    except Exception:
+    except (TypeError, ValueError, AttributeError):  # PydanticUserError is a TypeError
         return f"{response_model.__module__}.{response_model.__qualname__}"
 
 

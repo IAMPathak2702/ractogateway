@@ -21,6 +21,8 @@ from ractogateway.evaluation.llm._common import (
     list_of_strings,
     require_keys,
 )
+from ractogateway.identifiers import iban_valid as _shared_iban
+from ractogateway.identifiers import luhn_valid as _shared_luhn
 
 # ── opinion-based judges (DeepEval Toxicity / Bias) ────────────────────────
 
@@ -113,27 +115,13 @@ class Bias(_OpinionMetric):
 
 
 def luhn_valid(digits: str) -> bool:
-    """Luhn checksum (credit cards)."""
-    nums = [int(c) for c in digits if c.isdigit()]
-    if len(nums) < 12:
-        return False
-    total = 0
-    for i, d in enumerate(reversed(nums)):
-        if i % 2:
-            d *= 2
-            if d > 9:
-                d -= 9
-        total += d
-    return total % 10 == 0
+    """Luhn checksum (credit cards); see :func:`ractogateway.identifiers.luhn_valid`."""
+    return _shared_luhn(digits)
 
 
 def iban_valid(iban: str) -> bool:
-    """ISO 13616 mod-97 check."""
-    s = re.sub(r"\s", "", iban).upper()
-    if not re.fullmatch(r"[A-Z]{2}\d{2}[A-Z0-9]{10,30}", s):
-        return False
-    moved = s[4:] + s[:4]
-    return int("".join(str(int(ch, 36)) for ch in moved)) % 97 == 1
+    """ISO 13616 mod-97 check; see :func:`ractogateway.identifiers.iban_valid`."""
+    return _shared_iban(iban)
 
 
 _PII_PATTERNS: dict[str, re.Pattern[str]] = {

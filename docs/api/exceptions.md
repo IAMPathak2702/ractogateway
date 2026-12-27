@@ -22,3 +22,13 @@ RactoGatewayError
              RactoGatewayConnectionError, ResponseModelValidationError
    :show-inheritance:
 ```
+
+## Deprecation warnings (0.4.3)
+
+See {doc}`../guide/versioning`.
+
+```{eval-rst}
+.. automodule:: ractogateway._deprecation
+   :members:
+   :show-inheritance:
+```

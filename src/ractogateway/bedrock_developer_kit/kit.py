@@ -24,16 +24,16 @@ import json as _json
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
-from ractogateway._chat_pipeline import ChatPipelineMixin
+from ractogateway._chat_pipeline import ChatPipelineMixin, flush_tool_calls
 from ractogateway._models.chat import ChatConfig
 from ractogateway._models.embedding import EmbeddingConfig, EmbeddingResponse, EmbeddingVector
 from ractogateway._models.stream import StreamChunk, StreamDelta
-from ractogateway.adapters.base import FinishReason, ToolCallResult
+from ractogateway.adapters.base import FinishReason
 from ractogateway.adapters.bedrock_kit import (
     DEFAULT_BEDROCK_MODEL,
     BedrockLLMKit,
     BedrockStreamState,
-    raise_bedrock_error,
+    bedrock_errors,
     wrap_bedrock_error,
 )
 from ractogateway.bedrock_developer_kit._models import (
@@ -114,23 +114,9 @@ class BedrockDeveloperKit(ChatPipelineMixin):
         metrics: GatewayMetricsMiddleware | None = None,
         retry: RetryPolicy | None = None,
     ) -> None:
-        if model == "auto" and router is None:
-            raise ValueError(
-                "model='auto' requires a CostAwareRouter.  "
-                "Pass router=CostAwareRouter([...]) to the kit."
-            )
-        self._model = model
         self._embedding_model = embedding_model
         self._image_model = image_model
         self._rerank_model = rerank_model
-        self._default_prompt = default_prompt
-        self._exact_cache = exact_cache
-        self._semantic_cache = semantic_cache
-        self._router = router
-        self._truncator = truncator
-        self._tracer = tracer
-        self._metrics = metrics
-        self._retry = retry
         self._conn: dict[str, Any] = {
             "region_name": region_name,
             "aws_access_key_id": aws_access_key_id,
@@ -141,24 +127,26 @@ class BedrockDeveloperKit(ChatPipelineMixin):
             "boto_config": boto_config,
             "guardrail_config": guardrail_config,
         }
-        self._adapters: dict[str, BedrockLLMKit] = {}
+        self._initial_client = client
+        self._init_pipeline(
+            model=model,
+            placeholder_model=DEFAULT_BEDROCK_MODEL,
+            default_prompt=default_prompt,
+            exact_cache=exact_cache,
+            semantic_cache=semantic_cache,
+            router=router,
+            truncator=truncator,
+            tracer=tracer,
+            metrics=metrics,
+            retry=retry,
+        )
+
+    def _new_adapter(self, model: str) -> BedrockLLMKit:
         # One shared client for every model (boto3 clients are thread-safe).
-        first = self._get_adapter(model if model != "auto" else DEFAULT_BEDROCK_MODEL, client)
-        self._adapter = first
-
-    # ------------------------------------------------------------------
-    # Adapter pool
-    # ------------------------------------------------------------------
-
-    def _get_adapter(self, model: str, client: Any = None) -> BedrockLLMKit:
-        if model not in self._adapters:
-            shared = client
-            if shared is None and self._adapters:
-                shared = next(iter(self._adapters.values()))._make_client()
-            self._adapters[model] = BedrockLLMKit(model=model, client=shared, **self._conn)
-        adapter = self._adapters[model]
-        adapter.retry_policy = self._retry
-        return adapter
+        shared = self._initial_client
+        if shared is None and self._adapters:
+            shared = next(iter(self._adapters.values()))._make_client()
+        return BedrockLLMKit(model=model, client=shared, **self._conn)
 
     @property
     def client(self) -> Any:
@@ -234,7 +222,7 @@ class BedrockDeveloperKit(ChatPipelineMixin):
     @staticmethod
     def _final_chunk(state: BedrockStreamState, raw: Any) -> StreamChunk:
         state.final_emitted = True
-        tool_calls = _flush_tool_calls(state.tool_calls)
+        tool_calls = flush_tool_calls(state.tool_calls)
         finish = state.finish_reason
         if tool_calls and finish is FinishReason.STOP:
             finish = FinishReason.TOOL_CALL
@@ -333,12 +321,10 @@ class BedrockDeveloperKit(ChatPipelineMixin):
         """Embed texts with Amazon Titan or Cohere Embed models on Bedrock."""
         model = config.model or self._embedding_model
         client = self.client
-        try:
+        with bedrock_errors():
             if "cohere." in model:
                 return self._embed_cohere(client, model, config)
             return self._embed_titan(client, model, config)
-        except Exception as exc:
-            raise_bedrock_error(exc)
 
     async def aembed(self, config: EmbeddingConfig) -> EmbeddingResponse:
         """Async embedding (boto3 call runs in a worker thread)."""
@@ -435,10 +421,8 @@ class BedrockDeveloperKit(ChatPipelineMixin):
                 "imageGenerationConfig": gen,
             }
         body.update(config.extra)
-        try:
+        with bedrock_errors():
             data = self._invoke_json(self.client, model, body)
-        except Exception as exc:
-            raise_bedrock_error(exc)
         if data.get("error"):
             raise ValueError(f"[bedrock] {model}: {data['error']}")
         images: list[bytes] = []
@@ -467,10 +451,8 @@ class BedrockDeveloperKit(ChatPipelineMixin):
         if model.startswith("cohere.") or ".cohere." in model:
             body["api_version"] = 2
         body.update(config.extra)
-        try:
+        with bedrock_errors():
             data = self._invoke_json(self.client, model, body)
-        except Exception as exc:
-            raise_bedrock_error(exc)
         results: list[RerankResult] = []
         for item in data.get("results") or []:
             idx = int(item.get("index", -1))
@@ -512,7 +494,7 @@ class BedrockDeveloperKit(ChatPipelineMixin):
             kw["byProvider"] = provider
         if output_modality:
             kw["byOutputModality"] = output_modality.upper()
-        try:
+        with bedrock_errors():
             summaries = control.list_foundation_models(**kw).get("modelSummaries", [])
             models = [
                 BedrockModelInfo(
@@ -544,20 +526,4 @@ class BedrockDeveloperKit(ChatPipelineMixin):
                     token = page.get("nextToken")
                     if not token:
                         break
-        except Exception as exc:
-            raise_bedrock_error(exc)
         return models
-
-
-def _flush_tool_calls(acc: dict[int, dict[str, Any]]) -> list[ToolCallResult]:
-    results: list[ToolCallResult] = []
-    for idx in sorted(acc):
-        entry = acc[idx]
-        try:
-            args = _json.loads(entry["args"]) if entry["args"] else {}
-        except _json.JSONDecodeError:
-            args = {"_raw": entry["args"]}
-        if not isinstance(args, dict):
-            args = {"_raw": entry["args"]}
-        results.append(ToolCallResult(id=entry["id"], name=entry["name"], arguments=args))
-    return results

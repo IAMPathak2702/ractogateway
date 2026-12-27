@@ -85,7 +85,6 @@ from typing import Any, Literal
 from ractogateway._models.chat import ChatConfig
 from ractogateway.adapters.base import LLMResponse
 from ractogateway.pipelines.list_classifier._models import (
-    AuditEntry,
     ClassifierRateLimitExceededError,
     ClassifierResult,
     ClassifierUsage,
@@ -141,7 +140,7 @@ def _build_kit(
 
     module_path, class_name = _PROVIDER_MAP[provider_lower]
     try:
-        from importlib import import_module  # noqa: PLC0415
+        from importlib import import_module
 
         mod = import_module(module_path)
         kit_cls = getattr(mod, class_name)
@@ -301,7 +300,7 @@ def _llm_response_to_result(response: LLMResponse) -> ClassifierResult | None:
 # ---------------------------------------------------------------------------
 
 
-def _build_classifier_message(  # noqa: PLR0913
+def _build_classifier_message(
     user_query: str,
     options: list[str],
     selection_mode: str,
@@ -496,7 +495,7 @@ def _all_scores(data: dict[str, Any], options: list[str]) -> dict[str, float] | 
     return scores
 
 
-def _parse_and_validate(  # noqa: PLR0913
+def _parse_and_validate(
     raw_content: str,
     options: list[str],
     options_enum: type[Enum],
@@ -644,7 +643,7 @@ class ListClassifierPipeline:
         )
     """
 
-    def __init__(  # noqa: PLR0913
+    def __init__(
         self,
         kit: Any,
         *,
@@ -732,7 +731,7 @@ class ListClassifierPipeline:
     # ------------------------------------------------------------------
 
     @classmethod
-    def from_provider(  # noqa: PLR0913
+    def from_provider(
         cls,
         provider: str,
         model: str,
@@ -741,7 +740,7 @@ class ListClassifierPipeline:
         base_url: str | None = None,
         options: list[str] | None = None,
         **kwargs: Any,
-    ) -> "ListClassifierPipeline":
+    ) -> ListClassifierPipeline:
         """Create a pipeline by specifying provider + model — no kit import needed.
 
         Parameters
@@ -885,7 +884,7 @@ class ListClassifierPipeline:
     # Public sync API
     # ------------------------------------------------------------------
 
-    def run(  # noqa: PLR0913
+    def run(
         self,
         user_query: str,
         *,
@@ -980,7 +979,7 @@ class ListClassifierPipeline:
         )
         return self._format_output(result, cfg["output_format"])
 
-    def batch_run(  # noqa: PLR0913
+    def batch_run(
         self,
         queries: list[str],
         *,
@@ -1008,23 +1007,23 @@ class ListClassifierPipeline:
         list
             One result per query, in the same order.
         """
-        shared: dict[str, Any] = dict(
-            options=options,
-            selection_mode=selection_mode,
-            output_format=output_format,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            confidence_threshold=confidence_threshold,
-            session_id=session_id,
-            user_id=user_id,
-        )
+        shared: dict[str, Any] = {
+            "options": options,
+            "selection_mode": selection_mode,
+            "output_format": output_format,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "confidence_threshold": confidence_threshold,
+            "session_id": session_id,
+            "user_id": user_id,
+        }
         return [self.run(q, **shared) for q in queries]
 
     # ------------------------------------------------------------------
     # Public async API
     # ------------------------------------------------------------------
 
-    async def arun(  # noqa: PLR0913
+    async def arun(
         self,
         user_query: str,
         *,
@@ -1092,7 +1091,7 @@ class ListClassifierPipeline:
         )
         return self._format_output(result, cfg["output_format"])
 
-    async def abatch_run(  # noqa: PLR0913
+    async def abatch_run(
         self,
         queries: list[str],
         *,
@@ -1122,16 +1121,16 @@ class ListClassifierPipeline:
         list
             Results in the same order as *queries*.
         """
-        shared: dict[str, Any] = dict(
-            options=options,
-            selection_mode=selection_mode,
-            output_format=output_format,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            confidence_threshold=confidence_threshold,
-            session_id=session_id,
-            user_id=user_id,
-        )
+        shared: dict[str, Any] = {
+            "options": options,
+            "selection_mode": selection_mode,
+            "output_format": output_format,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "confidence_threshold": confidence_threshold,
+            "session_id": session_id,
+            "user_id": user_id,
+        }
 
         if max_concurrency is None:
             return list(await asyncio.gather(*(self.arun(q, **shared) for q in queries)))
@@ -1329,7 +1328,7 @@ class ListClassifierPipeline:
     # Config resolution
     # ------------------------------------------------------------------
 
-    def _resolve_config(  # noqa: PLR0913
+    def _resolve_config(
         self,
         *,
         options: Any,
@@ -1494,7 +1493,7 @@ class ListClassifierPipeline:
                 latency_ms=latency_ms,
             )
             self._audit_logger.log(entry)
-        except Exception as exc:  # noqa: BLE001 - audit errors must never break the pipeline
+        except Exception as exc:  # best-effort: logged with traceback, never fatal
             logger.warning("Classifier audit log write failed: %s", exc, exc_info=True)
 
     # ------------------------------------------------------------------
@@ -1506,7 +1505,7 @@ class ListClassifierPipeline:
             return
         try:
             allowed: bool = self._rate_limiter.check_and_consume(user_id, 500)
-        except Exception as exc:
+        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
             raise ClassifierRateLimitExceededError(
                 f"Rate limiter error for user '{user_id}': {exc}"
             ) from exc
