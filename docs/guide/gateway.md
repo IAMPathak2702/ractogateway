@@ -336,6 +336,9 @@ still work and warn; removal in 0.6.0).
 *Changed in 0.4.2:* unpriced models used to cost `$0` against the budget, and
 parallel requests could overshoot the limit.
 
+*Changed in 0.4.2:* unpriced models used to cost `$0` against the budget, and
+parallel requests could overshoot the limit.
+
 ## OpenAI-compatible HTTP proxy
 
 ```bash
