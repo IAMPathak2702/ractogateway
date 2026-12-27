@@ -24,60 +24,126 @@ Reliability: :func:`evaluate_agent` / :func:`aevaluate_agent` run the agent
 
 from __future__ import annotations
 
-from ractogateway.evaluation._stats import pass_at_k, pass_hat_k
-from ractogateway.evaluation.agent._judged import (
-    AgentGoalAccuracy,
-    MultiAgentHandoff,
-    PlanQuality,
-    ReasoningQuality,
-    TaskCompletion,
-    ToolCorrectness,
-    TopicAdherence,
-    TrajectoryAccuracyJudge,
-    render_trajectory,
-)
-from ractogateway.evaluation.agent._matching import (
-    CallMatcher,
-    ValueNormalizer,
-    args_match,
-    lcs_pairs,
-    match_trajectory,
-    max_matching,
-)
-from ractogateway.evaluation.agent._metrics import (
-    ArgumentCorrectness,
-    BudgetCheck,
-    ErrorRecovery,
-    LoopDetection,
-    PolicyCompliance,
-    RedundantCallRate,
-    StepEfficiency,
-    StopReasonCheck,
-    ToolCallAccuracy,
-    ToolCallF1,
-    ToolSelectionPrecision,
-    ToolSelectionRecall,
-    TrajectoryMatch,
-    find_loops,
-)
-from ractogateway.evaluation.agent._runner import (
-    AgentEvaluationReport,
-    AgentRunner,
-    TaskResult,
-    TauReward,
-    TrialResult,
-    aevaluate_agent,
-    evaluate_agent,
-    score_trajectory,
-)
-from ractogateway.evaluation.agent._trajectory import (
-    ToolCall,
-    Trajectory,
-    looks_like_error,
-    parse_args,
-    reference_trajectory,
-    trajectory_from_sample,
-)
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.evaluation._stats import pass_at_k, pass_hat_k
+    from ractogateway.evaluation.agent._judged import (
+        AgentGoalAccuracy,
+        MultiAgentHandoff,
+        PlanQuality,
+        ReasoningQuality,
+        TaskCompletion,
+        ToolCorrectness,
+        TopicAdherence,
+        TrajectoryAccuracyJudge,
+        render_trajectory,
+    )
+    from ractogateway.evaluation.agent._matching import (
+        CallMatcher,
+        ValueNormalizer,
+        args_match,
+        lcs_pairs,
+        match_trajectory,
+        max_matching,
+    )
+    from ractogateway.evaluation.agent._metrics import (
+        ArgumentCorrectness,
+        BudgetCheck,
+        ErrorRecovery,
+        LoopDetection,
+        PolicyCompliance,
+        RedundantCallRate,
+        StepEfficiency,
+        StopReasonCheck,
+        ToolCallAccuracy,
+        ToolCallF1,
+        ToolSelectionPrecision,
+        ToolSelectionRecall,
+        TrajectoryMatch,
+        find_loops,
+    )
+    from ractogateway.evaluation.agent._runner import (
+        AgentEvaluationReport,
+        AgentRunner,
+        TaskResult,
+        TauReward,
+        TrialResult,
+        aevaluate_agent,
+        evaluate_agent,
+        score_trajectory,
+    )
+    from ractogateway.evaluation.agent._trajectory import (
+        ToolCall,
+        Trajectory,
+        looks_like_error,
+        parse_args,
+        reference_trajectory,
+        trajectory_from_sample,
+    )
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.evaluation._stats": ("pass_at_k", "pass_hat_k"),
+            "ractogateway.evaluation.agent._judged": (
+                "AgentGoalAccuracy",
+                "MultiAgentHandoff",
+                "PlanQuality",
+                "ReasoningQuality",
+                "TaskCompletion",
+                "ToolCorrectness",
+                "TopicAdherence",
+                "TrajectoryAccuracyJudge",
+                "render_trajectory",
+            ),
+            "ractogateway.evaluation.agent._matching": (
+                "CallMatcher",
+                "ValueNormalizer",
+                "args_match",
+                "lcs_pairs",
+                "match_trajectory",
+                "max_matching",
+            ),
+            "ractogateway.evaluation.agent._metrics": (
+                "ArgumentCorrectness",
+                "BudgetCheck",
+                "ErrorRecovery",
+                "LoopDetection",
+                "PolicyCompliance",
+                "RedundantCallRate",
+                "StepEfficiency",
+                "StopReasonCheck",
+                "ToolCallAccuracy",
+                "ToolCallF1",
+                "ToolSelectionPrecision",
+                "ToolSelectionRecall",
+                "TrajectoryMatch",
+                "find_loops",
+            ),
+            "ractogateway.evaluation.agent._runner": (
+                "AgentEvaluationReport",
+                "AgentRunner",
+                "TaskResult",
+                "TauReward",
+                "TrialResult",
+                "aevaluate_agent",
+                "evaluate_agent",
+                "score_trajectory",
+            ),
+            "ractogateway.evaluation.agent._trajectory": (
+                "ToolCall",
+                "Trajectory",
+                "looks_like_error",
+                "parse_args",
+                "reference_trajectory",
+                "trajectory_from_sample",
+            ),
+        },
+    )
+
 
 __all__ = [
     # trace model

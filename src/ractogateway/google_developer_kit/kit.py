@@ -17,11 +17,10 @@ from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
 from ractogateway._chat_pipeline import ChatPipelineMixin, EmbeddingPipelineMixin
-from ractogateway._models.chat import ChatConfig
 from ractogateway._models.embedding import EmbeddingConfig, EmbeddingResponse, EmbeddingVector
 from ractogateway._models.stream import StreamChunk, StreamDelta
 from ractogateway.adapters.base import FinishReason, ToolCallResult
-from ractogateway.adapters.google_kit import GoogleLLMKit, build_google_contents
+from ractogateway.adapters.google_kit import GoogleLLMKit, google_usage, read_parts
 from ractogateway.prompts.engine import RactoPrompt
 
 if TYPE_CHECKING:
@@ -58,7 +57,7 @@ class GoogleDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
     api_key:
         Gemini API key.  Falls back to ``GEMINI_API_KEY`` env var.
     embedding_model:
-        Default embedding model.  Defaults to ``"text-embedding-004"``.
+        Default embedding model.  Defaults to ``"gemini-embedding-2"``.
     default_prompt:
         RACTO prompt used when ``ChatConfig.prompt`` is ``None``.
     exact_cache:
@@ -91,7 +90,7 @@ class GoogleDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
         model: str = "gemini-2.0-flash",
         *,
         api_key: str | None = None,
-        embedding_model: str = "text-embedding-004",
+        embedding_model: str = "gemini-embedding-2",
         default_prompt: RactoPrompt | None = None,
         exact_cache: ExactMatchCache | None = None,
         semantic_cache: SemanticCache | None = None,
@@ -123,9 +122,6 @@ class GoogleDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
     # Client factory
     # ------------------------------------------------------------------
 
-    def _new_sync_client(self) -> Any:
-        return self._adapter._make_client()
-
     def _async_client(self) -> Any:
         """The same ``genai.Client``; async calls go through its ``.aio`` namespace."""
         return self._sync_client()
@@ -135,41 +131,8 @@ class GoogleDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
         return self._sync_client()
 
     # ------------------------------------------------------------------
-    # Middleware helpers
-    # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
-    # Chat  (sync / async)
-    # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
     # Stream  (sync / async)
     # ------------------------------------------------------------------
-
-    def _stream_request(
-        self, prompt: RactoPrompt, model: str, config: ChatConfig, adapter: Any
-    ) -> Any:
-        """Gemini takes contents + a GenerateContentConfig, not a message list."""
-        from google.genai import types
-
-        gen_config = adapter._build_config(
-            tools=config.tools,
-            temperature=config.temperature,
-            max_tokens=config.max_tokens,
-            native_thinking=config.native_thinking,
-            thinking_budget=config.thinking_budget,
-            reasoning_effort=config.reasoning_effort,
-            **config.extra,
-        )
-        return {
-            "model": model,
-            "contents": build_google_contents(
-                self._pl_history(config), config.user_message, attachments=config.attachments
-            ),
-            "config": types.GenerateContentConfig(
-                system_instruction=prompt.compile(), **gen_config
-            ),
-        }
 
     def _stream_events(self, request: Any, model: str) -> Iterator[StreamChunk]:
         """Gemini ``generate_content_stream``."""
@@ -238,52 +201,19 @@ class GoogleDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
         accumulated_thinking: str,
         tool_calls: list[ToolCallResult],
     ) -> StreamChunk:
-        text_delta = ""
-        thinking_delta = ""
-
-        if event.candidates:
-            candidate = event.candidates[0]
-            if candidate.content and candidate.content.parts:
-                for part in candidate.content.parts:
-                    if getattr(part, "thought", False):
-                        if part.text:
-                            thinking_delta += part.text
-                    elif part.text:
-                        text_delta += part.text
-                    if part.function_call:
-                        fc = part.function_call
-                        tool_calls.append(
-                            ToolCallResult(
-                                id=getattr(fc, "id", "") or "",
-                                name=fc.name,
-                                arguments=dict(fc.args) if fc.args else {},
-                            ),
-                        )
-
-        accumulated += text_delta
-        accumulated_thinking += thinking_delta
+        text_parts, thinking_parts, new_calls = read_parts(event)
+        text, thinking = "".join(text_parts), "".join(thinking_parts)
+        tool_calls.extend(new_calls)
         is_last = bool(event.candidates and event.candidates[0].finish_reason is not None)
-
-        usage: dict[str, int] = {}
-        if is_last and hasattr(event, "usage_metadata") and event.usage_metadata:
-            um = event.usage_metadata
-            usage = {
-                "prompt_tokens": getattr(um, "prompt_token_count", 0) or 0,
-                "completion_tokens": getattr(um, "candidates_token_count", 0) or 0,
-                "total_tokens": getattr(um, "total_token_count", 0) or 0,
-            }
-
-        finish = (FinishReason.TOOL_CALL if tool_calls else FinishReason.STOP) if is_last else None
-        is_thinking_chunk = bool(thinking_delta) and not text_delta
-
+        finish = FinishReason.TOOL_CALL if tool_calls else FinishReason.STOP
         return StreamChunk(
-            delta=StreamDelta(text=text_delta, thinking=thinking_delta),
-            accumulated_text=accumulated,
-            accumulated_thinking=accumulated_thinking,
-            is_thinking=is_thinking_chunk,
-            finish_reason=finish,
+            delta=StreamDelta(text=text, thinking=thinking),
+            accumulated_text=accumulated + text,
+            accumulated_thinking=accumulated_thinking + thinking,
+            is_thinking=bool(thinking) and not text,
+            finish_reason=finish if is_last else None,
             tool_calls=tool_calls if is_last else [],
-            usage=usage,
+            usage=google_usage(getattr(event, "usage_metadata", None)) if is_last else {},
             is_final=is_last,
             raw=event,
         )

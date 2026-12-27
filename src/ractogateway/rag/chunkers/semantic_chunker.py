@@ -10,32 +10,14 @@ Install with:  pip install ractogateway[rag-nlp]
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ractogateway.rag.embedders.base import BaseEmbedder
 
 
-def _require_nltk() -> Any:
-    try:
-        import nltk
-    except ImportError as exc:
-        raise ImportError(
-            "SemanticChunker requires the 'nltk' package. "
-            "Install it with:  pip install ractogateway[rag-nlp]"
-        ) from exc
-    try:
-        nltk.data.find("tokenizers/punkt")
-    except LookupError:
-        nltk.download("punkt", quiet=True)
-    try:
-        nltk.data.find("tokenizers/punkt_tab")
-    except LookupError:
-        nltk.download("punkt_tab", quiet=True)
-    return nltk
-
-
-from ractogateway.rag._models.document import Chunk, ChunkMetadata, Document
+from ractogateway.rag._models.document import Chunk, Document
+from ractogateway.rag.chunkers._sentences import chunk_groups, make_chunk, require_nltk
 from ractogateway.rag.chunkers.base import BaseChunker
 
 
@@ -77,11 +59,11 @@ class SemanticChunker(BaseChunker):
         self.language = language
 
     def chunk(self, document: Document) -> list[Chunk]:
-        nltk = _require_nltk()
+        nltk = require_nltk("SemanticChunker")
         sentences = nltk.sent_tokenize(document.content, language=self.language)
 
         if len(sentences) <= self.min_chunk_size:
-            return self._make_single_chunk(document, sentences)
+            return [make_chunk(document, " ".join(sentences), 0, 0, 1)]
 
         # Embed all sentences (batched)
         embeddings = self.embedder.embed(sentences)
@@ -103,47 +85,4 @@ class SemanticChunker(BaseChunker):
             sentences[split_indices[i] : split_indices[i + 1]]
             for i in range(len(split_indices) - 1)
         ]
-        total = len(groups)
-        chunks: list[Chunk] = []
-        cursor = 0
-        for idx, group in enumerate(groups):
-            text = " ".join(group)
-            start = document.content.find(group[0], cursor)
-            if start == -1:
-                start = cursor
-            end = start + len(text)
-            cursor = start
-            chunks.append(
-                Chunk(
-                    doc_id=document.doc_id,
-                    content=text,
-                    metadata=ChunkMetadata(
-                        source=document.source,
-                        chunk_index=idx,
-                        total_chunks=total,
-                        start_char=start,
-                        end_char=end,
-                        doc_id=document.doc_id,
-                        extra=dict(document.metadata),
-                    ),
-                )
-            )
-        return chunks
-
-    def _make_single_chunk(self, document: Document, sentences: list[str]) -> list[Chunk]:
-        text = " ".join(sentences)
-        return [
-            Chunk(
-                doc_id=document.doc_id,
-                content=text,
-                metadata=ChunkMetadata(
-                    source=document.source,
-                    chunk_index=0,
-                    total_chunks=1,
-                    start_char=0,
-                    end_char=len(text),
-                    doc_id=document.doc_id,
-                    extra=dict(document.metadata),
-                ),
-            )
-        ]
+        return chunk_groups(document, groups)

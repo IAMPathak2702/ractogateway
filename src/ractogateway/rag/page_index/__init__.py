@@ -16,21 +16,48 @@ Quick start::
     print(response.answer.content)
 """
 
-from ractogateway.rag.page_index._models import (
-    PageEntry,
-    PageIndexResponse,
-    PageIndexResult,
-)
-from ractogateway.rag.page_index._ocr import (
-    AWSTextractBackend,
-    AzureDocumentIntelligenceBackend,
-    BaseOcrBackend,
-    EasyOcrBackend,
-    GoogleDocumentAIBackend,
-    GoogleVisionBackend,
-    TesseractOcrBackend,
-)
-from ractogateway.rag.page_index.pipeline import PageIndexRAG
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.rag.page_index._models import (
+        PageEntry,
+        PageIndexResponse,
+        PageIndexResult,
+    )
+    from ractogateway.rag.page_index._ocr import (
+        AWSTextractBackend,
+        AzureDocumentIntelligenceBackend,
+        BaseOcrBackend,
+        EasyOcrBackend,
+        GoogleDocumentAIBackend,
+        GoogleVisionBackend,
+        TesseractOcrBackend,
+    )
+    from ractogateway.rag.page_index.pipeline import PageIndexRAG
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.rag.page_index._models": (
+                "PageEntry",
+                "PageIndexResponse",
+                "PageIndexResult",
+            ),
+            "ractogateway.rag.page_index._ocr": (
+                "AWSTextractBackend",
+                "AzureDocumentIntelligenceBackend",
+                "BaseOcrBackend",
+                "EasyOcrBackend",
+                "GoogleDocumentAIBackend",
+                "GoogleVisionBackend",
+                "TesseractOcrBackend",
+            ),
+            "ractogateway.rag.page_index.pipeline": ("PageIndexRAG",),
+        },
+    )
+
 
 __all__ = [
     "PageIndexRAG",

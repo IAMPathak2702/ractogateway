@@ -1,7 +1,7 @@
 # Using RactoGateway: guide for AI coding agents
 
 This file ships inside the `ractogateway` package. It tells coding assistants how to
-write correct code with the library. Version: 0.5.0. Full docs:
+write correct code with the library. Version: 0.5.1. Full docs:
 https://ractogateway.readthedocs.io (complete text: https://ractogateway.readthedocs.io/llms-full.txt).
 
 ## What it is
@@ -193,7 +193,8 @@ kit.chat(rg.ChatConfig(user_message="...", prompt_caching=True), user_id="alice"
 - `GuardrailViolation`, `BudgetExceededError` and `AllProvidersFailedError` are `RactoGatewayError`s.
 - Server: `ractogateway serve --model alias=a/b,c/d --api-key KEY` (extra `[server]`); no tool calling through the proxy.
   Only aliases are served unless `--allow-any-model`; a non-local `--host` needs `--api-key`.
-- `SpendBudget` reserves before each call (no concurrent overshoot), settles against the
+- `SpendBudget` reserves the highest cost for `max_tokens` before each call and refuses a call
+  that does not fit (`allow_overshoot=True`: one call may go over). It settles against the
   call's real usage, caps in-flight holds per user (`max_in_flight=16`,
   `TooManyInFlightError`) and expires stale holds (`hold_ttl_seconds=900`).
 - Unknown model prices: one policy, `SpendBudget(unknown_price="max_known" | "reject" |
@@ -202,6 +203,9 @@ kit.chat(rg.ChatConfig(user_message="...", prompt_caching=True), user_id="alice"
 - `FallbackKit` falls back only on provider failures (timeouts, 429, 5xx, auth) and has a
   circuit breaker (`breaker_threshold=5`, `breaker_cooldown=30.0`). All retry layers in
   one request share `retry_budget=` (an int or `lambda: RetryBudget(n, max_wait_seconds=s)`).
+- Gemini embeddings default to `gemini-embedding-2` (3,072 dimensions); not compatible with
+  vectors from older models.
+- Ollama: `local.Chat(model=..., num_ctx=8192)` sets the context window (memory use grows with it).
 - `SemanticCache(embed_fn=..., index="auto")` searches a vector index (NumPy/FAISS).
 - `RedisRateLimiter` is a sliding window by default (`RateLimitConfig(window_seconds=60,
   algorithm="sliding" | "fixed")`).
@@ -241,6 +245,8 @@ with MCPSession(cfg) as session:                # one connection, so the server 
   (new connection per call) or `MCPSession(cfg).to_registry()`.
 - `call_tool()` returns `MCPToolResult(is_error=True)` on tool failure; registry callables raise
   `MCPToolError`. An unreachable server raises `ConnectionError`.
+- Over HTTP, clients get a general message instead of exception text
+  (`MCPServerSettings(mask_errors=False)` sends it). `MCPClientConfig.timeout` is 60 s by default.
 - Server memory is per process: lost on restart, not shared between workers.
 - stdio servers get a safe subset of the environment; pass API keys with `env={...}`.
 

@@ -8,15 +8,13 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from ractogateway.rag.embedders._api import ApiEmbedder
 from ractogateway.rag.embedders._utils import (
-    batched,
     get_field,
-    postprocess,
     require_module,
     resolve_prefixes,
     to_matrix,
 )
-from ractogateway.rag.embedders.base import BaseEmbedder
 
 
 def _require_ollama() -> Any:
@@ -33,7 +31,7 @@ _KNOWN_DIMS: dict[str, int] = {
 }
 
 
-class OllamaEmbedder(BaseEmbedder):
+class OllamaEmbedder(ApiEmbedder):
     """Embed texts with a local Ollama server (``/api/embed``).
 
     Pull a model first, e.g. ``ollama pull bge-m3``.
@@ -61,6 +59,8 @@ class OllamaEmbedder(BaseEmbedder):
         How long the model stays loaded (e.g. ``"5m"``); ``None`` = default.
     """
 
+    _DIMS = _KNOWN_DIMS
+
     def __init__(
         self,
         model: str = "bge-m3",
@@ -80,23 +80,12 @@ class OllamaEmbedder(BaseEmbedder):
         self._batch_size = batch_size
         self._normalize = normalize
         self._dimensions = dimensions
-        self._query_prefix, self._document_prefix = resolve_prefixes(
+        self._query_mode, self._document_mode = resolve_prefixes(
             model, query_prefix, document_prefix
         )
         self._timeout = timeout
         self._truncate = truncate
         self._keep_alive = keep_alive
-
-    @property
-    def model(self) -> str:
-        """The model id this embedder was configured with."""
-        return self._model
-
-    @property
-    def dimension(self) -> int:
-        if self._dimensions is not None:
-            return self._dimensions
-        return _KNOWN_DIMS.get(self._model, -1)
 
     def _client_kwargs(self) -> dict[str, Any]:
         kw: dict[str, Any] = {}
@@ -112,35 +101,13 @@ class OllamaEmbedder(BaseEmbedder):
             kw["keep_alive"] = self._keep_alive
         return kw
 
-    def _finish(self, vectors: list[list[float]]) -> list[list[float]]:
-        return postprocess(vectors, dimensions=self._dimensions, normalize=self._normalize)
-
-    def _run(self, texts: list[str], prefix: str) -> list[list[float]]:
+    def _connect(self, *, async_: bool) -> Any:
         ollama = _require_ollama()
-        client = ollama.Client(**self._client_kwargs())
-        out: list[list[float]] = []
-        for batch in batched([prefix + t for t in texts], self._batch_size):
-            response = client.embed(**self._call_kwargs(batch))
-            out.extend(to_matrix(get_field(response, "embeddings", [])))
-        return self._finish(out)
+        cls = ollama.AsyncClient if async_ else ollama.Client
+        return cls(**self._client_kwargs())
 
-    async def _arun(self, texts: list[str], prefix: str) -> list[list[float]]:
-        ollama = _require_ollama()
-        client = ollama.AsyncClient(**self._client_kwargs())
-        out: list[list[float]] = []
-        for batch in batched([prefix + t for t in texts], self._batch_size):
-            response = await client.embed(**self._call_kwargs(batch))
-            out.extend(to_matrix(get_field(response, "embeddings", [])))
-        return self._finish(out)
+    def _request(self, client: Any, batch: list[str], mode: Any) -> Any:
+        return client.embed(**self._call_kwargs([mode + text for text in batch]))
 
-    def embed(self, texts: list[str]) -> list[list[float]]:
-        return self._run(texts, self._document_prefix)
-
-    async def aembed(self, texts: list[str]) -> list[list[float]]:
-        return await self._arun(texts, self._document_prefix)
-
-    def embed_query(self, text: str) -> list[float]:
-        return self._run([text], self._query_prefix)[0]
-
-    async def aembed_query(self, text: str) -> list[float]:
-        return (await self._arun([text], self._query_prefix))[0]
+    def _vectors(self, response: Any, count: int) -> list[list[float]]:
+        return to_matrix(get_field(response, "embeddings", []))

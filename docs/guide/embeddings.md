@@ -36,6 +36,14 @@ Both local embedders support `revision=` pinning, `cache_folder` / `cache_dir`,
 `local_files_only`, `trust_remote_code` (off by default), fp16 on GPU, batching,
 `max_length` and `normalize`.
 
+### Gemini: moving from `text-embedding-004`
+
+Google shut that model down. `GoogleDeveloperKit` and `GoogleEmbedder` now default to
+`gemini-embedding-2`, with 3,072 dimensions instead of 768. Old and new vectors cannot be
+compared, so create a new collection and embed your documents again. The `google` preset
+below stays on `gemini-embedding-001`, whose vectors are not compatible with
+`gemini-embedding-2` either.
+
 ### Presets
 
 ```python

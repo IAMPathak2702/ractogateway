@@ -320,7 +320,7 @@ def _hamming_similarity(hash_int_a: int, hash_int_b: int) -> float:
     O(1) — XOR + popcount, no PIL or imagehash required after pre-computation.
     64-bit hash → max hamming distance = 64.
     """
-    distance = bin(hash_int_a ^ hash_int_b).count("1")
+    distance = (hash_int_a ^ hash_int_b).bit_count()
     return (1.0 - distance / 64.0) * 100.0
 
 

@@ -43,8 +43,22 @@ Quick start::
     #   celery -A tasks.celery_app worker --loglevel=info
 """
 
-from ractogateway.celery._models import RetryConfig, TaskResult, TaskStatus
-from ractogateway.celery.worker import RactoCeleryWorker
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.celery._models import RetryConfig, TaskResult, TaskStatus
+    from ractogateway.celery.worker import RactoCeleryWorker
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.celery._models": ("RetryConfig", "TaskResult", "TaskStatus"),
+            "ractogateway.celery.worker": ("RactoCeleryWorker",),
+        },
+    )
+
 
 __all__ = [
     "RactoCeleryWorker",

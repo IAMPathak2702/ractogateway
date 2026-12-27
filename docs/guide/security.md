@@ -236,14 +236,14 @@ sdist and the SBOMs:
 
   ```bash
   pip install sigstore
-  python -m sigstore verify github ractogateway-0.5.0-py3-none-any.whl \
+  python -m sigstore verify github ractogateway-0.5.1-py3-none-any.whl \
       --repository IAMPathak2702/RactoGateway
   ```
 
 - **SLSA build provenance** stored by GitHub:
 
   ```bash
-  gh attestation verify ractogateway-0.5.0-py3-none-any.whl --repo IAMPathak2702/RactoGateway
+  gh attestation verify ractogateway-0.5.1-py3-none-any.whl --repo IAMPathak2702/RactoGateway
   ```
 
 - **CycloneDX SBOMs** of the core install (`*.core.cdx.json`) and of the

@@ -5,7 +5,6 @@ Install with:  pip install ractogateway[google]
 
 from __future__ import annotations
 
-import asyncio
 import os
 from typing import Any
 
@@ -21,28 +20,58 @@ def _require_google() -> Any:
     return genai
 
 
-from ractogateway.rag.embedders.base import BaseEmbedder
+from ractogateway.rag.embedders._api import ApiEmbedder
 
 _KNOWN_DIMS: dict[str, int] = {
+    "gemini-embedding-2": 3072,
     "text-embedding-004": 768,
     "embedding-001": 768,
     "gemini-embedding-001": 3072,
     "text-multilingual-embedding-002": 768,
 }
 
+#: gemini-embedding-2 rejects ``task_type``; the task goes into the text instead
+#: (https://ai.google.dev/gemini-api/docs/embeddings).
+_TASK_PREFIXES: dict[str, str] = {
+    "RETRIEVAL_QUERY": "task: search result | query: ",
+    "RETRIEVAL_DOCUMENT": "title: none | text: ",
+    "QUESTION_ANSWERING": "task: question answering | query: ",
+    "FACT_VERIFICATION": "task: fact checking | query: ",
+    "CODE_RETRIEVAL_QUERY": "task: code retrieval | query: ",
+    "CLASSIFICATION": "task: classification | query: ",
+    "CLUSTERING": "task: clustering | query: ",
+    "SEMANTIC_SIMILARITY": "task: sentence similarity | query: ",
+}
 
-class GoogleEmbedder(BaseEmbedder):
+
+def _is_gemini_embedding_2(model: str) -> bool:
+    return model.rpartition("/")[2].startswith("gemini-embedding-2")
+
+
+def _task_prefix(task_type: str | None) -> str:
+    if not task_type:
+        return ""
+    try:
+        return _TASK_PREFIXES[task_type.upper()]
+    except KeyError:
+        known = ", ".join(sorted(_TASK_PREFIXES))
+        raise ValueError(f"Unknown Gemini task type {task_type!r}. Known: {known}") from None
+
+
+class GoogleEmbedder(ApiEmbedder):
     """Embed texts using the Google Gemini Embeddings API.
 
     Parameters
     ----------
     model:
-        Gemini embedding model (default ``"text-embedding-004"``).
+        Gemini embedding model (default ``"gemini-embedding-2"``).
     api_key:
         Gemini API key.  Falls back to ``GEMINI_API_KEY`` env var.
     task_type:
         Gemini task type hint used by :meth:`embed` (e.g.
         ``"RETRIEVAL_DOCUMENT"``).  ``None`` lets the API decide.
+        ``gemini-embedding-2`` has no task type parameter, so the matching
+        instruction is added in front of each text instead.
     batch_size:
         Maximum number of texts per API call.
     query_task_type:
@@ -50,12 +79,14 @@ class GoogleEmbedder(BaseEmbedder):
         (default ``"RETRIEVAL_QUERY"``; ``None`` falls back to *task_type*).
     dimensions:
         ``output_dimensionality`` (Matryoshka truncation, e.g. 768 / 1536
-        for ``gemini-embedding-001``).
+        for ``gemini-embedding-2``).
     """
+
+    _DIMS = _KNOWN_DIMS
 
     def __init__(
         self,
-        model: str = "text-embedding-004",
+        model: str = "gemini-embedding-2",
         *,
         api_key: str | None = None,
         task_type: str | None = None,
@@ -65,21 +96,20 @@ class GoogleEmbedder(BaseEmbedder):
     ) -> None:
         self._model = model
         self._api_key = api_key or os.environ.get("GEMINI_API_KEY")
-        self._task_type = task_type
+        self._document_mode = task_type
         self._batch_size = batch_size
-        self._query_task_type = query_task_type
+        self._query_mode = query_task_type or task_type
         self._dimensions = dimensions
-
-    @property
-    def dimension(self) -> int:
-        if self._dimensions is not None:
-            return self._dimensions
-        return _KNOWN_DIMS.get(self._model, -1)
 
     def _embed_kwargs(self, batch: list[str], task_type: str | None) -> dict[str, Any]:
         kw: dict[str, Any] = {"model": self._model, "contents": batch}
         config: dict[str, Any] = {}
-        if task_type:
+        if _is_gemini_embedding_2(self._model):
+            # A plain list of strings would come back as one merged vector; one
+            # Content per text gives one vector per text.
+            prefix = _task_prefix(task_type)
+            kw["contents"] = [{"parts": [{"text": prefix + text}]} for text in batch]
+        elif task_type:
             config["task_type"] = task_type
         if self._dimensions is not None:
             config["output_dimensionality"] = self._dimensions
@@ -94,42 +124,12 @@ class GoogleEmbedder(BaseEmbedder):
             kw["api_key"] = self._api_key
         return genai.Client(**kw)
 
-    def _embed_batch(
-        self, client: Any, batch: list[str], task_type: str | None = None
-    ) -> list[list[float]]:
-        kw = self._embed_kwargs(batch, task_type or self._task_type)
-        response = client.models.embed_content(**kw)
-        return [emb.values for emb in response.embeddings]
-
-    def _run(self, texts: list[str], task_type: str | None) -> list[list[float]]:
+    def _connect(self, *, async_: bool) -> Any:
         client = self._make_client()
-        results: list[list[float]] = []
-        for i in range(0, len(texts), self._batch_size):
-            batch = texts[i : i + self._batch_size]
-            results.extend(self._embed_batch(client, batch, task_type))
-        return results
+        return client.aio if async_ else client
 
-    async def _arun(self, texts: list[str], task_type: str | None) -> list[list[float]]:
-        # google-genai exposes its async API under ``client.aio``
-        client = self._make_client()
-        aio = getattr(client, "aio", None)
-        if aio is None:  # pragma: no cover - very old google-genai releases
-            return await asyncio.to_thread(self._run, texts, task_type)
-        results: list[list[float]] = []
-        for i in range(0, len(texts), self._batch_size):
-            batch = texts[i : i + self._batch_size]
-            response = await aio.models.embed_content(**self._embed_kwargs(batch, task_type))
-            results.extend(emb.values for emb in response.embeddings)
-        return results
+    def _request(self, client: Any, batch: list[str], mode: Any) -> Any:
+        return client.models.embed_content(**self._embed_kwargs(batch, mode))
 
-    def embed(self, texts: list[str]) -> list[list[float]]:
-        return self._run(texts, self._task_type)
-
-    async def aembed(self, texts: list[str]) -> list[list[float]]:
-        return await self._arun(texts, self._task_type)
-
-    def embed_query(self, text: str) -> list[float]:
-        return self._run([text], self._query_task_type or self._task_type)[0]
-
-    async def aembed_query(self, text: str) -> list[float]:
-        return (await self._arun([text], self._query_task_type or self._task_type))[0]
+    def _vectors(self, response: Any, count: int) -> list[list[float]]:
+        return [embedding.values for embedding in response.embeddings]

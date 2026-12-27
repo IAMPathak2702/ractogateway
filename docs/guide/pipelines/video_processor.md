@@ -348,6 +348,7 @@ from ractogateway.rag.stores import PineconeStore  # or ChromaStore, FAISSStore,
 rag = RactoRAG(
     embedder=OpenAIEmbedder(api_key="sk-..."),
     store=PineconeStore(api_key="...", index_name="lectures"),
+    llm_kit=kit,   # needed for rag.query()
 )
 
 pipeline = VideoProcessorPipeline(

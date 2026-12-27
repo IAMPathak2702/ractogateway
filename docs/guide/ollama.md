@@ -57,6 +57,7 @@ print(response.content)
 | --- | --- | --- | --- |
 | `model` | `str` | `"llama3.2"` | Model name from `ollama list` |
 | `base_url` | `str` | `"http://localhost:11434"` | Ollama server base URL |
+| `num_ctx` | `int \| None` | `None` | Context window in tokens; `None` = server default |
 | `embedding_model` | `str` | `"nomic-embed-text"` | Default embedding model |
 | `default_prompt` | `RactoPrompt \| None` | `None` | Kit-level default prompt |
 | `exact_cache` | `ExactMatchCache \| None` | `None` | In-process exact-match cache |
@@ -65,6 +66,22 @@ print(response.content)
 | `truncator` | `TokenTruncator \| None` | `None` | Auto-trim long histories |
 | `tracer` | `RactoTracer \| None` | `None` | OpenTelemetry spans |
 | `metrics` | `GatewayMetricsMiddleware \| None` | `None` | Prometheus metrics |
+
+## Context Size and Memory
+
+Ollama reserves memory for the whole context window when it loads a model. A small
+model with a very large window can need tens of gigabytes. Set `num_ctx` to the
+size you need (prompt plus answer):
+
+```python
+kit = local.Chat(model="qwen3:4b", num_ctx=8192)
+
+# One request with a larger window (the server reloads the model when it changes)
+kit.chat(local.ChatConfig(user_message="...", extra={"options": {"num_ctx": 16384}}))
+```
+
+Other Ollama options go in `extra={"options": {...}}` too. They are added to
+`temperature` and `max_tokens`, not used in place of them.
 
 ## Streaming
 

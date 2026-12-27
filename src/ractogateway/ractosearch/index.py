@@ -87,6 +87,42 @@ class _Term:
     synonym_words: list[str]
 
 
+_Ranks = list[tuple[str, int, int]]  # (rule, rank, max rank) of a keyword hit
+_KeywordHit = tuple[int, float, _Ranks]  # (doc, score, ranks)
+_MergedHit = tuple[int, float, _Ranks | None, bool]  # (doc, score, ranks, is semantic)
+
+
+def _fuse_rrf(
+    kw: list[_KeywordHit], sem: list[tuple[int, float]], ratio: float
+) -> list[_MergedHit]:
+    """Order by reciprocal rank fusion; each document shows its better score."""
+    fused: dict[int, float] = defaultdict(float)
+    hits: dict[int, _MergedHit] = {}
+    for rank, (d, s, ranks) in enumerate(kw, 1):
+        fused[d] += (1.0 - ratio) / (60 + rank)
+        hits[d] = (d, s, ranks, False)
+    for rank, (d, s) in enumerate(sem, 1):
+        fused[d] += ratio / (60 + rank)
+        old = hits.get(d)
+        if old is None or s > old[1]:
+            hits[d] = (d, s, old[2] if old else None, True)
+    return [hits[d] for d in sorted(fused, key=lambda d: -fused[d])]
+
+
+def _fuse_weighted(
+    kw: list[_KeywordHit], sem: list[tuple[int, float]], ratio: float
+) -> list[_MergedHit]:
+    """Order by the better of the two scores, weighted by the semantic *ratio*."""
+    weights = {d: s * (1.0 - ratio) for d, s, _ in kw}
+    hits: dict[int, _MergedHit] = {d: (d, s, ranks, False) for d, s, ranks in kw}
+    for d, s in sem:
+        old = hits.get(d)
+        if old is None or s * ratio > weights[d]:
+            weights[d] = s * ratio
+            hits[d] = (d, s, old[2] if old else None, True)
+    return [hits[d] for d in sorted(weights, key=lambda d: -weights[d])]
+
+
 @dataclass(frozen=True)
 class _SortKey:
     kind: str  # "attr" | "geo"
@@ -540,7 +576,7 @@ class SearchIndex:
 
     # ── indexing core ────────────────────────────────────────────────────
 
-    def _index(self, prepared: list[_Prepared]) -> None:  # noqa: PLR0912, PLR0915
+    def _index(self, prepared: list[_Prepared]) -> None:  # noqa: PLR0912
         if not prepared:
             return
         new_words: dict[str, list[int]] = defaultdict(list)
@@ -557,26 +593,9 @@ class SearchIndex:
             new_ids.append(idx)
             self._field_counts.update(p.doc.keys())
 
-            flat = flatten(p.doc)
             word_pos: dict[int, int] = defaultdict(int)
-            for path, leaves in flat.items():
-                rank = self._attr_rank(path)
-                if rank is not None:
-                    for leaf in leaves:
-                        if leaf is None or leaf is EMPTY or isinstance(leaf, bool):
-                            continue
-                        pos = word_pos[rank]
-                        for tok in tokenize(str(leaf)):
-                            encoded = rank * _STRIDE + min(pos, _STRIDE - 1)
-                            per_doc = self._postings.setdefault(tok, {})
-                            plist = per_doc.get(idx)
-                            if plist is None:
-                                per_doc[idx] = [encoded]
-                                new_words[tok].append(idx)
-                            else:
-                                plist.append(encoded)
-                            pos += 1
-                        word_pos[rank] = pos + _ARRAY_GAP
+            for path, leaves in flatten(p.doc).items():
+                self._index_words(idx, path, leaves, word_pos, new_words)
                 if path != "_geo" and self._is_filterable(path):
                     facet_rows[path].append((idx, leaves))
                 if path_matches(path, self._sortable):
@@ -588,16 +607,7 @@ class SearchIndex:
             if geo is not None:
                 self._facets.geo[idx] = _parse_geo(geo, p.key)
 
-            for name, vec in p.vectors.items():
-                store = self._vectors.get(name)
-                if store is None:
-                    continue  # vectors for an unconfigured embedder are ignored
-                arr = store.set(idx, vec)
-                cfg = self._settings.embedders[name]
-                if cfg.source == "embedder":
-                    h = _text_hash(render_template(cfg.document_template, p.doc))
-                    self._text_hashes[name][idx] = h
-                    self._embed_cache[name][h] = arr
+            self._index_vectors(idx, p)
 
         for tok, ids in new_words.items():
             current = self._words.get(tok)
@@ -610,6 +620,46 @@ class SearchIndex:
             self._facets.attribute(path).add_batch(rows)
         self._live.update(new_ids)
         self._maybe_compact()
+
+    def _index_words(
+        self,
+        idx: int,
+        path: str,
+        leaves: list[Any],
+        word_pos: dict[int, int],
+        new_words: dict[str, list[int]],
+    ) -> None:
+        """Add the words of one attribute to the postings."""
+        rank = self._attr_rank(path)
+        if rank is None:
+            return
+        for leaf in leaves:
+            if leaf is None or leaf is EMPTY or isinstance(leaf, bool):
+                continue
+            pos = word_pos[rank]
+            for tok in tokenize(str(leaf)):
+                encoded = rank * _STRIDE + min(pos, _STRIDE - 1)
+                per_doc = self._postings.setdefault(tok, {})
+                plist = per_doc.get(idx)
+                if plist is None:
+                    per_doc[idx] = [encoded]
+                    new_words[tok].append(idx)
+                else:
+                    plist.append(encoded)
+                pos += 1
+            word_pos[rank] = pos + _ARRAY_GAP
+
+    def _index_vectors(self, idx: int, p: _Prepared) -> None:
+        for name, vec in p.vectors.items():
+            store = self._vectors.get(name)
+            if store is None:
+                continue  # vectors for an unconfigured embedder are ignored
+            arr = store.set(idx, vec)
+            cfg = self._settings.embedders[name]
+            if cfg.source == "embedder":
+                h = _text_hash(render_template(cfg.document_template, p.doc))
+                self._text_hashes[name][idx] = h
+                self._embed_cache[name][h] = arr
 
     # ── reads ────────────────────────────────────────────────────────────
 
@@ -693,6 +743,14 @@ class SearchIndex:
 
         return await asyncio.to_thread(run)
 
+    def _semantic(
+        self, name: str, qvec: Any, cands: Any | None, needed: int
+    ) -> list[tuple[int, float]]:
+        store = self._vectors.get(name)
+        if store is None:
+            raise EmbedderError(f"Unknown embedder {name!r}")
+        return [(d, (1.0 + s) / 2.0) for d, s in store.search(qvec, cands, needed)]
+
     def _search(
         self, query: SearchQuery, ratio: float, name: str, qvec: Any, started: float
     ) -> SearchResult:
@@ -701,65 +759,39 @@ class SearchIndex:
             self._facets.evaluate(node, self._live, self._is_filterable) if node else self._live
         )
         sort_keys = self._parse_sort(query.sort)
-        needed = min(query.offset + query.limit, self._settings.max_total_hits)
-
+        max_hits = self._settings.max_total_hits
+        needed = min(query.offset + query.limit, max_hits)
         run_semantic = qvec is not None and ratio > 0
         run_keyword = not run_semantic or (ratio < 1.0 and bool(query.q.strip()))
+
+        # total_set: the documents that count as found (for the estimate and the facets)
         terms: list[_Term] = []
-        kw: list[tuple[int, float, list[tuple[str, int, int]]]] = []
-        kw_set: Any = cands
+        kw: list[_KeywordHit] = []
+        total_set = cands
         if run_keyword:
             terms = self._query_terms(query.q)
-            kw_set, kw = self._keyword(terms, cands, sort_keys, query.matching_strategy, needed)
-
+            total_set, kw = self._keyword(terms, cands, sort_keys, query.matching_strategy, needed)
         sem: list[tuple[int, float]] = []
         if run_semantic:
-            store = self._vectors.get(name)
-            if store is None:
-                raise EmbedderError(f"Unknown embedder {name!r}")
-            sem = [
-                (d, (1.0 + s) / 2.0)
-                for d, s in store.search(qvec, cands if node is not None else None, needed)
-            ]
+            sem = self._semantic(name, qvec, cands if node is not None else None, needed)
+            if terms:
+                total_set = total_set | self._cls([d for d, _ in sem])
+        total = len(total_set) if run_keyword else len(sem)
 
         merged = self._merge(kw, sem, ratio if run_keyword else 1.0, query)
-        if query.ranking_score_threshold is not None:
-            merged = [m for m in merged if m[1] >= query.ranking_score_threshold]
-
-        if run_semantic and run_keyword and terms:
-            total_set = kw_set | self._cls([d for d, _ in sem])
-            total = len(total_set)
-        elif run_semantic and not run_keyword:
-            total_set = self._cls([d for d, _ in sem])
-            total = len(sem)
-        else:
-            total_set = kw_set
-            total = len(kw_set)
-
-        facet_base = cands if (run_semantic and not run_keyword) else total_set
-        distribution, facet_stats = self._facet_distribution(query.facets, facet_base)
-
-        matched_words = {w for t in terms for w in t.variants} | {
-            w for t in terms for w in t.synonym_words
-        }
-        hits = [
-            self._make_hit(d, score, details, semantic, query, matched_words)
-            for d, score, details, semantic in merged[query.offset : query.offset + query.limit]
-        ]
+        distribution, facet_stats = self._facet_distribution(query.facets, total_set)
+        matched_words = {w for t in terms for w in (*t.variants, *t.synonym_words)}
+        page = merged[query.offset : query.offset + query.limit]
         return SearchResult(
-            hits=hits,
+            hits=[self._make_hit(*hit, query, matched_words) for hit in page],
             query=query.q,
             limit=query.limit,
             offset=query.offset,
-            estimated_total_hits=min(total, self._settings.max_total_hits),
+            estimated_total_hits=min(total, max_hits),
             processing_time_ms=round((time.perf_counter() - started) * 1000, 3),
             facet_distribution=distribution,
             facet_stats=facet_stats,
-            semantic_hit_count=(
-                sum(1 for m in merged[query.offset : query.offset + query.limit] if m[3])
-                if run_semantic
-                else None
-            ),
+            semantic_hit_count=(sum(1 for m in page if m[3]) if run_semantic else None),
         )
 
     # ── query terms ──────────────────────────────────────────────────────
@@ -990,39 +1022,20 @@ class SearchIndex:
 
     @staticmethod
     def _merge(
-        kw: list[tuple[int, float, list[tuple[str, int, int]]]],
-        sem: list[tuple[int, float]],
-        ratio: float,
-        query: SearchQuery,
-    ) -> list[tuple[int, float, list[tuple[str, int, int]] | None, bool]]:
+        kw: list[_KeywordHit], sem: list[tuple[int, float]], ratio: float, query: SearchQuery
+    ) -> list[_MergedHit]:
+        """One ranked list from both searches, without hits below the score threshold."""
+        merged: list[_MergedHit]
         if not sem:
-            return [(d, s, r, False) for d, s, r in kw]
-        if not kw:
-            return [(d, s, None, True) for d, s in sem]
-        fusion = query.hybrid.fusion if query.hybrid is not None else "weighted"
-        best: dict[int, tuple[float, float, list[tuple[str, int, int]] | None, bool]] = {}
-        if fusion == "rrf":
-            fused: dict[int, float] = defaultdict(float)
-            for rank, (d, _, _) in enumerate(kw):
-                fused[d] += (1.0 - ratio) / (60 + rank + 1)
-            for rank, (d, _) in enumerate(sem):
-                fused[d] += ratio / (60 + rank + 1)
-            raw: dict[int, tuple[float, list[tuple[str, int, int]] | None, bool]] = {}
-            for d, s, r in kw:
-                raw[d] = (s, r, False)
-            for d, s in sem:
-                if d not in raw or s > raw[d][0]:
-                    raw[d] = (s, raw[d][1] if d in raw else None, True)
-            order = sorted(fused, key=lambda d: -fused[d])
-            return [(d, raw[d][0], raw[d][1], raw[d][2]) for d in order]
-        for d, s, r in kw:
-            best[d] = (s * (1.0 - ratio), s, r, False)
-        for d, s in sem:
-            w = s * ratio
-            if d not in best or w > best[d][0]:
-                best[d] = (w, s, best[d][2] if d in best else None, True)
-        order = sorted(best, key=lambda d: -best[d][0])
-        return [(d, best[d][1], best[d][2], best[d][3]) for d in order]
+            merged = [(d, s, r, False) for d, s, r in kw]
+        elif not kw:
+            merged = [(d, s, None, True) for d, s in sem]
+        elif query.hybrid is not None and query.hybrid.fusion == "rrf":
+            merged = _fuse_rrf(kw, sem, ratio)
+        else:
+            merged = _fuse_weighted(kw, sem, ratio)
+        lowest = query.ranking_score_threshold
+        return merged if lowest is None else [m for m in merged if m[1] >= lowest]
 
     # ── facets ───────────────────────────────────────────────────────────
 

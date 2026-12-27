@@ -53,6 +53,20 @@ RAGCHECKER_METRICS: dict[str, bool] = {
 }
 
 
+def _ratio(num: int, den: int) -> float | None:
+    return num / den if den else None
+
+
+def _supported(chunk_rows: Sequence[Sequence[Any]], n_claims: int) -> list[bool]:
+    """For each claim, whether any of the chunks entails it."""
+    return [any(row[i] for row in chunk_rows) for i in range(n_claims)]
+
+
+def _both(left: Sequence[Any], right: Sequence[Any]) -> int:
+    """How many positions are true in both lists."""
+    return sum(1 for a, b in zip(left, right, strict=True) if a and b)
+
+
 @dataclass
 class EntailmentMatrix:
     """Claims and their entailment by the reference, the response and each chunk."""
@@ -75,44 +89,36 @@ class EntailmentMatrix:
     def metrics(self) -> dict[str, float | None]:
         """Derive every RAGChecker metric (``None`` where the denominator is 0)."""
         cm, cg, k = len(self.response_claims), len(self.reference_claims), self.n_chunks
+        relevant = [any(row) for row in self.gt_in_chunk[:k]]
+        in_any = _supported(self.m_in_chunk[:k], cm)
+        in_relevant = _supported(
+            [row for row, ok in zip(self.m_in_chunk, relevant, strict=False) if ok], cm
+        )
+        in_irrelevant = _supported(
+            [row for row, ok in zip(self.m_in_chunk, relevant, strict=False) if not ok], cm
+        )
+        gt_in_any = _supported(self.gt_in_chunk[:k], cg)
+        correct = [bool(v) for v in self.m_in_gt]
+        wrong = [not v for v in correct]
+        unsupported = [not v for v in in_any]
 
-        def ratio(num: int, den: int) -> float | None:
-            return num / den if den else None
-
-        m_in_any = [any(self.m_in_chunk[c][i] for c in range(k)) for i in range(cm)]
-        gt_in_any = [any(self.gt_in_chunk[c][j] for c in range(k)) for j in range(cg)]
-        r_chunk = [any(self.gt_in_chunk[c]) for c in range(k)]
-        m_in_r = [any(r_chunk[c] and self.m_in_chunk[c][i] for c in range(k)) for i in range(cm)]
-        m_in_irr = [
-            any((not r_chunk[c]) and self.m_in_chunk[c][i] for c in range(k)) for i in range(cm)
-        ]
-        precision = ratio(sum(self.m_in_gt), cm)
-        recall = ratio(sum(self.gt_in_m), cg)
-        if precision is None or recall is None:
-            f1 = None
-        else:
-            f1 = 0.0 if precision + recall == 0 else 2 * precision * recall / (precision + recall)
-        wrong = [not v for v in self.m_in_gt]
+        precision, recall = _ratio(sum(correct), cm), _ratio(sum(self.gt_in_m), cg)
+        f1 = None
+        if precision is not None and recall is not None:
+            total = precision + recall
+            f1 = 2 * precision * recall / total if total else 0.0
         return {
             "precision": precision,
             "recall": recall,
             "f1": f1,
-            "claim_recall": ratio(sum(gt_in_any), cg),
-            "context_precision": ratio(sum(r_chunk), k),
-            "context_utilization": ratio(
-                sum(1 for j in range(cg) if gt_in_any[j] and self.gt_in_m[j]), sum(gt_in_any)
-            ),
-            "noise_sensitivity_relevant": ratio(
-                sum(1 for i in range(cm) if wrong[i] and m_in_r[i]), cm
-            ),
-            "noise_sensitivity_irrelevant": ratio(
-                sum(1 for i in range(cm) if wrong[i] and m_in_irr[i]), cm
-            ),
-            "hallucination": ratio(sum(1 for i in range(cm) if wrong[i] and not m_in_any[i]), cm),
-            "self_knowledge": ratio(
-                sum(1 for i in range(cm) if not wrong[i] and not m_in_any[i]), cm
-            ),
-            "faithfulness": ratio(sum(m_in_any), cm),
+            "claim_recall": _ratio(sum(gt_in_any), cg),
+            "context_precision": _ratio(sum(relevant), k),
+            "context_utilization": _ratio(_both(gt_in_any, self.gt_in_m), sum(gt_in_any)),
+            "noise_sensitivity_relevant": _ratio(_both(wrong, in_relevant), cm),
+            "noise_sensitivity_irrelevant": _ratio(_both(wrong, in_irrelevant), cm),
+            "hallucination": _ratio(_both(wrong, unsupported), cm),
+            "self_knowledge": _ratio(_both(correct, unsupported), cm),
+            "faithfulness": _ratio(sum(in_any), cm),
         }
 
 

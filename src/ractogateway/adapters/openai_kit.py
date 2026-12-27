@@ -3,21 +3,14 @@
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel
 
 from ractogateway._model_caps import is_openai_reasoning_model, openai_effort
 from ractogateway.adapters._openai_schema import build_response_format
-from ractogateway.adapters._tool_messages import openai_tool_messages, pop_tool_kwargs
-from ractogateway.adapters.base import (
-    BaseLLMAdapter,
-    ChatTurn,
-    FinishReason,
-    LLMResponse,
-    ToolCallResult,
-)
-from ractogateway.exceptions import provider_errors
+from ractogateway.adapters._request import OpenAIStyleAdapter, parse_tool_calls, token_usage
+from ractogateway.adapters.base import ChatTurn, FinishReason, LLMResponse
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.tools.registry import ToolRegistry
 
@@ -33,7 +26,7 @@ def _require_openai() -> Any:
     return openai
 
 
-class OpenAILLMKit(BaseLLMAdapter):
+class OpenAILLMKit(OpenAIStyleAdapter):
     """Adapter for the OpenAI Chat Completions API.
 
     Parameters
@@ -47,8 +40,12 @@ class OpenAILLMKit(BaseLLMAdapter):
     """
 
     provider: str = "openai"
-    #: Receives ``tool_exchanges=`` and sends tool results as native messages.
-    supports_native_tool_messages: bool = True
+
+    _FINISH_REASONS: ClassVar[dict[str, FinishReason]] = {
+        "tool_calls": FinishReason.TOOL_CALL,
+        "length": FinishReason.LENGTH,
+        "content_filter": FinishReason.CONTENT_FILTER,
+    }
 
     def __init__(
         self,
@@ -78,141 +75,21 @@ class OpenAILLMKit(BaseLLMAdapter):
         return openai.OpenAI(**params)
 
     # ------------------------------------------------------------------
-    # Tool translation
-    # ------------------------------------------------------------------
-
-    def translate_tools(self, registry: ToolRegistry) -> list[dict[str, Any]]:
-        """Convert registry schemas to OpenAI function-calling format."""
-        tools: list[dict[str, Any]] = []
-        for schema in registry.schemas:
-            tools.append(
-                {
-                    "type": "function",
-                    "function": {
-                        "name": schema.name,
-                        "description": schema.description,
-                        "parameters": schema.to_json_schema(),
-                    },
-                }
-            )
-        return tools
-
-    # ------------------------------------------------------------------
-    # Finish reason mapping
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _map_finish_reason(reason: str | None) -> FinishReason:
-        mapping: dict[str | None, FinishReason] = {
-            "stop": FinishReason.STOP,
-            "tool_calls": FinishReason.TOOL_CALL,
-            "length": FinishReason.LENGTH,
-            "content_filter": FinishReason.CONTENT_FILTER,
-        }
-        return mapping.get(reason, FinishReason.STOP)
-
-    # ------------------------------------------------------------------
     # Response normalisation
     # ------------------------------------------------------------------
 
+    def _send(self, client: Any, request: dict[str, Any]) -> Any:
+        return client.chat.completions.create(**request)
+
     def _normalise(self, response: Any) -> LLMResponse:
         choice = response.choices[0]
-        msg = choice.message
-
-        # Text content
-        content = msg.content
-
-        # Tool calls
-        tool_calls: list[ToolCallResult] = []
-        if msg.tool_calls:
-            for tc in msg.tool_calls:
-                tool_calls.append(
-                    ToolCallResult(
-                        id=tc.id,
-                        name=tc.function.name,
-                        arguments=_safe_json_args(tc.function.arguments),
-                    )
-                )
-
-        # Usage
-        usage: dict[str, int] = {}
-        if response.usage:
-            usage = {
-                "prompt_tokens": response.usage.prompt_tokens,
-                "completion_tokens": response.usage.completion_tokens,
-                "total_tokens": response.usage.total_tokens,
-            }
-            details = getattr(response.usage, "completion_tokens_details", None)
-            if details:
-                rt = getattr(details, "reasoning_tokens", 0) or 0
-                if rt:
-                    usage["reasoning_tokens"] = rt
-            prompt_details = getattr(response.usage, "prompt_tokens_details", None)
-            cached = getattr(prompt_details, "cached_tokens", 0) if prompt_details else 0
-            if isinstance(cached, int) and cached:
-                usage["cache_read_tokens"] = cached
-
         return self._build_response(
-            content=content,
-            tool_calls=tool_calls,
+            content=choice.message.content,
+            tool_calls=parse_tool_calls(choice.message),
             finish_reason=self._map_finish_reason(choice.finish_reason),
-            usage=usage,
+            usage=openai_usage(response.usage),
             raw=response,
         )
-
-    # ------------------------------------------------------------------
-    # Execution
-    # ------------------------------------------------------------------
-
-    def run(
-        self,
-        prompt: RactoPrompt,
-        user_message: str,
-        *,
-        history: list[ChatTurn] | None = None,
-        tools: ToolRegistry | None = None,
-        temperature: float = 0.0,
-        max_tokens: int = 4096,
-        **kwargs: Any,
-    ) -> LLMResponse:
-        client = self._shared_client()
-        request = self._build_request(
-            prompt,
-            user_message,
-            history=history,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        with provider_errors("openai"):
-            response = client.chat.completions.create(**request)
-        return self._normalise(response)
-
-    async def arun(
-        self,
-        prompt: RactoPrompt,
-        user_message: str,
-        *,
-        history: list[ChatTurn] | None = None,
-        tools: ToolRegistry | None = None,
-        temperature: float = 0.0,
-        max_tokens: int = 4096,
-        **kwargs: Any,
-    ) -> LLMResponse:
-        client = self._shared_client(async_=True)
-        request = self._build_request(
-            prompt,
-            user_message,
-            history=history,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        with provider_errors("openai"):
-            response = await client.chat.completions.create(**request)
-        return self._normalise(response)
 
     # ------------------------------------------------------------------
     # Request building
@@ -233,19 +110,7 @@ class OpenAILLMKit(BaseLLMAdapter):
         kwargs.pop("thinking_budget", None)
         effort = openai_effort(kwargs.pop("reasoning_effort", None))
         reasoning = is_openai_reasoning_model(self.model)
-        exchanges, followup = pop_tool_kwargs(kwargs)
-        _atts = list(kwargs.pop("attachments", None) or [])
-        messages = prompt.to_messages(user_message, attachments=_atts, provider="openai")
-        if history:
-            # Splice history turns between the system message and the current user message.
-            messages = [
-                messages[0],
-                *[{"role": t["role"], "content": t["content"]} for t in history],
-                messages[-1],
-            ]
-        messages = [*messages, *openai_tool_messages(exchanges)]
-        if followup:
-            messages.append({"role": "user", "content": followup})
+        messages = self._build_messages(prompt, user_message, history, kwargs)
         request: dict[str, Any] = {"model": self.model, "messages": messages}
         if reasoning:
             # o-series / GPT-5+: ``max_tokens`` is rejected (use
@@ -278,14 +143,16 @@ class OpenAILLMKit(BaseLLMAdapter):
         return request
 
 
-def _safe_json_args(raw: str | None) -> dict[str, Any]:
-    """Parse tool-call arguments; malformed/non-object JSON is kept under ``_raw``."""
-    import json
-
+def openai_usage(raw: Any) -> dict[str, int]:
+    """Token usage of a chat completion or of a stream's usage event."""
     if not raw:
         return {}
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        return {"_raw": raw}
-    return parsed if isinstance(parsed, dict) else {"_raw": raw}
+    completion = getattr(raw, "completion_tokens_details", None)
+    prompt = getattr(raw, "prompt_tokens_details", None)
+    return token_usage(
+        raw.prompt_tokens,
+        raw.completion_tokens,
+        raw.total_tokens,
+        reasoning_tokens=getattr(completion, "reasoning_tokens", 0),
+        cache_read_tokens=getattr(prompt, "cached_tokens", 0),
+    )

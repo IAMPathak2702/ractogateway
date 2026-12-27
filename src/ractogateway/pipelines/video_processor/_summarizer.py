@@ -6,7 +6,11 @@ covering whiteboard equations, screen content, and spoken explanations.
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable
 from typing import Any
+
+from ractogateway._steps import Steps, adrive, drive
 
 from ._models import TranscriptSegment, VideoProcessorUsage, VideoSection
 
@@ -93,6 +97,40 @@ def _build_context(
     return context
 
 
+def _summary_steps(
+    sections: list[VideoSection],
+    transcript: list[TranscriptSegment],
+    usage: VideoProcessorUsage,
+    chat: Callable[..., Any],
+) -> Steps[str]:
+    from ractogateway.prompts.engine import RactoPrompt
+
+    context = _build_context(sections, transcript)
+    if not context.strip():
+        return "(No content extracted from this video.)"
+
+    prompt = RactoPrompt(
+        role="expert lecture and tutorial summariser",
+        aim=_SUMMARY_SYSTEM_PROMPT,
+        constraints=[
+            "Include every equation and formula exactly as it appeared",
+            "Preserve mathematical notation faithfully",
+            "Organise by the 7 numbered sections listed above",
+            "Use Markdown formatting with headers and bullet points",
+        ],
+        tone="Professional and comprehensive.",
+        output_format="A structured Markdown document with all 7 required sections",
+        context=context,
+    )
+    response = yield chat(
+        prompt=prompt,
+        user_message="Generate a comprehensive summary from the provided timeline context.",
+    )
+    usage.summary_input_tokens += (response.usage or {}).get("prompt_tokens", 0)
+    usage.summary_output_tokens += (response.usage or {}).get("completion_tokens", 0)
+    return response.content or "(Summary generation returned no content.)"
+
+
 def generate_summary_sync(
     sections: list[VideoSection],
     transcript: list[TranscriptSegment],
@@ -103,34 +141,8 @@ def generate_summary_sync(
 
     Updates *usage* with summary token counts. Returns the summary string.
     """
-    from ractogateway.prompts.engine import RactoPrompt
-
-    context = _build_context(sections, transcript)
-    if not context.strip():
-        return "(No content extracted from this video.)"
-
-    prompt = RactoPrompt(
-        role="expert lecture and tutorial summariser",
-        aim=_SUMMARY_SYSTEM_PROMPT,
-        constraints=[
-            "Include every equation and formula exactly as it appeared",
-            "Preserve mathematical notation faithfully",
-            "Organise by the 7 numbered sections listed above",
-            "Use Markdown formatting with headers and bullet points",
-        ],
-        tone="Professional and comprehensive.",
-        output_format="A structured Markdown document with all 7 required sections",
-        context=context,
-    )
-
-    response = _chat_with_prompt_sync(
-        kit,
-        prompt=prompt,
-        user_message="Generate a comprehensive summary from the provided timeline context.",
-    )
-    usage.summary_input_tokens += (response.usage or {}).get("prompt_tokens", 0)
-    usage.summary_output_tokens += (response.usage or {}).get("completion_tokens", 0)
-    return response.content or "(Summary generation returned no content.)"
+    chat = functools.partial(_chat_with_prompt_sync, kit)
+    return drive(_summary_steps(sections, transcript, usage, chat))
 
 
 async def generate_summary_async(
@@ -140,34 +152,8 @@ async def generate_summary_async(
     usage: VideoProcessorUsage,
 ) -> str:
     """Async variant of :func:`generate_summary_sync`."""
-    from ractogateway.prompts.engine import RactoPrompt
-
-    context = _build_context(sections, transcript)
-    if not context.strip():
-        return "(No content extracted from this video.)"
-
-    prompt = RactoPrompt(
-        role="expert lecture and tutorial summariser",
-        aim=_SUMMARY_SYSTEM_PROMPT,
-        constraints=[
-            "Include every equation and formula exactly as it appeared",
-            "Preserve mathematical notation faithfully",
-            "Organise by the 7 numbered sections listed above",
-            "Use Markdown formatting with headers and bullet points",
-        ],
-        tone="Professional and comprehensive.",
-        output_format="A structured Markdown document with all 7 required sections",
-        context=context,
-    )
-
-    response = await _chat_with_prompt_async(
-        kit,
-        prompt=prompt,
-        user_message="Generate a comprehensive summary from the provided timeline context.",
-    )
-    usage.summary_input_tokens += (response.usage or {}).get("prompt_tokens", 0)
-    usage.summary_output_tokens += (response.usage or {}).get("completion_tokens", 0)
-    return response.content or "(Summary generation returned no content.)"
+    chat = functools.partial(_chat_with_prompt_async, kit)
+    return await adrive(_summary_steps(sections, transcript, usage, chat))
 
 
 # ---------------------------------------------------------------------------

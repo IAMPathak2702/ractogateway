@@ -45,11 +45,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import re
 import traceback as _tb
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
+
+from ractogateway._steps import Steps, adrive, drive
+from ractogateway.pipelines._shared import check_rate_limit
 
 from ._models import (
     DeduplicationMethod,
@@ -62,6 +68,8 @@ from ._models import (
     VideoRateLimitExceededError,
 )
 
+logger = logging.getLogger(__name__)
+
 # Sentinel for "not supplied by caller"
 _UNSET = object()
 
@@ -73,6 +81,124 @@ def _make_stage_error(stage: str, exc: BaseException) -> StageError:
         error_type=type(exc).__name__,
         message=str(exc),
         traceback=_tb.format_exc(),
+    )
+
+
+class _FatalStageError(Exception):
+    """A stage the run cannot continue without failed in safe mode."""
+
+    def __init__(self, error: StageError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
+class _Stages:
+    """Runs the stages of one video and keeps their errors."""
+
+    def __init__(self, safe_mode: bool, errors: list[StageError] | None = None) -> None:
+        self._safe_mode = safe_mode
+        self.errors = list(errors or [])
+
+    @contextlib.contextmanager
+    def stage(self, name: str, *, fatal: bool = False, wrap: bool = True) -> Iterator[None]:
+        """Safe mode records a failure (and stops when *fatal*); otherwise it is raised.
+
+        *wrap* raises it as a ``RuntimeError`` that names the stage.
+        """
+        try:
+            yield
+        except Exception as exc:  # boundary: recorded in safe mode, otherwise re-raised
+            err = _make_stage_error(name, exc)
+            self.errors.append(err)
+            if self._safe_mode:
+                if fatal:
+                    raise _FatalStageError(err) from exc
+                return
+            if not wrap:
+                raise
+            raise RuntimeError(f"[Stage: {name}] {err.error_type}: {err.message}") from exc
+
+    def apply(self, result: VideoProcessorResult) -> VideoProcessorResult:
+        """Copy the collected errors onto *result*."""
+        if not self.errors:
+            return result
+        return result.model_copy(
+            update={"stage_errors": self.errors, "error": str(self.errors[0])}
+        )
+
+
+@dataclass
+class _Clip:
+    """What the frame stages hand to the content stages."""
+
+    video_path: Path | None
+    frames: list[Any]
+    start: float | None
+    end: float | None
+
+
+@dataclass
+class _Calls:
+    """How the steps call out: directly for ``run``, awaitables for ``arun``."""
+
+    #: Runs a blocking function.
+    call: Callable[..., Any]
+    #: Begins a call; the returned function yields its result.
+    start: Callable[..., Callable[[], Any]]
+    deduplicate: Callable[..., Any]
+    analyze: Callable[..., Any]
+    summarize: Callable[..., Any]
+    store: Callable[..., Any]
+    tasks: list[asyncio.Future[Any]] = field(default_factory=list)
+
+    async def close(self) -> None:
+        """Cancel what a failed run left behind."""
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+
+
+# The stage modules are looked up per call, so optional packages load only when used.
+
+
+def _sync_calls() -> _Calls:
+    from . import _analyzer, _extractor, _rag, _summarizer
+
+    def deduplicate(frames: list[Any], *, max_hash_workers: int, **options: Any) -> Any:
+        return _extractor.deduplicate_frames(frames, **options)
+
+    return _Calls(
+        call=lambda fn, *args: fn(*args),
+        start=partial,
+        deduplicate=deduplicate,
+        analyze=_analyzer.analyze_frames_sync,
+        summarize=_summarizer.generate_summary_sync,
+        store=_rag.store_result_in_rag,
+    )
+
+
+def _async_calls() -> _Calls:
+    from . import _analyzer, _extractor, _rag, _summarizer
+
+    tasks: list[asyncio.Future[Any]] = []
+
+    def start(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[], Any]:
+        task = asyncio.ensure_future(fn(*args, **kwargs))
+        tasks.append(task)
+        return lambda: task
+
+    def deduplicate(frames: list[Any], **options: Any) -> Any:
+        # Hashes the frames in parallel first.
+        return asyncio.to_thread(_extractor.deduplicate_frames_fast, frames, **options)
+
+    return _Calls(
+        call=asyncio.to_thread,
+        start=start,
+        deduplicate=deduplicate,
+        analyze=_analyzer.analyze_frames_async,
+        summarize=_summarizer.generate_summary_async,
+        store=_rag.store_result_in_rag_async,
+        tasks=tasks,
     )
 
 
@@ -268,7 +394,7 @@ class VideoProcessorPipeline:
         ``result.stage_errors`` so the pipeline continues with whatever data
         is available.
         """
-        return self._run_pipeline(source, locals())
+        return drive(self._run_steps(source, locals(), _sync_calls()))
 
     async def arun(
         self,
@@ -292,7 +418,11 @@ class VideoProcessorPipeline:
         user_id: Any = _UNSET,
     ) -> VideoProcessorResult:
         """Async variant of :meth:`run`."""
-        return await self._arun_pipeline(source, locals())
+        calls = _async_calls()
+        try:
+            return await adrive(self._run_steps(source, locals(), calls))
+        finally:
+            await calls.close()
 
     # ── Config resolution ────────────────────────────────────────────────────
 
@@ -330,18 +460,6 @@ class VideoProcessorPipeline:
             "user_id": self._resolve(kwargs, "user_id", self._user_id),
         }
 
-    # ── Rate limiter ─────────────────────────────────────────────────────────
-
-    def _check_rate_limit(self, user_id: str, tokens: int = 1) -> None:
-        if self._rate_limiter is None:
-            return
-        allowed = self._rate_limiter.check_and_consume(user_id, tokens)
-        if not allowed:
-            raise VideoRateLimitExceededError(
-                f"Rate limit exceeded for user '{user_id}'. "
-                f"Remaining: {self._rate_limiter.get_remaining(user_id)}"
-            )
-
     # ── Source label helper ──────────────────────────────────────────────────
 
     @staticmethod
@@ -353,7 +471,7 @@ class VideoProcessorPipeline:
         return str(source)
 
     @staticmethod
-    def parse_timestamp(value: float | int | str) -> float:
+    def parse_timestamp(value: float | str) -> float:
         """Parse timestamp values like ``130``, ``"02:10"``, ``"2 mins 10 sec"``."""
         if isinstance(value, (int, float)):
             if float(value) < 0:
@@ -453,201 +571,151 @@ class VideoProcessorPipeline:
             }
         )
 
-    # ── Sync pipeline execution ──────────────────────────────────────────────
+    # ── Pipeline stages ──────────────────────────────────────────────────────
 
-    def _fatal_stage_result(
-        self,
-        label: str,
-        usage: VideoProcessorUsage,
-        stage_errors: list[StageError],
-        err: StageError,
-    ) -> VideoProcessorResult:
-        """Return a partial result when a fatal stage fails in safe_mode."""
-        all_errors = [*stage_errors, err]
-        return VideoProcessorResult(
-            video_path=label,
-            usage=usage,
-            failed_stage=err.stage,
-            stage_errors=all_errors,
-            error=str(err),
-        )
-
-    def _run_pipeline(
+    def _run_steps(
         self,
         source: str | Path | bytes | list[Any],
         call_kwargs: dict[str, Any],
-    ) -> VideoProcessorResult:
-        from ._analyzer import analyze_frames_sync
-        from ._extractor import (
-            deduplicate_frames,
-            extract_frames,
-            extract_frames_window,
-            load_frames_from_paths,
-        )
-        from ._loader import resolve_video_source
-        from ._rag import store_result_in_rag
-        from ._summarizer import build_sections, generate_summary_sync
-        from ._transcriber import align_frames_to_transcript
-
+        calls: _Calls,
+    ) -> Steps[VideoProcessorResult]:
+        """Body of :meth:`run` and :meth:`arun`."""
         cfg = self._resolved_config(call_kwargs)
         label = self._source_label(source)
         usage = VideoProcessorUsage()
-        stage_errors: list[StageError] = []
-        processing_mode: VideoProcessingMode = cfg["processing_mode"]
-        window_start_seconds: float | None = None
-        window_end_seconds: float | None = None
-
+        stages = _Stages(self._safe_mode)
         try:
-            window_start_seconds, window_end_seconds = self._resolve_window(cfg)
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("config", exc)
-            if self._safe_mode:
-                return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise
-
-        try:
-            self._check_rate_limit(cfg["user_id"])
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("rate_limit", exc)
-            if self._safe_mode:
-                return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise
-
-        # ── 1. Resolve source ── FATAL: nothing to process without a source ──
-        try:
-            video_path, frame_paths = resolve_video_source(source)
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("load", exc)
-            if self._safe_mode:
-                return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise
-
-        if processing_mode == VideoProcessingMode.PASSIVE and frame_paths is not None:
-            passive_err = ValueError(
-                "processing_mode='passive' does not support pre-extracted frame lists. "
-                "Provide a video file/URL/bytes source."
+            clip = yield from self._frame_steps(source, cfg, calls, stages, usage)
+        except _FatalStageError as stop:
+            return VideoProcessorResult(
+                video_path=label,
+                usage=usage,
+                failed_stage=stop.error.stage,
+                stage_errors=stages.errors,
+                error=str(stop.error),
             )
-            err = _make_stage_error("load", passive_err)
-            if self._safe_mode:
-                return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise passive_err
+        return (yield from self._content_steps(label, clip, cfg, calls, stages, usage))
 
-        # ── 2. Extract frames ── FATAL: no frames = pipeline is meaningless ──
-        try:
+    def _frame_steps(
+        self,
+        source: str | Path | bytes | list[Any],
+        cfg: dict[str, Any],
+        calls: _Calls,
+        stages: _Stages,
+        usage: VideoProcessorUsage,
+    ) -> Steps[_Clip]:
+        """Load the source and pick its frames.  Every stage here is fatal."""
+        from . import _extractor, _loader
+
+        with stages.stage("config", fatal=True, wrap=False):
+            start, end = self._resolve_window(cfg)
+        with stages.stage("rate_limit", fatal=True, wrap=False):
+            check_rate_limit(
+                self._rate_limiter,
+                cfg["user_id"] or "default",
+                1,
+                VideoRateLimitExceededError,
+                logger,
+            )
+        with stages.stage("load", fatal=True, wrap=False):
+            video_path, frame_paths = yield calls.call(_loader.resolve_video_source, source)
+            if frame_paths is not None and cfg["processing_mode"] == VideoProcessingMode.PASSIVE:
+                raise ValueError(
+                    "processing_mode='passive' does not support pre-extracted frame lists. "
+                    "Provide a video file/URL/bytes source."
+                )
+
+        def extract() -> list[Any]:
             if frame_paths is not None:
-                raw_frames = load_frames_from_paths(frame_paths, frame_format=self._frame_format)
-            elif window_start_seconds is not None:
-                raw_frames = extract_frames_window(
-                    video_path,  # type: ignore[arg-type]
-                    fps=cfg["fps"],
-                    max_frames=cfg["max_frames"],
-                    frame_format=self._frame_format,
-                    start_time_seconds=window_start_seconds,
-                    end_time_seconds=window_end_seconds,
+                return _extractor.load_frames_from_paths(
+                    frame_paths, frame_format=self._frame_format
                 )
-            else:
-                raw_frames = extract_frames(
-                    video_path,  # type: ignore[arg-type]
-                    fps=cfg["fps"],
-                    max_frames=cfg["max_frames"],
-                    frame_format=self._frame_format,
-                    max_process_workers=self._max_process_workers,
+            sampling = {
+                "fps": cfg["fps"],
+                "max_frames": cfg["max_frames"],
+                "frame_format": self._frame_format,
+            }
+            if start is not None:
+                return _extractor.extract_frames_window(
+                    video_path, start_time_seconds=start, end_time_seconds=end, **sampling
                 )
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("extract", exc)
-            if self._safe_mode:
-                return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise RuntimeError(f"[Stage: extract] {err.error_type}: {err.message}") from exc
+            return _extractor.extract_frames(
+                video_path, max_process_workers=self._max_process_workers, **sampling
+            )
 
+        with stages.stage("extract", fatal=True):
+            raw_frames = yield calls.call(extract)
         usage.frames_extracted = len(raw_frames)
 
-        # ── 3. Deduplicate ── FATAL: corrupted frame list is unrecoverable ───
-        try:
-            frames = deduplicate_frames(
+        with stages.stage("deduplicate", fatal=True):
+            frames = yield calls.deduplicate(
                 raw_frames,
                 similarity_threshold=cfg["similarity_threshold"],
                 method=cfg["dedup_method"],
+                max_hash_workers=self._max_process_workers,
             )
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("deduplicate", exc)
-            if self._safe_mode:
-                return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise RuntimeError(f"[Stage: deduplicate] {err.error_type}: {err.message}") from exc
-
         usage.frames_kept = sum(1 for f in frames if f.kept)
-        usage.frames_discarded = sum(1 for f in frames if not f.kept)
+        usage.frames_discarded = len(frames) - usage.frames_kept
+        return _Clip(video_path, frames, start, end)
 
-        # ── 4. Transcription ── NON-FATAL: video still useful without audio ──
+    def _content_steps(
+        self,
+        label: str,
+        clip: _Clip,
+        cfg: dict[str, Any],
+        calls: _Calls,
+        stages: _Stages,
+        usage: VideoProcessorUsage,
+    ) -> Steps[VideoProcessorResult]:
+        """Transcribe, analyse, summarise and index.
+
+        No stage here is fatal: in safe mode the result keeps what did work.
+        """
+        from . import _summarizer, _transcriber
+
+        frames = clip.frames
         transcript: list[Any] = []
-        if cfg["transcribe_audio"] and video_path is not None:
-            try:
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    fut = pool.submit(
-                        self._run_transcription,
-                        video_path,
-                        cfg["language"],
-                        usage,
-                        window_start_seconds,
-                        window_end_seconds,
-                        window_start_seconds or 0.0,
-                    )
-                    transcript = fut.result()
-                transcript = align_frames_to_transcript(frames, transcript)
-            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-                err = _make_stage_error("transcribe", exc)
-                stage_errors.append(err)
-                if not self._safe_mode:
-                    raise RuntimeError(
-                        f"[Stage: transcribe] {err.error_type}: {err.message}"
-                    ) from exc
-
-        # ── 5. Frame analysis ── NON-FATAL: frames still kept, just no LLM text
-        if cfg["analyze_frames"]:
-            try:
-                frames = analyze_frames_sync(
-                    frames,
-                    self._analysis_kit,
-                    mode=cfg["frame_analysis_mode"],
-                    batch_size=cfg["batch_size"],
-                    max_workers=self._max_workers,
-                    grid_size=cfg["grid_size"],
-                    usage=usage,
-                )
-            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-                err = _make_stage_error("analyze", exc)
-                stage_errors.append(err)
-                if not self._safe_mode:
-                    raise RuntimeError(
-                        f"[Stage: analyze] {err.error_type}: {err.message}"
-                    ) from exc
-
-        # ── 6. Build sections ── NON-FATAL: result still has frames + transcript
         sections: list[Any] = []
-        try:
-            sections = build_sections(frames, transcript)
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("build_sections", exc)
-            stage_errors.append(err)
-            if not self._safe_mode:
-                raise RuntimeError(
-                    f"[Stage: build_sections] {err.error_type}: {err.message}"
-                ) from exc
-
-        # ── 7. Summary ── NON-FATAL: rest of result is still valid ───────────
         summary: str | None = None
-        if cfg["generate_summary"]:
-            try:
-                summary = generate_summary_sync(sections, transcript, self._summary_kit, usage)
-            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-                err = _make_stage_error("summarize", exc)
-                stage_errors.append(err)
-                if not self._safe_mode:
-                    raise RuntimeError(
-                        f"[Stage: summarize] {err.error_type}: {err.message}"
-                    ) from exc
 
-        # ── 8. Build result ──────────────────────────────────────────────────
-        top_error = str(stage_errors[0]) if stage_errors else None
+        # Independent and slow, so async runs overlap them.
+        transcribing = analysing = None
+        if cfg["transcribe_audio"] and clip.video_path is not None:
+            transcribing = calls.start(
+                calls.call,
+                self._run_transcription,
+                clip.video_path,
+                cfg["language"],
+                usage,
+                clip.start,
+                clip.end,
+                clip.start or 0.0,
+            )
+        if cfg["analyze_frames"]:
+            analysing = calls.start(
+                calls.analyze,
+                clip.frames,
+                self._analysis_kit,
+                mode=cfg["frame_analysis_mode"],
+                batch_size=cfg["batch_size"],
+                max_workers=self._max_workers,
+                grid_size=cfg["grid_size"],
+                usage=usage,
+            )
+        if transcribing is not None:
+            with stages.stage("transcribe"):
+                segments = yield transcribing()
+                transcript = _transcriber.align_frames_to_transcript(clip.frames, segments)
+        if analysing is not None:
+            with stages.stage("analyze"):
+                frames = yield analysing()
+
+        with stages.stage("build_sections"):
+            sections = _summarizer.build_sections(frames, transcript)
+        if cfg["generate_summary"]:
+            with stages.stage("summarize"):
+                summary = yield calls.summarize(sections, transcript, self._summary_kit, usage)
+
         result = VideoProcessorResult(
             video_path=label,
             frames=frames,
@@ -655,33 +723,15 @@ class VideoProcessorPipeline:
             sections=sections,
             summary=summary,
             usage=usage,
-            stage_errors=stage_errors,
-            error=top_error,
-            processing_mode=processing_mode,
-            window_start_seconds=window_start_seconds,
-            window_end_seconds=window_end_seconds,
+            processing_mode=cfg["processing_mode"],
+            window_start_seconds=clip.start,
+            window_end_seconds=clip.end,
         )
-
-        # ── 9. RAG storage ── NON-FATAL: indexing failure must not lose result
         if cfg["store_in_rag"] and self._rag_pipeline is not None:
-            try:
-                count = store_result_in_rag(result, self._rag_pipeline)
+            with stages.stage("rag_store"):
+                count = yield calls.store(result, self._rag_pipeline)
                 result = result.model_copy(update={"rag_stored": True, "rag_chunk_count": count})
-            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-                err = _make_stage_error("rag_store", exc)
-                if self._safe_mode:
-                    result = result.model_copy(
-                        update={
-                            "stage_errors": [*result.stage_errors, err],
-                            "error": result.error or str(err),
-                        }
-                    )
-                else:
-                    raise RuntimeError(
-                        f"[Stage: rag_store] {err.error_type}: {err.message}"
-                    ) from exc
-
-        return result
+        return stages.apply(result)
 
     def _run_transcription(
         self,
@@ -715,7 +765,7 @@ class VideoProcessorPipeline:
             ]
         return segments
 
-    # ── Async pipeline execution ─────────────────────────────────────────────
+    # ── Question answering ───────────────────────────────────────────────────
 
     @staticmethod
     def _build_qa_context(
@@ -745,16 +795,11 @@ class VideoProcessorPipeline:
             context = context[:max_context_chars] + "\n\n[context truncated]"
         return context
 
-    def _qa_answer_sync(
-        self,
-        *,
-        question: str,
-        context: str,
-    ) -> tuple[str, dict[str, int]]:
-        from ractogateway._models.chat import ChatConfig
+    @staticmethod
+    def _qa_prompt(context: str) -> Any:
         from ractogateway.prompts.engine import RactoPrompt
 
-        prompt = RactoPrompt(
+        return RactoPrompt(
             role="video question-answering specialist",
             aim=(
                 "Answer the user question using only the provided video timeline context. "
@@ -770,58 +815,65 @@ class VideoProcessorPipeline:
             context=context,
         )
 
-        try:
-            resp = self._summary_kit.chat(
-                ChatConfig(
-                    user_message=question,
-                    prompt=prompt,
-                    temperature=0.0,
-                    max_tokens=900,
-                )
-            )
-        except TypeError:
-            resp = self._summary_kit.chat(prompt=prompt)
-
-        return (resp.content or "").strip(), (resp.usage or {})
-
-    async def _qa_answer_async(
+    def _answer_steps(
         self,
+        run: Callable[..., Any],
+        chat: str,
+        source: str | Path | bytes | list[Any],
         *,
         question: str,
-        context: str,
-    ) -> tuple[str, dict[str, int]]:
+        processing_mode: VideoProcessingMode | str,
+        focus_time: float | str | None,
+        window_seconds: float,
+        max_context_chars: int,
+        run_kwargs: dict[str, Any],
+    ) -> Steps[VideoProcessorResult]:
+        """Body of :meth:`answer_question`; *chat* names the kit method to call."""
         from ractogateway._models.chat import ChatConfig
-        from ractogateway.prompts.engine import RactoPrompt
 
-        prompt = RactoPrompt(
-            role="video question-answering specialist",
-            aim=(
-                "Answer the user question using only the provided video timeline context. "
-                "Always anchor claims to timestamp evidence."
-            ),
-            constraints=[
-                "Do not fabricate details not present in context.",
-                "Cite timestamp evidence when available.",
-                "If context is insufficient, explicitly say so.",
-            ],
-            tone="Professional and precise.",
-            output_format="Markdown with sections: Answer, Evidence, Confidence",
-            context=context,
-        )
+        if not question.strip():
+            raise ValueError("question cannot be empty.")
+        run_kwargs = {
+            "analyze_frames": True,
+            "transcribe_audio": True,
+            "generate_summary": False,
+            **run_kwargs,
+            "processing_mode": VideoProcessingMode(processing_mode),
+            "window_seconds": window_seconds,
+        }
+        if focus_time is not None:
+            run_kwargs["focus_time_seconds"] = self.parse_timestamp(focus_time)
 
-        try:
-            resp = await self._summary_kit.achat(
-                ChatConfig(
-                    user_message=question,
-                    prompt=prompt,
-                    temperature=0.0,
-                    max_tokens=900,
-                )
+        result: VideoProcessorResult = yield run(source, **run_kwargs)
+        result = result.model_copy(update={"question": question})
+        if result.failed_stage is not None:
+            return result
+        context = self._build_qa_context(result, max_context_chars=max_context_chars)
+        if not context:
+            return result.model_copy(
+                update={"answer": "No analyzable context was extracted from this video run."}
             )
-        except TypeError:
-            resp = await self._summary_kit.achat(prompt=prompt)
 
-        return (resp.content or "").strip(), (resp.usage or {})
+        stages = _Stages(self._safe_mode, result.stage_errors)
+        with stages.stage("answer"):
+            prompt = self._qa_prompt(context)
+            ask = getattr(self._summary_kit, chat)
+            try:
+                response = yield ask(
+                    ChatConfig(
+                        user_message=question, prompt=prompt, temperature=0.0, max_tokens=900
+                    )
+                )
+            except TypeError:  # a custom kit without ChatConfig support
+                response = yield ask(prompt=prompt)
+            tokens = response.usage or {}
+            usage = result.usage.model_copy()
+            usage.summary_input_tokens += int(tokens.get("prompt_tokens", 0))
+            usage.summary_output_tokens += int(tokens.get("completion_tokens", 0))
+            result = result.model_copy(
+                update={"answer": (response.content or "").strip(), "usage": usage}
+            )
+        return stages.apply(result)
 
     def answer_question(
         self,
@@ -829,67 +881,25 @@ class VideoProcessorPipeline:
         *,
         question: str,
         processing_mode: VideoProcessingMode | str = VideoProcessingMode.ACTIVE,
-        focus_time: float | int | str | None = None,
+        focus_time: float | str | None = None,
         window_seconds: float = 5.0,
         max_context_chars: int = 40_000,
         **run_kwargs: Any,
     ) -> VideoProcessorResult:
         """Process video then answer a user question from extracted timeline context."""
-        if not question.strip():
-            raise ValueError("question cannot be empty.")
-
-        mode = VideoProcessingMode(processing_mode)
-        run_kwargs.setdefault("analyze_frames", True)
-        run_kwargs.setdefault("transcribe_audio", True)
-        run_kwargs.setdefault("generate_summary", False)
-        run_kwargs["processing_mode"] = mode
-        run_kwargs["window_seconds"] = window_seconds
-        if focus_time is not None:
-            run_kwargs["focus_time_seconds"] = self.parse_timestamp(focus_time)
-
-        result = self.run(source, **run_kwargs)
-        if result.failed_stage is not None:
-            return result.model_copy(update={"question": question})
-
-        context = self._build_qa_context(result, max_context_chars=max_context_chars)
-        if not context:
-            return result.model_copy(
-                update={
-                    "question": question,
-                    "answer": "No analyzable context was extracted from this video run.",
-                }
+        return drive(
+            self._answer_steps(
+                self.run,
+                "chat",
+                source,
+                question=question,
+                processing_mode=processing_mode,
+                focus_time=focus_time,
+                window_seconds=window_seconds,
+                max_context_chars=max_context_chars,
+                run_kwargs=run_kwargs,
             )
-
-        try:
-            answer, usage = self._qa_answer_sync(question=question, context=context)
-            updated_usage = result.usage.model_copy(
-                update={
-                    "summary_input_tokens": (
-                        result.usage.summary_input_tokens + int(usage.get("prompt_tokens", 0))
-                    ),
-                    "summary_output_tokens": (
-                        result.usage.summary_output_tokens + int(usage.get("completion_tokens", 0))
-                    ),
-                }
-            )
-            return result.model_copy(
-                update={
-                    "question": question,
-                    "answer": answer,
-                    "usage": updated_usage,
-                }
-            )
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("answer", exc)
-            if self._safe_mode:
-                return result.model_copy(
-                    update={
-                        "question": question,
-                        "stage_errors": [*result.stage_errors, err],
-                        "error": result.error or str(err),
-                    }
-                )
-            raise RuntimeError(f"[Stage: answer] {err.error_type}: {err.message}") from exc
+        )
 
     async def aanswer_question(
         self,
@@ -897,304 +907,25 @@ class VideoProcessorPipeline:
         *,
         question: str,
         processing_mode: VideoProcessingMode | str = VideoProcessingMode.ACTIVE,
-        focus_time: float | int | str | None = None,
+        focus_time: float | str | None = None,
         window_seconds: float = 5.0,
         max_context_chars: int = 40_000,
         **run_kwargs: Any,
     ) -> VideoProcessorResult:
         """Async variant of :meth:`answer_question`."""
-        if not question.strip():
-            raise ValueError("question cannot be empty.")
-
-        mode = VideoProcessingMode(processing_mode)
-        run_kwargs.setdefault("analyze_frames", True)
-        run_kwargs.setdefault("transcribe_audio", True)
-        run_kwargs.setdefault("generate_summary", False)
-        run_kwargs["processing_mode"] = mode
-        run_kwargs["window_seconds"] = window_seconds
-        if focus_time is not None:
-            run_kwargs["focus_time_seconds"] = self.parse_timestamp(focus_time)
-
-        result = await self.arun(source, **run_kwargs)
-        if result.failed_stage is not None:
-            return result.model_copy(update={"question": question})
-
-        context = self._build_qa_context(result, max_context_chars=max_context_chars)
-        if not context:
-            return result.model_copy(
-                update={
-                    "question": question,
-                    "answer": "No analyzable context was extracted from this video run.",
-                }
+        return await adrive(
+            self._answer_steps(
+                self.arun,
+                "achat",
+                source,
+                question=question,
+                processing_mode=processing_mode,
+                focus_time=focus_time,
+                window_seconds=window_seconds,
+                max_context_chars=max_context_chars,
+                run_kwargs=run_kwargs,
             )
-
-        try:
-            answer, usage = await self._qa_answer_async(question=question, context=context)
-            updated_usage = result.usage.model_copy(
-                update={
-                    "summary_input_tokens": (
-                        result.usage.summary_input_tokens + int(usage.get("prompt_tokens", 0))
-                    ),
-                    "summary_output_tokens": (
-                        result.usage.summary_output_tokens + int(usage.get("completion_tokens", 0))
-                    ),
-                }
-            )
-            return result.model_copy(
-                update={
-                    "question": question,
-                    "answer": answer,
-                    "usage": updated_usage,
-                }
-            )
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("answer", exc)
-            if self._safe_mode:
-                return result.model_copy(
-                    update={
-                        "question": question,
-                        "stage_errors": [*result.stage_errors, err],
-                        "error": result.error or str(err),
-                    }
-                )
-            raise RuntimeError(f"[Stage: answer] {err.error_type}: {err.message}") from exc
-
-    async def _arun_pipeline(
-        self,
-        source: str | Path | bytes | list[Any],
-        call_kwargs: dict[str, Any],
-    ) -> VideoProcessorResult:
-        from ._analyzer import analyze_frames_async
-        from ._extractor import (
-            deduplicate_frames_fast,
-            extract_frames,
-            extract_frames_window,
-            load_frames_from_paths,
         )
-        from ._loader import resolve_video_source
-        from ._rag import store_result_in_rag_async
-        from ._summarizer import build_sections, generate_summary_async
-        from ._transcriber import align_frames_to_transcript
-
-        cfg = self._resolved_config(call_kwargs)
-        label = self._source_label(source)
-        usage = VideoProcessorUsage()
-        stage_errors: list[StageError] = []
-        # Python 3.10+: get_running_loop() is safe inside a coroutine; no deprecation.
-        loop = asyncio.get_running_loop()
-        processing_mode: VideoProcessingMode = cfg["processing_mode"]
-        window_start_seconds: float | None = None
-        window_end_seconds: float | None = None
-
-        try:
-            window_start_seconds, window_end_seconds = self._resolve_window(cfg)
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("config", exc)
-            if self._safe_mode:
-                return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise
-
-        try:
-            self._check_rate_limit(cfg["user_id"])
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("rate_limit", exc)
-            if self._safe_mode:
-                return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise
-
-        # ── 1. Resolve source — non-blocking via to_thread ── FATAL ──────────
-        try:
-            video_path, frame_paths = await asyncio.to_thread(resolve_video_source, source)
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("load", exc)
-            if self._safe_mode:
-                return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise
-
-        # ── 2. Extract frames — CPU-bound in thread pool ── FATAL ─────────────
-        def _extract() -> list[Any]:
-            if frame_paths is not None:
-                if processing_mode == VideoProcessingMode.PASSIVE:
-                    raise ValueError(
-                        "processing_mode='passive' does not support pre-extracted frame lists. "
-                        "Provide a video file/URL/bytes source."
-                    )
-                return load_frames_from_paths(frame_paths, frame_format=self._frame_format)
-            if window_start_seconds is not None:
-                return extract_frames_window(
-                    video_path,  # type: ignore[arg-type]
-                    fps=cfg["fps"],
-                    max_frames=cfg["max_frames"],
-                    frame_format=self._frame_format,
-                    start_time_seconds=window_start_seconds,
-                    end_time_seconds=window_end_seconds,
-                )
-            return extract_frames(
-                video_path,  # type: ignore[arg-type]
-                fps=cfg["fps"],
-                max_frames=cfg["max_frames"],
-                frame_format=self._frame_format,
-                max_process_workers=self._max_process_workers,
-            )
-
-        try:
-            with ThreadPoolExecutor(max_workers=self._max_process_workers) as pool:
-                raw_frames = await loop.run_in_executor(pool, _extract)
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("extract", exc)
-            if self._safe_mode:
-                return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise RuntimeError(f"[Stage: extract] {err.error_type}: {err.message}") from exc
-
-        usage.frames_extracted = len(raw_frames)
-
-        # ── 3. Deduplicate — parallel pHash pre-computation ── FATAL ──────────
-        # deduplicate_frames_fast computes all hashes in parallel via
-        # ThreadPoolExecutor then does O(1) XOR+popcount comparisons.
-        # Falls back to sequential SSIM path when method=SSIM.
-        try:
-            frames = await asyncio.to_thread(
-                deduplicate_frames_fast,
-                raw_frames,
-                similarity_threshold=cfg["similarity_threshold"],
-                method=cfg["dedup_method"],
-                max_hash_workers=self._max_process_workers,
-            )
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("deduplicate", exc)
-            if self._safe_mode:
-                return self._fatal_stage_result(label, usage, stage_errors, err)
-            raise RuntimeError(f"[Stage: deduplicate] {err.error_type}: {err.message}") from exc
-
-        usage.frames_kept = sum(1 for f in frames if f.kept)
-        usage.frames_discarded = sum(1 for f in frames if not f.kept)
-
-        # ── 4+5. Transcription || Frame analysis — RUN CONCURRENTLY ───────────
-        # Transcription (blocking I/O in a thread) and LLM analysis (async
-        # network I/O via Semaphore-gated asyncio.gather) are independent after
-        # deduplication completes.  Running them in parallel halves wall-clock
-        # time for typical lecture videos where each takes 1-10+ minutes.
-
-        async def _transcribe_stage() -> list[Any]:
-            if not cfg["transcribe_audio"] or video_path is None:
-                return []
-            return await asyncio.to_thread(
-                self._run_transcription,
-                video_path,
-                cfg["language"],
-                usage,
-                window_start_seconds,
-                window_end_seconds,
-                window_start_seconds or 0.0,
-            )
-
-        async def _analyze_stage(current_frames: list[Any]) -> list[Any]:
-            if not cfg["analyze_frames"]:
-                return current_frames
-            return await analyze_frames_async(
-                current_frames,
-                self._analysis_kit,
-                mode=cfg["frame_analysis_mode"],
-                batch_size=cfg["batch_size"],
-                max_workers=self._max_workers,
-                grid_size=cfg["grid_size"],
-                usage=usage,
-            )
-
-        gathered: tuple[list[Any] | BaseException, ...] = await asyncio.gather(
-            _transcribe_stage(),
-            _analyze_stage(frames),
-            return_exceptions=True,
-        )
-        transcript_result, frames_result = gathered
-
-        # Handle transcription result (NON-FATAL)
-        transcript: list[Any] = []
-        if isinstance(transcript_result, BaseException):
-            err = _make_stage_error("transcribe", transcript_result)
-            stage_errors.append(err)
-            if not self._safe_mode:
-                raise RuntimeError(
-                    f"[Stage: transcribe] {err.error_type}: {err.message}"
-                ) from transcript_result
-        else:
-            transcript = transcript_result
-            transcript = align_frames_to_transcript(frames, transcript)
-
-        # Handle analysis result (NON-FATAL)
-        if isinstance(frames_result, BaseException):
-            err = _make_stage_error("analyze", frames_result)
-            stage_errors.append(err)
-            if not self._safe_mode:
-                raise RuntimeError(
-                    f"[Stage: analyze] {err.error_type}: {err.message}"
-                ) from frames_result
-        else:
-            frames = frames_result
-
-        # ── 6. Build sections — NON-FATAL ─────────────────────────────────────
-        sections: list[Any] = []
-        try:
-            sections = build_sections(frames, transcript)
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            err = _make_stage_error("build_sections", exc)
-            stage_errors.append(err)
-            if not self._safe_mode:
-                raise RuntimeError(
-                    f"[Stage: build_sections] {err.error_type}: {err.message}"
-                ) from exc
-
-        # ── 7. Summary — NON-FATAL ────────────────────────────────────────────
-        summary: str | None = None
-        if cfg["generate_summary"]:
-            try:
-                summary = await generate_summary_async(
-                    sections, transcript, self._summary_kit, usage
-                )
-            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-                err = _make_stage_error("summarize", exc)
-                stage_errors.append(err)
-                if not self._safe_mode:
-                    raise RuntimeError(
-                        f"[Stage: summarize] {err.error_type}: {err.message}"
-                    ) from exc
-
-        # ── 8. Build result ───────────────────────────────────────────────────
-        top_error = str(stage_errors[0]) if stage_errors else None
-        result = VideoProcessorResult(
-            video_path=label,
-            frames=frames,
-            transcript=transcript,
-            sections=sections,
-            summary=summary,
-            usage=usage,
-            stage_errors=stage_errors,
-            error=top_error,
-            processing_mode=processing_mode,
-            window_start_seconds=window_start_seconds,
-            window_end_seconds=window_end_seconds,
-        )
-
-        # ── 9. RAG storage — NON-FATAL ────────────────────────────────────────
-        if cfg["store_in_rag"] and self._rag_pipeline is not None:
-            try:
-                count = await store_result_in_rag_async(result, self._rag_pipeline)
-                result = result.model_copy(update={"rag_stored": True, "rag_chunk_count": count})
-            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-                err = _make_stage_error("rag_store", exc)
-                if self._safe_mode:
-                    result = result.model_copy(
-                        update={
-                            "stage_errors": [*result.stage_errors, err],
-                            "error": result.error or str(err),
-                        }
-                    )
-                else:
-                    raise RuntimeError(
-                        f"[Stage: rag_store] {err.error_type}: {err.message}"
-                    ) from exc
-
-        return result
 
 
 # ---------------------------------------------------------------------------
@@ -1228,7 +959,7 @@ class AsyncVideoProcessorPipeline:
         *,
         question: str,
         processing_mode: VideoProcessingMode | str = VideoProcessingMode.ACTIVE,
-        focus_time: float | int | str | None = None,
+        focus_time: float | str | None = None,
         window_seconds: float = 5.0,
         max_context_chars: int = 40_000,
         **run_kwargs: Any,
@@ -1245,6 +976,6 @@ class AsyncVideoProcessorPipeline:
         )
 
     @staticmethod
-    def parse_timestamp(value: float | int | str) -> float:
+    def parse_timestamp(value: float | str) -> float:
         """Delegate to :meth:`VideoProcessorPipeline.parse_timestamp`."""
         return VideoProcessorPipeline.parse_timestamp(value)

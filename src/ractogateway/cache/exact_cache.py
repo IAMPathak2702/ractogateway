@@ -21,32 +21,15 @@ callers cannot mutate the stored entry and budgets are not charged again.
 
 from __future__ import annotations
 
-import hashlib
-import threading
 import time
 from collections import OrderedDict
 
 from ractogateway.adapters.base import LLMResponse
-from ractogateway.cache._models import CacheConfig, CacheEntry, CacheStats, hit_copy, stored_copy
+from ractogateway.cache._base import KeyedCache
+from ractogateway.cache._models import CacheConfig, CacheEntry, hit_copy, stored_copy
 
 
-def _make_key(
-    user_message: str,
-    system_prompt: str,
-    model: str,
-    temperature: float,
-    max_tokens: int,
-) -> str:
-    """Legacy 5-field key used by the positional :meth:`ExactMatchCache.get` API.
-
-    Kits do not use it: it ignores history, tools and namespace.  Kept so code
-    that calls ``cache.get(user_message, system_prompt, ...)`` directly works.
-    """
-    raw = "\x00".join([user_message, system_prompt, model, str(temperature), str(max_tokens)])
-    return hashlib.sha256(raw.encode()).hexdigest()
-
-
-class ExactMatchCache:
+class ExactMatchCache(KeyedCache):
     """Ultra-low-latency key-value cache for identical LLM requests.
 
     Parameters
@@ -71,12 +54,10 @@ class ExactMatchCache:
         max_size: int = 1024,
         ttl_seconds: float | None = None,
     ) -> None:
+        super().__init__()
         self._config = CacheConfig(max_size=max_size, ttl_seconds=ttl_seconds)
         # OrderedDict: insertion order = LRU order; move_to_end(key) on hit.
         self._store: OrderedDict[str, CacheEntry] = OrderedDict()
-        self._lock = threading.Lock()
-        self._hits = 0
-        self._misses = 0
 
     # ------------------------------------------------------------------
     # Key-based API (used by the developer kits)
@@ -126,44 +107,6 @@ class ExactMatchCache:
     # Legacy positional API
     # ------------------------------------------------------------------
 
-    def get(
-        self,
-        user_message: str,
-        system_prompt: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-    ) -> LLMResponse | None:
-        """Legacy lookup by 5 fields.  Prefer :meth:`get_key` with a full fingerprint."""
-        return self.get_key(_make_key(user_message, system_prompt, model, temperature, max_tokens))
-
-    def put(
-        self,
-        user_message: str,
-        system_prompt: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        response: LLMResponse,
-    ) -> None:
-        """Legacy store by 5 fields.  Prefer :meth:`put_key`."""
-        self.put_key(
-            _make_key(user_message, system_prompt, model, temperature, max_tokens), response
-        )
-
-    def invalidate(
-        self,
-        user_message: str,
-        system_prompt: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-    ) -> bool:
-        """Remove a specific legacy-keyed entry.  Returns ``True`` if it was present."""
-        return self.invalidate_key(
-            _make_key(user_message, system_prompt, model, temperature, max_tokens)
-        )
-
     def clear(self) -> None:
         """Evict all cached entries and reset counters."""
         with self._lock:
@@ -171,15 +114,8 @@ class ExactMatchCache:
             self._hits = 0
             self._misses = 0
 
-    @property
-    def stats(self) -> CacheStats:
-        """Return a snapshot of hit/miss/size counters."""
-        with self._lock:
-            return CacheStats(hits=self._hits, misses=self._misses, size=len(self._store))
-
-    def __len__(self) -> int:
-        with self._lock:
-            return len(self._store)
+    def _size(self) -> int:
+        return len(self._store)
 
     def __repr__(self) -> str:  # pragma: no cover
         s = self.stats

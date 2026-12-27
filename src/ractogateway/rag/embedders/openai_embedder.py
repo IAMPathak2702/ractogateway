@@ -20,7 +20,7 @@ def _require_openai() -> Any:
     return openai
 
 
-from ractogateway.rag.embedders.base import BaseEmbedder
+from ractogateway.rag.embedders._api import ApiEmbedder
 
 # Dimension lookup for well-known models
 _KNOWN_DIMS: dict[str, int] = {
@@ -30,7 +30,7 @@ _KNOWN_DIMS: dict[str, int] = {
 }
 
 
-class OpenAIEmbedder(BaseEmbedder):
+class OpenAIEmbedder(ApiEmbedder):
     """Embed texts using the OpenAI Embeddings API.
 
     Parameters
@@ -47,6 +47,8 @@ class OpenAIEmbedder(BaseEmbedder):
         Maximum number of texts per API call.
     """
 
+    _DIMS = _KNOWN_DIMS
+
     def __init__(
         self,
         model: str = "text-embedding-3-small",
@@ -62,12 +64,6 @@ class OpenAIEmbedder(BaseEmbedder):
         self._dimensions = dimensions
         self._batch_size = batch_size
 
-    @property
-    def dimension(self) -> int:
-        if self._dimensions is not None:
-            return self._dimensions
-        return _KNOWN_DIMS.get(self._model, -1)
-
     def _client_kwargs(self) -> dict[str, Any]:
         kw: dict[str, Any] = {}
         if self._api_key:
@@ -82,26 +78,13 @@ class OpenAIEmbedder(BaseEmbedder):
             kw["dimensions"] = self._dimensions
         return kw
 
-    def embed(self, texts: list[str]) -> list[list[float]]:
+    def _connect(self, *, async_: bool) -> Any:
         openai = _require_openai()
-        client = openai.OpenAI(**self._client_kwargs())
-        results: list[list[float]] = []
-        for i in range(0, len(texts), self._batch_size):
-            batch = texts[i : i + self._batch_size]
-            response = client.embeddings.create(
-                input=batch, model=self._model, **self._call_kwargs()
-            )
-            results.extend(item.embedding for item in sorted(response.data, key=lambda x: x.index))
-        return results
+        cls = openai.AsyncOpenAI if async_ else openai.OpenAI
+        return cls(**self._client_kwargs())
 
-    async def aembed(self, texts: list[str]) -> list[list[float]]:
-        openai = _require_openai()
-        client = openai.AsyncOpenAI(**self._client_kwargs())
-        results: list[list[float]] = []
-        for i in range(0, len(texts), self._batch_size):
-            batch = texts[i : i + self._batch_size]
-            response = await client.embeddings.create(
-                input=batch, model=self._model, **self._call_kwargs()
-            )
-            results.extend(item.embedding for item in sorted(response.data, key=lambda x: x.index))
-        return results
+    def _request(self, client: Any, batch: list[str], mode: Any) -> Any:
+        return client.embeddings.create(input=batch, model=self._model, **self._call_kwargs())
+
+    def _vectors(self, response: Any, count: int) -> list[list[float]]:
+        return [item.embedding for item in sorted(response.data, key=lambda item: item.index)]

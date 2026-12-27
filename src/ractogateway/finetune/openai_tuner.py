@@ -21,9 +21,9 @@ from __future__ import annotations
 
 import io
 import os
-import time
 from typing import Any
 
+from ractogateway.finetune._jobs import JobsTuner
 from ractogateway.finetune.dataset import RactoDataset
 
 
@@ -38,7 +38,7 @@ def _require_openai() -> Any:
     return openai
 
 
-class OpenAIFineTuner:
+class OpenAIFineTuner(JobsTuner):
     """Fine-tune OpenAI models using the fine-tuning API.
 
     Parameters
@@ -63,6 +63,8 @@ class OpenAIFineTuner:
         model = tuner.run_pipeline(ds, model="gpt-4o-mini-2024-07-18")
         print(model)   # "ft:gpt-4o-mini-2024-07-18:org::abc123"
     """
+
+    _FORMAT = "openai"
 
     def __init__(
         self,
@@ -192,12 +194,6 @@ class OpenAIFineTuner:
             "error": getattr(job, "error", None),
         }
 
-    def list_jobs(self, limit: int = 10) -> list[dict[str, Any]]:
-        """Return the most recent fine-tuning jobs (newest first)."""
-        client = self._client()
-        page = client.fine_tuning.jobs.list(limit=limit)
-        return [self.get_status(job.id) for job in page.data]
-
     def list_events(self, job_id: str, limit: int = 20) -> list[dict[str, Any]]:
         """Return recent training log events for a job."""
         client = self._client()
@@ -210,12 +206,6 @@ class OpenAIFineTuner:
             }
             for e in events.data
         ]
-
-    def cancel_job(self, job_id: str) -> dict[str, Any]:
-        """Cancel a running fine-tuning job."""
-        client = self._client()
-        job = client.fine_tuning.jobs.cancel(job_id)
-        return {"id": job.id, "status": job.status}
 
     def wait_for_completion(
         self,
@@ -245,23 +235,7 @@ class OpenAIFineTuner:
         RuntimeError
             If the job ends in ``"failed"`` or ``"cancelled"`` state.
         """
-        terminal = {"succeeded", "failed", "cancelled"}
-        status: dict[str, Any] = {}
-        while True:
-            status = self.get_status(job_id)
-            state: str = status["status"]
-            if verbose:
-                print(f"[OpenAIFineTuner] Job {job_id} → {state}")
-            if state in terminal:
-                break
-            time.sleep(poll_interval)
-
-        if status["status"] != "succeeded":
-            error = status.get("error") or "Unknown error"
-            raise RuntimeError(
-                f"Fine-tuning job {job_id} ended with status '{status['status']}': {error}"
-            )
-        fine_tuned_model = status.get("fine_tuned_model")
+        fine_tuned_model = self._wait(job_id, poll_interval, verbose).get("fine_tuned_model")
         if not isinstance(fine_tuned_model, str) or not fine_tuned_model:
             raise RuntimeError(
                 f"Fine-tuning job {job_id} succeeded but no fine_tuned_model was returned."
@@ -321,30 +295,7 @@ class OpenAIFineTuner:
         RuntimeError
             If the fine-tuning job fails remotely.
         """
-        errors = dataset.validate("openai")
-        if errors:
-            raise ValueError("Dataset validation failed:\n" + "\n".join(errors))
-
-        if verbose:
-            stats = dataset.summary()
-            print(
-                f"[OpenAIFineTuner] Uploading {stats['examples']} training examples "
-                f"({stats['multimodal_examples']} multimodal)…"
-            )
-        training_file = self.upload_dataset(dataset)
-        if verbose:
-            print(f"[OpenAIFineTuner] Training file: {training_file}")
-
-        validation_file: str | None = None
-        if validation_dataset:
-            if verbose:
-                print(
-                    f"[OpenAIFineTuner] Uploading {len(validation_dataset)} validation examples…"
-                )
-            validation_file = self.upload_dataset(validation_dataset)
-            if verbose:
-                print(f"[OpenAIFineTuner] Validation file: {validation_file}")
-
+        training_file, validation_file = self._upload_all(dataset, validation_dataset, verbose)
         job_id = self.create_job(
             training_file,
             model,
@@ -354,12 +305,9 @@ class OpenAIFineTuner:
             learning_rate_multiplier=learning_rate_multiplier,
             suffix=suffix,
         )
-        if verbose:
-            print(f"[OpenAIFineTuner] Job created: {job_id}")
-
+        self._log(f"Job created: {job_id}", verbose)
         fine_tuned_model = self.wait_for_completion(
             job_id, poll_interval=poll_interval, verbose=verbose
         )
-        if verbose:
-            print(f"[OpenAIFineTuner] Done!  Fine-tuned model: {fine_tuned_model}")
+        self._log(f"Done!  Fine-tuned model: {fine_tuned_model}", verbose)
         return fine_tuned_model

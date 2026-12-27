@@ -37,8 +37,8 @@ def test_every_broad_except_has_a_reason() -> None:
 
 
 def test_broad_except_count_does_not_grow() -> None:
-    """Ratchet: the 0.4.3 sweep cut 162 broad handlers to the count below."""
+    """Ratchet: 162 before 0.4.3, 104 after it, 39 once run / arun shared their steps."""
     count = 0
     for path in SRC.rglob("*.py"):
         count += sum(1 for ln in path.read_text(encoding="utf-8").splitlines() if _BROAD.match(ln))
-    assert count <= 104, f"{count} broad except handlers; narrow new ones instead"
+    assert count <= 39, f"{count} broad except handlers; narrow new ones instead"

@@ -231,9 +231,11 @@ def retry_budget(budget: RetryBudget | None) -> Iterator[RetryBudget | None]:
         _CURRENT_BUDGET.reset(token)
 
 
-def _grant(policy: RetryPolicy, attempt: int, exc: BaseException) -> float | None:
+def _grant(
+    policy: RetryPolicy, attempt: int, exc: BaseException, stop: Callable[[], bool] | None = None
+) -> float | None:
     """Seconds to wait before retrying, or ``None`` when the retry is not allowed."""
-    if not policy.should_retry(attempt, exc):
+    if not policy.should_retry(attempt, exc) or (stop is not None and stop()):
         return None
     delay = policy.delay_for(attempt, exc)
     budget = _CURRENT_BUDGET.get()
@@ -250,31 +252,39 @@ async def _asleep(seconds: float) -> None:
     await asyncio.sleep(seconds)
 
 
-def retry_call(fn: Callable[[], T], policy: RetryPolicy) -> T:
+def retry_call(
+    fn: Callable[[], T], policy: RetryPolicy, *, stop: Callable[[], bool] | None = None
+) -> T:
     """Call *fn* and retry it under *policy* while it raises retryable errors.
 
-    Each retry also draws from the active :class:`RetryBudget`, if any.
+    Each retry also draws from the active :class:`RetryBudget`, if any.  A
+    *stop* callback returning ``True`` ends the retries early.
     """
     attempt = 1
     while True:
         try:
             return fn()
         except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            delay = _grant(policy, attempt, exc)
+            delay = _grant(policy, attempt, exc, stop)
             if delay is None:
                 raise
             _sleep(delay)
             attempt += 1
 
 
-async def aretry_call(fn: Callable[[], Awaitable[T]], policy: RetryPolicy) -> T:
+async def aretry_call(
+    fn: Callable[[], Awaitable[T]],
+    policy: RetryPolicy,
+    *,
+    stop: Callable[[], bool] | None = None,
+) -> T:
     """Async variant of :func:`retry_call`."""
     attempt = 1
     while True:
         try:
             return await fn()
         except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            delay = _grant(policy, attempt, exc)
+            delay = _grant(policy, attempt, exc, stop)
             if delay is None:
                 raise
             await _asleep(delay)

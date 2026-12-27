@@ -116,8 +116,9 @@ strings.
   function that takes the exception and returns `True` to fall back.
 - **Circuit breaker:** after `breaker_threshold` (default 5) failures in a
   row, a kit is skipped for `breaker_cooldown` seconds (default 30), so your
-  requests stop waiting on a provider that is down. After the cool-down one
-  test request goes through; if it works, the kit is used again. Set
+  requests stop waiting on a provider that is down. Retries inside the kit
+  stop as soon as the breaker opens. After the cool-down one test request
+  goes through; if it works, the kit is used again. Set
   `breaker_threshold=0` to turn this off.
 - Streams fall back only before the first chunk. After output has started, an
   error is raised, because the caller has already seen partial text.
@@ -283,7 +284,10 @@ kit.chat(config, user_id="alice")      # BudgetExceededError once alice spends $
 1. Before the call, the budget *reserves* an estimate of its cost. Other
    requests running at the same time see that reservation, so a burst of 50
    parallel requests cannot all slip under a limit that only one of them
-   fits. At most one call can go over the limit, by its own cost.
+   fits. A call whose estimate does not fit in what is left is refused. The
+   estimate is the highest cost for `max_tokens`, so set `max_tokens` close to
+   what you need. `SpendBudget(allow_overshoot=True)` brings back the old
+   rule: one call may start while any money is left.
 2. After the call, the reservation is *settled against what the call really
    used*: the response's `cost_usd`, or, when the model has no price, its
    actual token `usage` priced by the unknown-price policy below. Every retry

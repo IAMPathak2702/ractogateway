@@ -6,7 +6,9 @@ import json
 from collections.abc import Callable
 from typing import Any, cast
 
-from ractogateway.kafka._models import KafkaProducerConfig, KafkaProduceResult
+from typing_extensions import Self
+
+from ractogateway.kafka._models import KafkaProducerConfig, KafkaProduceResult, sasl_kwargs
 
 Serializer = Callable[[Any], bytes]
 
@@ -22,18 +24,8 @@ def _require_kafka() -> Any:
     return kafka_lib
 
 
-def _default_value_serializer(value: Any) -> bytes:
-    """Serialize values to UTF-8 bytes for Kafka transport."""
-    if value is None:
-        return b""
-    if isinstance(value, bytes):
-        return value
-    if isinstance(value, str):
-        return value.encode("utf-8")
-    return json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-
-def _default_key_serializer(value: Any) -> bytes:
+def _default_serializer(value: Any) -> bytes:
+    """Serialize keys and values to UTF-8 bytes for Kafka transport."""
     if value is None:
         return b""
     if isinstance(value, bytes):
@@ -87,8 +79,8 @@ class KafkaProducerClient:
         self._config = config or KafkaProducerConfig()
         self._provided_producer = producer
         self._producer: Any | None = None
-        self._key_serializer = key_serializer or _default_key_serializer
-        self._value_serializer = value_serializer or _default_value_serializer
+        self._key_serializer = key_serializer or _default_serializer
+        self._value_serializer = value_serializer or _default_serializer
 
     def _client(self) -> Any:
         if self._provided_producer is not None:
@@ -109,12 +101,7 @@ class KafkaProducerClient:
             "key_serializer": self._key_serializer,
             "value_serializer": self._value_serializer,
         }
-        if self._config.sasl_mechanism is not None:
-            kwargs["sasl_mechanism"] = self._config.sasl_mechanism
-        if self._config.sasl_plain_username is not None:
-            kwargs["sasl_plain_username"] = self._config.sasl_plain_username
-        if self._config.sasl_plain_password is not None:
-            kwargs["sasl_plain_password"] = self._config.sasl_plain_password
+        kwargs.update(sasl_kwargs(self._config))
         kwargs.update(self._config.extra)
 
         self._producer = kafka_lib.KafkaProducer(**kwargs)
@@ -186,8 +173,8 @@ class KafkaProducerClient:
         """Close underlying producer and release network resources."""
         self._client().close(timeout=timeout_s)
 
-    def __enter__(self) -> KafkaProducerClient:
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, *_exc: Any) -> None:
+    def __exit__(self, *_exc: object) -> None:
         self.close()

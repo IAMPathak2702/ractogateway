@@ -518,70 +518,83 @@ def normalise_line(line: str) -> str:
     return re.sub(r"\d+", "#", normalise_for_hash(line)).strip()
 
 
+def _repeated_page_lines(gid: str, paged: Sequence[Any], col: IssueCollector, th: Any) -> set[str]:
+    """Header / footer lines and page numbers that repeat across the pages of a document."""
+    counts: Counter[str] = Counter()
+    for _, _, text, _ in paged:
+        lines = [ln for ln in text.replace("\r\n", "\n").split("\n") if ln.strip()]
+        cands = {normalise_line(ln) for ln in lines[:3] + lines[-3:]}
+        counts.update(c for c in cands if c)
+    repeated: set[str] = set()
+    for line, n in counts.items():
+        if n < 2 or n / len(paged) <= th.boilerplate_page_fraction:
+            continue
+        repeated.add(line)
+        is_num = bool(_PAGE_NUM_RE.match(line))
+        col.add(
+            "page_number_line" if is_num else "repeated_header_footer",
+            "info" if is_num else "warning",
+            f"line {line!r} repeats on {n}/{len(paged)} pages "
+            f"({'page number' if is_num else 'header/footer'})",
+            doc_id=gid,
+            source=paged[0][3].source,
+            suggestion="Strip lines repeated on >50% of pages before chunking; they "
+            "pollute every chunk and its embedding.",
+            pages=n,
+        )
+    return repeated
+
+
+def _repeated_lines(text: str, rec: DocRecord, col: IssueCollector) -> Counter[str]:
+    """Page markers that repeat inside one unpaginated text, with their counts."""
+    counts = Counter(normalise_line(ln) for ln in text.split("\n") if len(ln.strip()) >= 8)
+    markers: Counter[str] = Counter()
+    for line, n in counts.items():
+        if n < 3:
+            continue
+        if _PAGE_NUM_RE.match(line) or re.search(r"\bpage #", line):
+            markers[line] = n
+            col.add(
+                "repeated_page_marker",
+                "warning",
+                f"page marker {line!r} repeats {n} times inside one document",
+                doc_id=rec.doc_id,
+                source=rec.source,
+                suggestion="Remove page headers/footers before chunking.",
+            )
+        elif len(line) >= 15:
+            col.add(
+                "repeated_line",
+                "info",
+                f"line {line!r} repeats {n} times (header/footer without page breaks?)",
+                doc_id=rec.doc_id,
+                source=rec.source,
+            )
+    return markers
+
+
 def check_boilerplate(docs: Sequence[DocRecord], cfg: EvalConfig) -> CheckOutcome:
     col = IssueCollector("boilerplate", cfg.max_issues_per_code)
-    th = cfg.thresholds
-    groups = page_groups(docs)
     boiler: set[str] = set()
     total_chars = boiler_chars = 0
     pages_seen = 0
-    for gid, units in groups.items():
+    for gid, units in page_groups(docs).items():
+        total_chars += sum(len(text) for _, _, text, _ in units)
         paged = [u for u in units if u[1] is not None or len(units) > 1]
         if len(paged) >= 3:
             pages_seen += len(paged)
-            counts: Counter[str] = Counter()
-            for _, _, text, _ in paged:
-                lines = [ln for ln in text.replace("\r\n", "\n").split("\n") if ln.strip()]
-                cands = {normalise_line(ln) for ln in lines[:3] + lines[-3:]}
-                counts.update(c for c in cands if c)
-            for line, n in counts.items():
-                frac = n / len(paged)
-                if frac > th.boilerplate_page_fraction and n >= 2:
-                    boiler.add(line)
-                    is_num = bool(_PAGE_NUM_RE.match(line))
-                    col.add(
-                        "page_number_line" if is_num else "repeated_header_footer",
-                        "info" if is_num else "warning",
-                        f"line {line!r} repeats on {n}/{len(paged)} pages "
-                        f"({'page number' if is_num else 'header/footer'})",
-                        doc_id=gid,
-                        source=paged[0][3].source,
-                        suggestion="Strip lines repeated on >50% of pages before chunking; they "
-                        "pollute every chunk and its embedding.",
-                        pages=n,
-                    )
-            for _, _, text, _ in paged:
-                total_chars += len(text)
-                for ln in text.split("\n"):
-                    if normalise_line(ln) in boiler:
-                        boiler_chars += len(ln)
+            boiler |= _repeated_page_lines(gid, paged, col, cfg.thresholds)
+            boiler_chars += sum(
+                len(ln)
+                for _, _, text, _ in paged
+                for ln in text.split("\n")
+                if normalise_line(ln) in boiler
+            )
         else:
             for _, _, text, rec in units:
-                total_chars += len(text)
-                counts = Counter(
-                    normalise_line(ln) for ln in text.split("\n") if len(ln.strip()) >= 8
-                )
-                for line, n in counts.items():
-                    if n >= 3 and (_PAGE_NUM_RE.match(line) or re.search(r"\bpage #", line)):
-                        boiler.add(line)
-                        boiler_chars += n * len(line)
-                        col.add(
-                            "repeated_page_marker",
-                            "warning",
-                            f"page marker {line!r} repeats {n} times inside one document",
-                            doc_id=rec.doc_id,
-                            source=rec.source,
-                            suggestion="Remove page headers/footers before chunking.",
-                        )
-                    elif n >= 3 and len(line) >= 15:
-                        col.add(
-                            "repeated_line",
-                            "info",
-                            f"line {line!r} repeats {n} times (header/footer without page "
-                            "breaks?)",
-                            doc_id=rec.doc_id,
-                            source=rec.source,
-                        )
+                markers = _repeated_lines(text, rec, col)
+                boiler |= set(markers)
+                boiler_chars += sum(n * len(line) for line, n in markers.items())
     score = 1 - boiler_chars / total_chars if total_chars else None
     reason = None if pages_seen else "no paginated documents; only in-document repeats checked"
     return col.finish(score, reason=reason, boilerplate_lines=sorted(boiler), pages=pages_seen)
@@ -781,9 +794,60 @@ def check_headings(
 # ── OCR / gibberish ──────────────────────────────────────────────────────
 
 
+def _page_confidence(page: int | None, rec: DocRecord) -> float | None:
+    """OCR confidence of one page (0-1), or of the whole document."""
+    by_page = rec.metadata.get("page_ocr_confidence")
+    if rec.pages and page is not None and isinstance(by_page, dict) and page in by_page:
+        value = float(by_page[page])
+        return value / 100 if value > 1 else value
+    return rec.ocr_confidence
+
+
+def _add_text_noise(
+    col: IssueCollector, text: str, where: dict[str, Any], cfg: EvalConfig
+) -> None:
+    """Gibberish, unknown words, stray symbols and orphan combining marks on one page."""
+    th = cfg.thresholds
+    q = word_quality(text, cfg.vocabulary)
+    pr = q["plausible_ratio"]
+    if pr is not None and q["alpha_words"] >= 20 and pr < th.min_plausible_word_ratio:
+        col.add(
+            "gibberish_text",
+            "error" if pr < 0.4 else "warning",
+            f"only {pr:.0%} of words look like real words (OCR noise or broken font encoding)",
+            **where,
+            suggestion="OCR this page or fix the PDF font mapping; gibberish embeds as noise.",
+            plausible_ratio=pr,
+        )
+    vr = q["vocabulary_ratio"]
+    if vr is not None and q["alpha_words"] >= 20 and vr < th.min_plausible_word_ratio:
+        col.add(
+            "low_dictionary_ratio",
+            "warning",
+            f"only {vr:.0%} of words are in the supplied vocabulary",
+            **where,
+        )
+    if q["junk_ratio"] > 0.05 and len(text.strip()) >= 50:
+        col.add(
+            "ocr_noise_symbols",
+            "warning",
+            f"{q['junk_ratio']:.1%} of characters are stray symbols (~ ^ | ¦ ■ ...)",
+            **where,
+        )
+    if q["orphan_marks"]:
+        col.add(
+            "orphan_combining_marks",
+            "warning",
+            f"{q['orphan_marks']} combining mark(s) without a base letter (broken "
+            "Indic / Arabic shaping or a split grapheme)",
+            **where,
+            suggestion="Extract with a shaping-aware tool or OCR; normalise to NFC.",
+        )
+
+
 def check_text_quality(docs: Sequence[DocRecord], cfg: EvalConfig) -> CheckOutcome:
     col = IssueCollector("text_quality", cfg.max_issues_per_code)
-    th = cfg.thresholds
+    lowest = cfg.thresholds.min_ocr_confidence
     units = page_units(docs)
     if not units:
         return skipped("text_quality", "no documents")
@@ -791,74 +855,25 @@ def check_text_quality(docs: Sequence[DocRecord], cfg: EvalConfig) -> CheckOutco
     confidences: list[float] = []
     for doc_id, page, text, rec in units:
         before = col.counts["warning"] + col.counts["error"]
-        conf = rec.ocr_confidence
-        if rec.pages and page is not None:
-            page_conf = rec.metadata.get("page_ocr_confidence")
-            if isinstance(page_conf, dict) and page in page_conf:
-                val = float(page_conf[page])
-                conf = val / 100 if val > 1 else val
+        where: dict[str, Any] = {"doc_id": doc_id, "page": page, "source": rec.source}
+        conf = _page_confidence(page, rec)
         if conf is not None:
             confidences.append(conf)
-            if conf < th.min_ocr_confidence:
+            if conf < lowest:
                 col.add(
                     "low_ocr_confidence",
                     "warning",
-                    f"OCR confidence {conf:.2f} < {th.min_ocr_confidence:.2f}",
-                    doc_id=doc_id,
-                    page=page,
-                    source=rec.source,
+                    f"OCR confidence {conf:.2f} < {lowest:.2f}",
+                    **where,
                     suggestion="Re-scan at >= 300 DPI, deskew, or use a stronger OCR backend.",
                     ocr_confidence=conf,
                 )
-        q = word_quality(text, cfg.vocabulary)
-        pr = q["plausible_ratio"]
-        if pr is not None and q["alpha_words"] >= 20 and pr < th.min_plausible_word_ratio:
-            col.add(
-                "gibberish_text",
-                "error" if pr < 0.4 else "warning",
-                f"only {pr:.0%} of words look like real words (OCR noise or broken font encoding)",
-                doc_id=doc_id,
-                page=page,
-                source=rec.source,
-                suggestion="OCR this page or fix the PDF font mapping; gibberish embeds as noise.",
-                plausible_ratio=pr,
-            )
-        vr = q["vocabulary_ratio"]
-        if vr is not None and q["alpha_words"] >= 20 and vr < th.min_plausible_word_ratio:
-            col.add(
-                "low_dictionary_ratio",
-                "warning",
-                f"only {vr:.0%} of words are in the supplied vocabulary",
-                doc_id=doc_id,
-                page=page,
-                source=rec.source,
-            )
-        if q["junk_ratio"] > 0.05 and len(text.strip()) >= 50:
-            col.add(
-                "ocr_noise_symbols",
-                "warning",
-                f"{q['junk_ratio']:.1%} of characters are stray symbols (~ ^ | ¦ ■ ...)",
-                doc_id=doc_id,
-                page=page,
-                source=rec.source,
-            )
-        if q["orphan_marks"]:
-            col.add(
-                "orphan_combining_marks",
-                "warning",
-                f"{q['orphan_marks']} combining mark(s) without a base letter (broken "
-                "Indic / Arabic shaping or a split grapheme)",
-                doc_id=doc_id,
-                page=page,
-                source=rec.source,
-                suggestion="Extract with a shaping-aware tool or OCR; normalise to NFC.",
-            )
-        if col.counts["warning"] + col.counts["error"] == before:
-            clean += 1
+        _add_text_noise(col, text, where, cfg)
+        clean += col.counts["warning"] + col.counts["error"] == before
     return col.finish(
         clean / len(units),
         mean_ocr_confidence=mean(confidences),
-        min_ocr_confidence=min(confidences) if confidences else None,
+        min_ocr_confidence=min(confidences, default=None),
     )
 
 

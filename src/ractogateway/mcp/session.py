@@ -17,6 +17,8 @@ import threading
 from collections.abc import Callable, Coroutine
 from typing import Any, TypeVar
 
+from typing_extensions import Self
+
 from ractogateway.mcp._models import MCPClientConfig, MCPToolError, MCPToolResult
 from ractogateway.mcp.client import RactoMCPClient
 from ractogateway.mcp.multi_client import MCPMultiClient
@@ -27,17 +29,29 @@ T = TypeVar("T")
 # JSON-RPC codes meaning the connection or session is gone: "connection closed"
 # and "session terminated" (SDK 1.x uses the positive value).
 _LOST_CODES = frozenset({-32000, -32600, 32600})
+# Exceptions of the SDK, anyio and httpx that mean the same (by name: all optional).
+_LOST_ERRORS = frozenset(
+    {
+        "BrokenResourceError",
+        "ClosedResourceError",
+        "ConnectionClosedError",
+        "EndOfStream",
+        "NetworkError",
+        "RemoteProtocolError",
+        "SessionNotFoundError",
+    }
+)
 
 
 def _connection_lost(exc: BaseException | None) -> bool:
-    if exc is None or isinstance(exc, (asyncio.CancelledError, KeyError)):
+    """Whether *exc* says the connection is gone.  Anything unknown keeps it open."""
+    if isinstance(exc, TimeoutError):  # an OSError, but the connection still works
         return False
-    if type(exc).__name__ == "RequestTimeoutError":
-        return False
-    if type(exc).__name__ in ("ConnectionClosedError", "SessionNotFoundError"):
+    if isinstance(exc, (OSError, EOFError)):
         return True
-    code = getattr(getattr(exc, "error", exc), "code", None)
-    return code in _LOST_CODES if isinstance(code, int) else True
+    if any(cls.__name__ in _LOST_ERRORS for cls in type(exc).__mro__):
+        return True
+    return getattr(getattr(exc, "error", exc), "code", None) in _LOST_CODES
 
 
 class MCPSession:
@@ -62,7 +76,7 @@ class MCPSession:
         self._stop = asyncio.Event()
         self._lock = asyncio.Lock()
 
-    def __enter__(self) -> MCPSession:
+    def __enter__(self) -> Self:
         if self._loop is not None:
             raise RuntimeError("MCPSession is already open.")
         self._loop = asyncio.new_event_loop()
@@ -79,7 +93,7 @@ class MCPSession:
                 self.close()
         return self
 
-    def __exit__(self, *args: Any) -> None:
+    def __exit__(self, *args: object) -> None:
         self.close()
 
     def close(self) -> None:

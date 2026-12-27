@@ -12,10 +12,11 @@ over a rolling window and refuses further calls once the limit is hit::
 How a call is charged
 ---------------------
 1. **Reserve.**  Before the call :meth:`SpendBudget.reserve` atomically checks
-   ``spent + held`` against the limit and *holds* an upper-bound estimate
-   (prompt x input price + ``max_tokens`` x output price, capped at what is
-   left).  Concurrent callers see each other's holds, so a burst cannot all
-   pass a check that only one of them fits under.
+   that ``spent + held + estimate`` fits the limit and *holds* that upper-bound
+   estimate (prompt x input price + ``max_tokens`` x output price).  Concurrent
+   callers see each other's holds, so a burst cannot all pass a check that only
+   one of them fits under.  When a key's calls turn out dearer than estimated,
+   its next estimates are raised to match, so the error does not repeat.
 2. **Settle against actual usage.**  After the call :meth:`SpendBudget.settle`
    releases the hold and records the cost of the tokens the provider actually
    reported (``response.usage``), priced from the table.  The estimate is only
@@ -47,7 +48,7 @@ The default store and the in-flight holds are per process.  For several
 workers, pass ``store=`` an object with ``add(key, amount, window_seconds)``
 and ``total(key, window_seconds)`` (e.g. Redis-backed); holds still protect
 each process, and the shared store bounds the fleet to roughly
-``max_usd + (workers - 1) x one call``.
+``max_usd`` plus what the other workers have in flight.
 """
 
 from __future__ import annotations
@@ -65,11 +66,13 @@ from typing import Any, Protocol
 from ractogateway._deprecation import warn_deprecated
 from ractogateway.exceptions import RactoGatewayError
 from ractogateway.pricing import (
+    ASSUMED_USAGE,
     ModelPricing,
     UnknownModelPriceError,
     UnknownPriceMode,
     UnknownPricePolicy,
     enforced_cost,
+    usage_tokens,
 )
 
 logger = logging.getLogger(__name__)
@@ -95,12 +98,18 @@ class BudgetExceededError(RactoGatewayError):
         Spend plus in-flight holds inside the current window.
     limit_usd:
         The configured limit.
+    needed_usd:
+        What the refused call was expected to cost (``0`` when unknown).
     """
 
-    def __init__(self, user_id: str, spent_usd: float, limit_usd: float) -> None:
+    def __init__(
+        self, user_id: str, spent_usd: float, limit_usd: float, needed_usd: float = 0.0
+    ) -> None:
+        needed = f" and this call may cost ${needed_usd:.4f}" if needed_usd > 0 else ""
         super().__init__(
-            f"Budget exceeded for {user_id!r}: spent ${spent_usd:.4f} of ${limit_usd:.4f}."
+            f"Budget exceeded for {user_id!r}: spent ${spent_usd:.4f} of ${limit_usd:.4f}{needed}."
         )
+        self.needed_usd = needed_usd
         self.user_id = user_id
         self.spent_usd = spent_usd
         self.limit_usd = limit_usd
@@ -123,9 +132,8 @@ class TooManyInFlightError(RactoGatewayError):
 class Reservation:
     """An in-flight hold created by :meth:`SpendBudget.reserve`.
 
-    ``amount_usd`` is what is held (the estimate capped at what was left);
-    ``estimate_usd`` is the uncapped estimate, charged only when the call
-    reports no usage at all.
+    ``amount_usd`` is what is held; ``estimate_usd`` is the caller's own
+    estimate, charged only when the call reports no usage at all.
     """
 
     key: str
@@ -134,6 +142,15 @@ class Reservation:
     id: int = field(default_factory=lambda: next(_reservation_ids))
     created_at: float = field(default_factory=time.monotonic)
     settled: bool = field(default=False)
+
+
+@dataclass
+class _Drift:
+    """How far a key's real costs ran above their estimates."""
+
+    ratio: float
+    peak_usd: float
+    seen_at: float
 
 
 class SpendStore(Protocol):
@@ -230,6 +247,10 @@ class SpendBudget:
         ``None`` disables the cap.
     hold_ttl_seconds:
         An unsettled hold expires after this long (default 15 minutes).
+    allow_overshoot:
+        ``False`` (default) admits a call only when its whole estimate fits.
+        ``True`` admits a call while anything is left, so the last call of a
+        window may go past the limit by its own cost.
     price_table:
         Extra ``{model: ModelPricing}`` entries used when settling.
     unknown_cost_usd:
@@ -251,6 +272,7 @@ class SpendBudget:
         price_table: Mapping[str, ModelPricing] | None = None,
         unknown_cost_usd: float | None = None,
         strict_unknown_price: bool = False,
+        allow_overshoot: bool = False,
     ) -> None:
         if max_usd <= 0:
             raise ValueError("max_usd must be positive.")
@@ -268,11 +290,13 @@ class SpendBudget:
         self.unknown_price = _legacy_policy(unknown_price, unknown_cost_usd, strict_unknown_price)
         self.max_in_flight: int | None = max_in_flight or None
         self.hold_ttl_seconds = hold_ttl_seconds
+        self.allow_overshoot = allow_overshoot
         self.price_table = dict(price_table) if price_table else None
         self._store: SpendStore = store or InMemorySpendStore()
         self._lock = threading.Lock()
         # key -> {reservation id -> Reservation}
         self._holds: dict[str, dict[int, Reservation]] = defaultdict(dict)
+        self._drift: dict[str, _Drift] = {}
         self._warned_unknown: set[str] = set()
 
     # -- compatibility views of the policy -------------------------------
@@ -349,15 +373,15 @@ class SpendBudget:
     def reserve(self, estimate_usd: float, user_id: str | None = None) -> Reservation:
         """Atomically admit a call and hold budget for it while it is in flight.
 
-        A call is admitted while ``spent + held < max_usd`` and the key holds
-        fewer than ``max_in_flight`` reservations; it then holds
-        ``min(estimate_usd, remaining)``.  The worst case is one call
-        overshooting by its own cost, never N calls.
+        A call is admitted while ``spent + held + estimate <= max_usd`` and the
+        key holds fewer than ``max_in_flight`` reservations.  With
+        ``allow_overshoot=True`` it is enough that anything is left; the call
+        then holds ``min(estimate, remaining)``.
 
         Raises
         ------
         BudgetExceededError
-            Nothing is left in the window.
+            The call does not fit in what is left of the window.
         TooManyInFlightError
             The key already holds ``max_in_flight`` reservations.
         """
@@ -371,13 +395,43 @@ class SpendBudget:
             used = self._store.total(key, self.window_seconds) + sum(
                 r.amount_usd for r in holds.values()
             )
-            if used >= self.max_usd:
-                raise BudgetExceededError(key, used, self.max_usd)
+            expected = self._expected_locked(key, est, now)
+            left = self.max_usd - used
+            if left <= _EPSILON_USD or (
+                not self.allow_overshoot and expected > left + _EPSILON_USD
+            ):
+                raise BudgetExceededError(key, used, self.max_usd, expected)
             reservation = Reservation(
-                key=key, amount_usd=min(est, self.max_usd - used), estimate_usd=est, created_at=now
+                key=key, amount_usd=min(expected, left), estimate_usd=est, created_at=now
             )
             self._holds[key][reservation.id] = reservation
         return reservation
+
+    # -- estimate correction -------------------------------------------------
+
+    def _expected_locked(self, key: str, estimate: float, now: float) -> float:
+        """*estimate* raised by how much this key's calls exceeded theirs lately.
+
+        Never raised past the dearest call seen, so one odd call cannot lock a
+        key out.
+        """
+        drift = self._drift.get(key)
+        if drift is None:
+            return estimate
+        if now - drift.seen_at > self.window_seconds:
+            del self._drift[key]
+            return estimate
+        return max(estimate, min(estimate * drift.ratio, drift.peak_usd))
+
+    def _learn_locked(self, reservation: Reservation, cost: float, now: float) -> None:
+        estimate = reservation.estimate_usd
+        if estimate > 0 and cost > estimate:
+            old = self._drift.get(reservation.key)
+            self._drift[reservation.key] = _Drift(
+                ratio=max(cost / estimate, old.ratio if old else 1.0),
+                peak_usd=max(cost, old.peak_usd if old else 0.0),
+                seen_at=now,
+            )
 
     def _drop_hold(self, reservation: Reservation) -> None:
         holds = self._holds.get(reservation.key)
@@ -442,7 +496,7 @@ class SpendBudget:
 
         Pass the response's ``cost_usd`` and, so unknown prices can be settled
         from real tokens, its ``model`` and ``usage``.  When the call reported
-        no usage at all the uncapped estimate is charged (fail closed).
+        no usage at all the estimate is charged (fail closed).
 
         Returns the USD recorded.
         """
@@ -460,6 +514,7 @@ class SpendBudget:
                 return 0.0
             reservation.settled = True
             self._drop_hold(reservation)
+            self._learn_locked(reservation, cost, time.monotonic())
             if cost > 0:
                 self._store.add(reservation.key, cost, self.window_seconds)
         return cost
@@ -482,12 +537,15 @@ class SpendBudget:
     ) -> float:
         """Add one call's cost without a reservation.
 
-        Unknown costs follow the same policy as :meth:`settle`; with no usage
-        to price, only a ``"fixed"`` policy charges anything.  Prefer
+        Unknown costs follow the same policy as :meth:`settle`.  With no usage
+        to price either, the call is charged as a typical large one
+        (:data:`~ractogateway.pricing.ASSUMED_USAGE`), never as free.  Prefer
         :meth:`reserve` / :meth:`settle`.  Returns the USD recorded.
         """
         key = self._key(user_id)
-        cost = self.cost_of(cost_usd, model=model, usage=usage, fallback=0.0, key=key)
+        if cost_usd is None and usage_tokens(usage) is None:
+            usage = ASSUMED_USAGE
+        cost = self.cost_of(cost_usd, model=model, usage=usage, key=key)
         if cost > 0:
             self._store.add(key, cost, self.window_seconds)
         return cost

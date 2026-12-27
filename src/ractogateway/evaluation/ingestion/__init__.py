@@ -23,40 +23,86 @@ Build a golden set from documents (LLM optional)::
 
 from __future__ import annotations
 
-from ractogateway.evaluation.ingestion._models import (
-    CheckResult,
-    IngestionIssue,
-    IngestionReport,
-    IngestionThresholds,
-    IssueLocation,
-    Severity,
-)
-from ractogateway.evaluation.ingestion._pii import PiiMatch, mask, scan_pii
-from ractogateway.evaluation.ingestion._textlib import (
-    MinHasher,
-    approx_tokens,
-    detect_language,
-    dominant_script,
-    find_mojibake,
-    near_duplicate_pairs,
-    simhash,
-    word_quality,
-)
-from ractogateway.evaluation.ingestion.evaluator import (
-    ALL_CHECKS,
-    CHUNK_CHECKS,
-    DOCUMENT_CHECKS,
-    EMBEDDING_CHECKS,
-    RETRIEVAL_CHECKS,
-    IngestionEvaluator,
-    evaluate_rag_ingestion,
-)
-from ractogateway.evaluation.ingestion.parsing import coverage_stats, extract_headings
-from ractogateway.evaluation.ingestion.retrievability import Retriever, default_retriever
-from ractogateway.evaluation.ingestion.synthetic import (
-    DEFAULT_DISTRIBUTION,
-    SyntheticTestsetGenerator,
-)
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.evaluation.ingestion._models import (
+        CheckResult,
+        IngestionIssue,
+        IngestionReport,
+        IngestionThresholds,
+        IssueLocation,
+        Severity,
+    )
+    from ractogateway.evaluation.ingestion._pii import PiiMatch, mask, scan_pii
+    from ractogateway.evaluation.ingestion._textlib import (
+        MinHasher,
+        approx_tokens,
+        detect_language,
+        dominant_script,
+        find_mojibake,
+        near_duplicate_pairs,
+        simhash,
+        word_quality,
+    )
+    from ractogateway.evaluation.ingestion.evaluator import (
+        ALL_CHECKS,
+        CHUNK_CHECKS,
+        DOCUMENT_CHECKS,
+        EMBEDDING_CHECKS,
+        RETRIEVAL_CHECKS,
+        IngestionEvaluator,
+        evaluate_rag_ingestion,
+    )
+    from ractogateway.evaluation.ingestion.parsing import coverage_stats, extract_headings
+    from ractogateway.evaluation.ingestion.retrievability import Retriever, default_retriever
+    from ractogateway.evaluation.ingestion.synthetic import (
+        DEFAULT_DISTRIBUTION,
+        SyntheticTestsetGenerator,
+    )
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.evaluation.ingestion._models": (
+                "CheckResult",
+                "IngestionIssue",
+                "IngestionReport",
+                "IngestionThresholds",
+                "IssueLocation",
+                "Severity",
+            ),
+            "ractogateway.evaluation.ingestion._pii": ("PiiMatch", "mask", "scan_pii"),
+            "ractogateway.evaluation.ingestion._textlib": (
+                "MinHasher",
+                "approx_tokens",
+                "detect_language",
+                "dominant_script",
+                "find_mojibake",
+                "near_duplicate_pairs",
+                "simhash",
+                "word_quality",
+            ),
+            "ractogateway.evaluation.ingestion.evaluator": (
+                "ALL_CHECKS",
+                "CHUNK_CHECKS",
+                "DOCUMENT_CHECKS",
+                "EMBEDDING_CHECKS",
+                "RETRIEVAL_CHECKS",
+                "IngestionEvaluator",
+                "evaluate_rag_ingestion",
+            ),
+            "ractogateway.evaluation.ingestion.parsing": ("coverage_stats", "extract_headings"),
+            "ractogateway.evaluation.ingestion.retrievability": ("Retriever", "default_retriever"),
+            "ractogateway.evaluation.ingestion.synthetic": (
+                "DEFAULT_DISTRIBUTION",
+                "SyntheticTestsetGenerator",
+            ),
+        },
+    )
+
 
 __all__ = [
     "IngestionEvaluator",

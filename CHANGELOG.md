@@ -9,6 +9,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-28
+
+### Added
+
+- `OllamaDeveloperKit(num_ctx=...)` and `OllamaLLMKit(num_ctx=...)` set the context
+  window. Without it the server's default applies, which can use far more memory
+  than the model itself.
+  `LocalLLMKit` calls accept `num_ctx=` on the Ollama backend.
+- `SpendBudget(allow_overshoot=True)` lets one call start while any budget is left, as
+  before.
+
+### Changed
+
+- **`SpendBudget` refuses a call whose estimated cost does not fit in what is left.** It
+  used to let one call go over the limit. The estimate assumes `max_tokens` is used up, and
+  a model without a price is estimated at the dearest known rate.
+- **MCP servers hide exception text from clients over HTTP by default.** Pass
+  `MCPServerSettings(mask_errors=False)` to send it. stdio servers still send it.
+- `MCPClientConfig.timeout` defaults to 60 seconds instead of no limit.
+- MCP: a repeated request answered from memory no longer uses the rate limit. A sync tool
+  that times out keeps its concurrency slot until its thread returns.
+- Ollama and Hugging Face streams and embeddings respect the request timeout (300 seconds
+  by default).
+- Video pipeline: `arun` with `processing_mode="passive"` and a list of frames fails in the
+  `load` stage with `ValueError`, as `run` does. When transcription fails outside safe
+  mode, the frame analysis running beside it is cancelled.
+- The default Gemini embedding model is now `gemini-embedding-2`, because Google shut
+  down `text-embedding-004`. Its vectors have 3,072 dimensions instead of 768 and are
+  not compatible with older ones: re-embed stored data.
+
+### Internal
+
+- No function has a cyclomatic complexity above 20, and ruff enforces it (`C901`). The
+  27 most complex functions and the HTTP gateway's `create_app` were split; their results
+  are unchanged. 29 files lost lint exceptions that they no longer needed.
+
+### Security
+
+- The docs are built on Python 3.13 with `docutils` 0.23.1 or later, which fixes
+  CVE-2026-144963 and CVE-2026-144966. Only the `docs` extra is affected.
+
+### Fixed
+
+- `stream`, `astream`, `embed` and `aembed` raised `NotImplementedError` on the OpenAI,
+  Ollama and Hugging Face kits, and on the Gemini kit too.
+- `GoogleEmbedder` with `gemini-embedding-2` returns one vector per text, and sends the
+  task as a text instruction because the model has no task type parameter.
+- Importing RactoGateway modules for the first time from several threads could fail with
+  `_DeadlockError`. Packages now load their exports on first use, which also makes
+  imports faster.
+- Budgets: a call without a reported usage is charged its estimate; it was counted as free.
+- `FallbackKit` made more calls to a failing kit than `breaker_threshold` allows when the
+  kit also retried.
+- MCP server: anonymous clients shared idempotency keys, so one could receive another's
+  result. Keys are now separate for each client address.
+- MCP server: truncated output could be longer than `max_output_chars`, and the log
+  contained full exception messages.
+- MCP server on SDK 2.x: text printed by a tool reached the stdio client as invalid
+  JSON-RPC when the server stopped.
+- `MCPSession` reconnected, and lost its server-side state, after any error. It now does so
+  only when the connection is lost.
+- Streams report cached tokens on OpenAI and Gemini, so `cost_usd` is no longer too high.
+- Batch results report `content_filter` and cached tokens.
+- `VideoProcessorPipeline.run(store_in_rag=True)` works with `RactoRAG`. It called a method
+  that class does not have.
+- `PageIndexRAG`: a PDF that could not be read was marked as indexed, so trying again
+  returned nothing.
+- `RactoRAG.aingest_dir` warns about files it skips, as `ingest_dir` does.
+- SQL analyst: `allowed_tables` and `table_docs` hid or missed every table when
+  `schema_include_row_counts=True`.
+- Ollama: `ChatConfig(extra={"options": {...}})` no longer discards `temperature` and
+  `max_tokens`.
+
 ## [0.5.0] - 2026-12-27
 
 MCP repair release: every transport is now tested end to end against real
@@ -613,7 +686,8 @@ worker.
 
 ---
 
-[Unreleased]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/IAMPathak2702/RactoGateway/compare/v0.4.0...v0.4.2

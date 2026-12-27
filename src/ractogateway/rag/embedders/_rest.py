@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from ractogateway.rag.embedders._api import ModelEmbedder
 from ractogateway.rag.embedders._utils import (
     batched,
     get_field,
-    postprocess,
     require_module,
     to_float_list,
 )
-from ractogateway.rag.embedders.base import BaseEmbedder
 
 
 def parse_openai_style(payload: Any) -> list[list[float]]:
@@ -21,7 +20,7 @@ def parse_openai_style(payload: Any) -> list[list[float]]:
     return [to_float_list(get_field(d, "embedding")) for d in items]
 
 
-class RestEmbedder(BaseEmbedder):
+class RestEmbedder(ModelEmbedder):
     """Base class for embedders talking to a JSON ``POST`` endpoint via httpx.
 
     Subclasses implement :meth:`_body` (request JSON for one batch) and may
@@ -80,9 +79,6 @@ class RestEmbedder(BaseEmbedder):
         if self._max_retries > 0:
             kw["transport"] = httpx.AsyncHTTPTransport(retries=self._max_retries)
         return kw
-
-    def _finish(self, vectors: list[list[float]]) -> list[list[float]]:
-        return postprocess(vectors, dimensions=self._dimensions, normalize=self._normalize)
 
     def _run(self, texts: list[str], *, is_query: bool) -> list[list[float]]:
         httpx = self._httpx()

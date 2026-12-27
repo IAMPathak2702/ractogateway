@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import itertools
 import random
-from collections import defaultdict
-from collections.abc import Sequence
+from collections import Counter, defaultdict
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -275,99 +275,117 @@ def _cut_kind(text: str, pos: int) -> str | None:
     return None
 
 
+def _add_sentence_splits(col: IssueCollector, pairs: list[tuple[ChunkRecord, ChunkRecord]]) -> int:
+    split = [(cur, nxt) for cur, nxt in pairs if _mid_sentence(cur.text, nxt.text)]
+    for cur, nxt in split:
+        col.add(
+            "mid_sentence_split",
+            "info",
+            f"chunk ends mid-sentence: …{preview(cur.text[-40:], 40)!r} | "
+            f"{preview(nxt.text[:30], 30)!r}…",
+            doc_id=cur.doc_id,
+            chunk_id=cur.chunk_id,
+            end=cur.end,
+            suggestion="Use a sentence/recursive chunker or larger overlap.",
+        )
+    return len(split)
+
+
+def _may_split_word(cur: str, nxt: str) -> bool:
+    return (
+        bool(cur and nxt)
+        and is_word_char(cur[-1])
+        and is_word_char(nxt[0])
+        and char_script(cur[-1]) not in UNSEGMENTED_SCRIPTS
+        and not cur.endswith(nxt[:5])
+    )
+
+
+def _add_possible_word_splits(col: IssueCollector, group: Sequence[ChunkRecord]) -> None:
+    """Without the document text a split word can only be suspected."""
+    for cur, nxt in itertools.pairwise(group):
+        if _may_split_word(cur.text, nxt.text):
+            col.add(
+                "possible_mid_word_split",
+                "info",
+                f"{preview(cur.text[-15:], 15)!r} | {preview(nxt.text[:15], 15)!r} "
+                "may split a word (no offsets to confirm)",
+                doc_id=cur.doc_id,
+                chunk_id=cur.chunk_id,
+            )
+
+
+def _add_cuts(
+    col: IssueCollector, ctx: ChunkContext, doc_id: str, text: str, group: Sequence[ChunkRecord]
+) -> Counter[str]:
+    """Report every chunk edge that splits a word or a grapheme; counts per kind."""
+    cuts: dict[int, str] = {}
+    for ch in group:
+        for pos in reversed(ctx.span(ch) or ()):
+            cuts.setdefault(pos, ch.chunk_id)
+    found: Counter[str] = Counter()
+    for pos, owner_id in sorted(cuts.items()):
+        kind = _cut_kind(text, pos)
+        if kind is None:
+            continue
+        found[kind] += 1
+        context = text[max(0, pos - 12) : pos + 12]
+        if kind == "grapheme":
+            col.add(
+                "split_grapheme",
+                "error",
+                f"cut at char {pos} separates a combining mark from its base letter ({context!r})",
+                doc_id=doc_id,
+                chunk_id=owner_id,
+                start=pos,
+                end=pos,
+                suggestion="Split on grapheme / whitespace boundaries, never mid-cluster "
+                "(Devanagari, Thai, Arabic, emoji ZWJ sequences).",
+            )
+        else:
+            col.add(
+                "mid_word_split",
+                "warning",
+                f"cut at char {pos} splits a word: {preview(context, 24)!r}",
+                doc_id=doc_id,
+                chunk_id=owner_id,
+                start=pos,
+                end=pos,
+                suggestion="Use a chunker that backs off to whitespace (RecursiveChunker) "
+                "instead of fixed character windows.",
+            )
+    return found
+
+
 def check_boundaries(ctx: ChunkContext, cfg: EvalConfig) -> CheckOutcome:
     col = IssueCollector("chunk_boundaries", cfg.max_issues_per_code)
     th = cfg.thresholds
     boundaries = mid_sentence = 0
-    word_cuts = grapheme_cuts = 0
+    cuts: Counter[str] = Counter()
     for doc_id, group in ctx.by_doc.items():
+        pairs = [
+            (cur, nxt)
+            for cur, nxt in itertools.pairwise(group)
+            if cur.text.strip() and nxt.text.strip()
+        ]
+        boundaries += len(pairs)
+        mid_sentence += _add_sentence_splits(col, pairs)
         text = ctx.doc_text(doc_id)
-        for cur, nxt in itertools.pairwise(group):
-            if not cur.text.strip() or not nxt.text.strip():
-                continue
-            boundaries += 1
-            if _mid_sentence(cur.text, nxt.text):
-                mid_sentence += 1
-                col.add(
-                    "mid_sentence_split",
-                    "info",
-                    f"chunk ends mid-sentence: …{preview(cur.text[-40:], 40)!r} | "
-                    f"{preview(nxt.text[:30], 30)!r}…",
-                    doc_id=cur.doc_id,
-                    chunk_id=cur.chunk_id,
-                    end=cur.end,
-                    suggestion="Use a sentence/recursive chunker or larger overlap.",
-                )
         if text is None:
-            for cur, nxt in itertools.pairwise(group):
-                if (
-                    cur.text
-                    and nxt.text
-                    and is_word_char(cur.text[-1])
-                    and is_word_char(nxt.text[0])
-                    and char_script(cur.text[-1]) not in UNSEGMENTED_SCRIPTS
-                    and not cur.text.endswith(nxt.text[:5])
-                ):
-                    col.add(
-                        "possible_mid_word_split",
-                        "info",
-                        f"{preview(cur.text[-15:], 15)!r} | {preview(nxt.text[:15], 15)!r} "
-                        "may split a word (no offsets to confirm)",
-                        doc_id=cur.doc_id,
-                        chunk_id=cur.chunk_id,
-                    )
-            continue
-        cuts: dict[int, str] = {}
-        for ch in group:
-            span = ctx.span(ch)
-            if span is None:
-                continue
-            cuts.setdefault(span[1], ch.chunk_id)
-            cuts.setdefault(span[0], ch.chunk_id)
-        for pos, owner_id in sorted(cuts.items()):
-            kind = _cut_kind(text, pos)
-            if kind is None:
-                continue
-            context = text[max(0, pos - 12) : pos + 12]
-            if kind == "grapheme":
-                grapheme_cuts += 1
-                col.add(
-                    "split_grapheme",
-                    "error",
-                    f"cut at char {pos} separates a combining mark from its base letter "
-                    f"({context!r})",
-                    doc_id=doc_id,
-                    chunk_id=owner_id,
-                    start=pos,
-                    end=pos,
-                    suggestion="Split on grapheme / whitespace boundaries, never mid-cluster "
-                    "(Devanagari, Thai, Arabic, emoji ZWJ sequences).",
-                )
-            else:
-                word_cuts += 1
-                col.add(
-                    "mid_word_split",
-                    "warning",
-                    f"cut at char {pos} splits a word: {preview(context, 24)!r}",
-                    doc_id=doc_id,
-                    chunk_id=owner_id,
-                    start=pos,
-                    end=pos,
-                    suggestion="Use a chunker that backs off to whitespace (RecursiveChunker) "
-                    "instead of fixed character windows.",
-                )
-    if not boundaries and not word_cuts and not grapheme_cuts:
+            _add_possible_word_splits(col, group)
+        else:
+            cuts += _add_cuts(col, ctx, doc_id, text, group)
+    if not boundaries and not cuts:
         return skipped("chunk_boundaries", "no consecutive chunk pairs")
     rate = mid_sentence / boundaries if boundaries else 0.0
     return col.finish(
         1 - rate,
         threshold=1 - th.max_mid_sentence_rate,
-        passed=rate <= th.max_mid_sentence_rate
-        and word_cuts + grapheme_cuts <= th.max_mid_word_splits,
+        passed=rate <= th.max_mid_sentence_rate and cuts.total() <= th.max_mid_word_splits,
         boundaries=boundaries,
         mid_sentence_rate=rate,
-        mid_word_splits=word_cuts,
-        grapheme_splits=grapheme_cuts,
+        mid_word_splits=cuts["word"],
+        grapheme_splits=cuts["grapheme"],
     )
 
 
@@ -461,68 +479,73 @@ def check_overlap(ctx: ChunkContext, cfg: EvalConfig) -> CheckOutcome:
 # ── offsets ──────────────────────────────────────────────────────────────
 
 
+def _invalid_span_message(ch: ChunkRecord, start: int, end: int, text: str | None) -> str:
+    if start < 0 or end < start:
+        return f"invalid span [{start}, {end})"
+    if text is not None and end > len(text):
+        return f"span [{start}, {end}) exceeds document length {len(text)}"
+    wanted = ch.text.strip()
+    found = text.find(wanted) if text and wanted else -1
+    where = f"; the text is actually at {found}" if found >= 0 else ""
+    return f"document[{start}:{end}] does not match the chunk text{where}"
+
+
+def _check_given_offsets(
+    col: IssueCollector, ctx: ChunkContext, doc_id: str, group: Sequence[ChunkRecord]
+) -> tuple[int, int]:
+    """Check the chunks that came with offsets; returns ``(given, valid)``."""
+    text = ctx.doc_text(doc_id)
+    given = valid = 0
+    prev_start: int | None = None
+    for ch in group:
+        start, end = ch.start, ch.end
+        origin = ctx.offset_origin.get(ch.chunk_id)
+        if origin == "recovered" or start is None or end is None:
+            continue
+        given += 1
+        where: dict[str, Any] = {
+            "doc_id": doc_id, "chunk_id": ch.chunk_id, "start": start, "end": end,
+        }  # fmt: skip
+        if origin == "invalid":
+            col.add(
+                "offset_mismatch",
+                "error",
+                _invalid_span_message(ch, start, end, text),
+                **where,
+                suggestion="Offsets must index the document text the chunk was cut from; "
+                "highlighting and citations break otherwise.",
+            )
+            continue
+        valid += 1
+        if text is not None and text[start:end] != ch.text:
+            col.add(
+                "content_transformed",
+                "info",
+                "chunk text differs from document[start:end] only by whitespace / "
+                "normalisation (post-chunk processors)",
+                **where,
+            )
+        if prev_start is not None and start < prev_start:
+            col.add(
+                "non_monotonic_offsets",
+                "warning",
+                f"start_char {start} is before the previous chunk's start {prev_start}",
+                **where,
+            )
+        prev_start = start
+    return given, valid
+
+
 def check_offsets(ctx: ChunkContext, cfg: EvalConfig) -> CheckOutcome:
     col = IssueCollector("chunk_offsets", cfg.max_issues_per_code)
-    given = valid = recovered = missing = 0
+    given = valid = recovered = total = 0
     for doc_id, group in ctx.by_doc.items():
-        text = ctx.doc_text(doc_id)
-        prev_start: int | None = None
-        for ch in group:
-            origin = ctx.offset_origin.get(ch.chunk_id)
-            if origin == "recovered":
-                recovered += 1
-                continue
-            if origin is None and (ch.start is None or ch.end is None):
-                missing += 1
-                continue
-            given += 1
-            s, e = ch.start, ch.end
-            if s is None or e is None:  # pragma: no cover - guarded above
-                continue
-            if origin == "invalid":
-                if s < 0 or e < s:
-                    msg = f"invalid span [{s}, {e})"
-                elif text is not None and e > len(text):
-                    msg = f"span [{s}, {e}) exceeds document length {len(text)}"
-                else:
-                    found = text.find(ch.text.strip()) if text and ch.text.strip() else -1
-                    where = f"; the text is actually at {found}" if found >= 0 else ""
-                    msg = f"document[{s}:{e}] does not match the chunk text{where}"
-                col.add(
-                    "offset_mismatch",
-                    "error",
-                    msg,
-                    doc_id=doc_id,
-                    chunk_id=ch.chunk_id,
-                    start=s,
-                    end=e,
-                    suggestion="Offsets must index the document text the chunk was cut from; "
-                    "highlighting and citations break otherwise.",
-                )
-            else:
-                valid += 1
-                if text is not None and text[s:e] != ch.text:
-                    col.add(
-                        "content_transformed",
-                        "info",
-                        "chunk text differs from document[start:end] only by whitespace / "
-                        "normalisation (post-chunk processors)",
-                        doc_id=doc_id,
-                        chunk_id=ch.chunk_id,
-                        start=s,
-                        end=e,
-                    )
-                if prev_start is not None and s < prev_start:
-                    col.add(
-                        "non_monotonic_offsets",
-                        "warning",
-                        f"start_char {s} is before the previous chunk's start {prev_start}",
-                        doc_id=doc_id,
-                        chunk_id=ch.chunk_id,
-                        start=s,
-                        end=e,
-                    )
-                prev_start = s
+        n_given, n_valid = _check_given_offsets(col, ctx, doc_id, group)
+        given += n_given
+        valid += n_valid
+        total += len(group)
+        recovered += sum(1 for ch in group if ctx.offset_origin.get(ch.chunk_id) == "recovered")
+    missing = total - given - recovered
     if recovered:
         col.add(
             "offsets_recovered",
@@ -552,22 +575,84 @@ def check_offsets(ctx: ChunkContext, cfg: EvalConfig) -> CheckOutcome:
 # ── coverage ─────────────────────────────────────────────────────────────
 
 
+def _uncovered_runs(text: str, mask: bytearray) -> Iterator[tuple[int, int]]:
+    """``(start, end)`` of every stretch outside all chunks, from its first visible char."""
+    i = 0
+    while i < len(text):
+        if mask[i] or text[i].isspace():
+            i += 1
+            continue
+        end = mask.find(0x01, i)
+        end = len(text) if end < 0 else end
+        yield i, end
+        i = end
+
+
+def _covered_by_spans(
+    col: IssueCollector, doc_id: str, text: str, spans: Sequence[tuple[int, int]]
+) -> int:
+    """Visible characters inside *spans*; reports every stretch that is in none."""
+    mask = bytearray(len(text))
+    for s, e in spans:
+        start, end = max(0, s), min(len(text), e)
+        mask[start:end] = b"\x01" * (end - start)
+    for start, end in _uncovered_runs(text, mask):
+        lost = text[start:end]
+        col.add(
+            "uncovered_text",
+            "error",
+            f"{len(lost.strip())} chars are in no chunk: {preview(lost, 50)!r}",
+            doc_id=doc_id,
+            start=start,
+            end=end,
+            suggestion="Lost text can never be retrieved; check chunk steps and "
+            "readers / processors that drop content.",
+        )
+    return sum(1 for i, c in enumerate(text) if mask[i] and not c.isspace())
+
+
+def _token_share(text: str, group: Sequence[ChunkRecord]) -> float:
+    """Share of the document's tokens found in any chunk (used without offsets)."""
+    doc_toks = tokens(text)
+    chunk_toks = set(tokens(" ".join(c.text for c in group)))
+    return sum(1 for t in doc_toks if t in chunk_toks) / len(doc_toks) if doc_toks else 1
+
+
+def _covered_chars(
+    col: IssueCollector, ctx: ChunkContext, doc: DocRecord, group: Sequence[ChunkRecord], size: int
+) -> int:
+    """How many of the *size* visible characters of *doc* are in its chunks."""
+    spans = [sp for c in group if (sp := ctx.span(c)) is not None]
+    if not spans:
+        return round(_token_share(doc.text, group) * size)
+    if len(spans) < len(group):
+        col.add(
+            "partial_offsets",
+            "info",
+            f"{len(group) - len(spans)} chunk(s) of this document have no usable "
+            "offsets; coverage may be underestimated",
+            doc_id=doc.doc_id,
+        )
+    return _covered_by_spans(col, doc.doc_id, doc.text, spans)
+
+
 def check_coverage(ctx: ChunkContext, cfg: EvalConfig) -> CheckOutcome:
     col = IssueCollector("chunk_coverage", cfg.max_issues_per_code)
-    th = cfg.thresholds
     if not ctx.docs:
         return skipped("chunk_coverage", "documents are needed to measure coverage")
     total = covered_total = 0.0
     per_doc: dict[str, float] = {}
     for doc_id, d in ctx.docs.items():
-        text = d.text
-        non_ws = sum(1 for c in text if not c.isspace())
-        if non_ws == 0:
-            continue
+        size = sum(1 for c in d.text if not c.isspace())
         group = ctx.by_doc.get(doc_id, [])
-        if not group:
-            if d.group != doc_id and d.group in ctx.by_doc:
-                continue  # a page whose chunks reference the parent document
+        # a page whose chunks reference the parent document is covered there
+        by_parent = not group and d.group != doc_id and d.group in ctx.by_doc
+        if size == 0 or by_parent:
+            continue
+        covered = 0
+        if group:
+            covered = _covered_chars(col, ctx, d, group, size)
+        else:
             col.add(
                 "document_not_chunked",
                 "error",
@@ -576,57 +661,14 @@ def check_coverage(ctx: ChunkContext, cfg: EvalConfig) -> CheckOutcome:
                 source=d.source,
                 suggestion="Check the chunker / reader for this file type.",
             )
-            per_doc[doc_id] = 0.0
-            total += non_ws
-            continue
-        spans = [sp for c in group if (sp := ctx.span(c)) is not None]
-        if spans:
-            mask = bytearray(len(text))
-            for s, e in spans:
-                mask[max(0, s) : min(len(text), e)] = b"\x01" * (min(len(text), e) - max(0, s))
-            covered = sum(1 for i, c in enumerate(text) if mask[i] and not c.isspace())
-            if len(spans) < len(group):
-                col.add(
-                    "partial_offsets",
-                    "info",
-                    f"{len(group) - len(spans)} chunk(s) of this document have no usable "
-                    "offsets; coverage may be underestimated",
-                    doc_id=doc_id,
-                )
-            i = 0
-            while i < len(text):
-                if mask[i] or text[i].isspace():
-                    i += 1
-                    continue
-                j = i
-                while j < len(text) and not mask[j]:
-                    j += 1
-                lost = text[i:j]
-                if lost.strip():
-                    col.add(
-                        "uncovered_text",
-                        "error",
-                        f"{len(lost.strip())} chars are in no chunk: {preview(lost, 50)!r}",
-                        doc_id=doc_id,
-                        start=i,
-                        end=j,
-                        suggestion="Lost text can never be retrieved; check chunk steps and "
-                        "readers / processors that drop content.",
-                    )
-                i = j
-        else:
-            doc_toks = tokens(text)
-            chunk_toks = set(tokens(" ".join(c.text for c in group)))
-            ratio = sum(1 for t in doc_toks if t in chunk_toks) / len(doc_toks) if doc_toks else 1
-            covered = round(ratio * non_ws)
-        per_doc[doc_id] = covered / non_ws
-        total += non_ws
+        per_doc[doc_id] = covered / size
+        total += size
         covered_total += covered
     if not total:
         return skipped("chunk_coverage", "documents have no text")
     return col.finish(
         covered_total / total,
-        threshold=th.min_chunk_coverage,
+        threshold=cfg.thresholds.min_chunk_coverage,
         per_document=per_doc,
     )
 
@@ -746,22 +788,48 @@ def _present(value: Any) -> bool:
     return value is not None and not (isinstance(value, (str, list, dict)) and not value)
 
 
+#: metadata key -> (issue code, smallest valid value, how the message describes it)
+_INT_METADATA = {
+    "page": ("invalid_page", 1, "an int >= 1 (1-based)"),
+    "chunk_index": ("invalid_chunk_index", 0, "an int >= 0"),
+    "total_chunks": ("invalid_total_chunks", 1, "an int >= 1"),
+}
+
+
+def _add_invalid_ints(col: IssueCollector, ch: ChunkRecord) -> None:
+    for key, (code, smallest, expected) in _INT_METADATA.items():
+        value = ch.metadata.get(key)
+        is_int = isinstance(value, int) and not isinstance(value, bool)
+        if value is not None and (not is_int or value < smallest):
+            col.add(
+                code,
+                "error",
+                f"{key} must be {expected}, got {value!r}",
+                doc_id=ch.doc_id,
+                chunk_id=ch.chunk_id,
+            )
+
+
+def _required_metadata(ctx: ChunkContext, ch: ChunkRecord, cfg: EvalConfig) -> list[str]:
+    """The configured keys, plus ``page`` when the parent document has pages."""
+    required = list(cfg.required_metadata)
+    parent = ctx.docs.get(ch.doc_id or "")
+    paginated = parent is not None and (parent.pages or parent.page is not None)
+    if paginated and "page" not in required:
+        required.append("page")
+    return required
+
+
 def check_metadata(ctx: ChunkContext, cfg: EvalConfig) -> CheckOutcome:
     col = IssueCollector("chunk_metadata", cfg.max_issues_per_code)
-    th = cfg.thresholds
     if not ctx.chunks:
         return skipped("chunk_metadata", "no chunks")
     scores: list[float] = []
     for ch in ctx.chunks:
-        required = list(cfg.required_metadata)
-        parent = ctx.docs.get(ch.doc_id or "")
-        paginated = parent is not None and (parent.pages or parent.page is not None)
-        if paginated and "page" not in required:
-            required.append("page")
+        required = _required_metadata(ctx, ch, cfg)
         if not required:
             continue
-        meta = ch.metadata
-        missing = [k for k in required if not _present(meta.get(k))]
+        missing = [k for k in required if not _present(ch.metadata.get(k))]
         scores.append(1 - len(missing) / len(required))
         if missing:
             col.add(
@@ -773,38 +841,12 @@ def check_metadata(ctx: ChunkContext, cfg: EvalConfig) -> CheckOutcome:
                 suggestion="Attach provenance at chunk time; citations and filters need it.",
                 missing=missing,
             )
-        page = meta.get("page")
-        if page is not None and (not isinstance(page, int) or isinstance(page, bool) or page < 1):
-            col.add(
-                "invalid_page",
-                "error",
-                f"page must be an int >= 1 (1-based), got {page!r}",
-                doc_id=ch.doc_id,
-                chunk_id=ch.chunk_id,
-            )
-        idx = meta.get("chunk_index")
-        if idx is not None and (not isinstance(idx, int) or isinstance(idx, bool) or idx < 0):
-            col.add(
-                "invalid_chunk_index",
-                "error",
-                f"chunk_index must be an int >= 0, got {idx!r}",
-                doc_id=ch.doc_id,
-                chunk_id=ch.chunk_id,
-            )
-        tot = meta.get("total_chunks")
-        if tot is not None and (not isinstance(tot, int) or isinstance(tot, bool) or tot < 1):
-            col.add(
-                "invalid_total_chunks",
-                "error",
-                f"total_chunks must be an int >= 1, got {tot!r}",
-                doc_id=ch.doc_id,
-                chunk_id=ch.chunk_id,
-            )
+        _add_invalid_ints(col, ch)
     if not scores:
         return skipped("chunk_metadata", "no required metadata keys configured")
     return col.finish(
         mean(scores),
-        threshold=th.min_metadata_completeness,
+        threshold=cfg.thresholds.min_metadata_completeness,
         required=list(cfg.required_metadata),
     )
 
@@ -976,23 +1018,79 @@ def _resolve_span(item: Any, ctx: ChunkContext) -> tuple[str, int, int] | None:
     return None
 
 
+def _tokens_in(spans: Sequence[tuple[int, int, str]], start: int, end: int) -> set[int]:
+    return {i for i, (a, b, _) in enumerate(spans) if a < end and b > start}
+
+
+def _add_split_evidence(
+    col: IssueCollector, evidence: tuple[str, int, int], chunk_ids: list[str], best: float
+) -> None:
+    """Report evidence that is in no chunk, or in no single chunk."""
+    doc_id, start, end = evidence
+    if not chunk_ids:
+        col.add(
+            "evidence_unchunked",
+            "error",
+            "gold evidence lies in text that no chunk covers (or chunks lack offsets)",
+            doc_id=doc_id,
+            start=start,
+            end=end,
+        )
+    elif best < 1.0:
+        col.add(
+            "evidence_split",
+            "warning" if best < 0.5 else "info",
+            f"gold evidence is split across {len(chunk_ids)} chunks (best single chunk "
+            f"holds {best:.0%})",
+            doc_id=doc_id,
+            start=start,
+            end=end,
+            suggestion="Larger chunks / semantic chunking keep answers inside one chunk.",
+            chunks=chunk_ids,
+        )
+
+
+def _score_evidence(
+    col: IssueCollector,
+    ctx: ChunkContext,
+    evidence: tuple[str, int, int],
+    doc_tokens: Sequence[tuple[int, int, str]],
+) -> dict[str, float] | None:
+    """Token IoU / precision / recall of one gold span; ``None`` when it has no tokens."""
+    doc_id, start, end = evidence
+    wanted = _tokens_in(doc_tokens, start, end)
+    if not wanted:
+        return None
+    held: list[tuple[str, set[int]]] = []
+    for ch in ctx.by_doc.get(doc_id, []):
+        span = ctx.span(ch)
+        if span is not None and span[1] > start and span[0] < end:
+            held.append((ch.chunk_id, _tokens_in(doc_tokens, *span)))
+    union: set[int] = set().union(*(toks for _, toks in held))
+    shared = len(wanted & union)
+    best = max((len(wanted & toks) / len(wanted) for _, toks in held), default=0.0)
+    _add_split_evidence(col, evidence, [chunk_id for chunk_id, _ in held], best)
+    return {
+        "iou": shared / len(wanted | union),
+        "precision": shared / len(union) if union else 0.0,
+        "recall": shared / len(wanted),
+        "single_chunk_recall": best,
+    }
+
+
 def check_evidence_alignment(
     ctx: ChunkContext, gold_spans: Sequence[Any], cfg: EvalConfig
 ) -> CheckOutcome:
     col = IssueCollector("evidence_alignment", cfg.max_issues_per_code)
-    th = cfg.thresholds
     if not gold_spans:
         return skipped("evidence_alignment", "no gold evidence spans")
     if not ctx.docs:
         return skipped("evidence_alignment", "documents are needed to locate evidence")
-    tok_cache: dict[str, list[tuple[int, int, str]]] = {}
-    ious: list[float] = []
-    precs: list[float] = []
-    recs: list[float] = []
-    singles: list[float] = []
+    doc_tokens: dict[str, list[tuple[int, int, str]]] = {}
+    scores: list[dict[str, float]] = []
     for n, item in enumerate(gold_spans):
-        resolved = _resolve_span(item, ctx)
-        if resolved is None:
+        evidence = _resolve_span(item, ctx)
+        if evidence is None:
             col.add(
                 "evidence_not_found",
                 "warning",
@@ -1000,55 +1098,22 @@ def check_evidence_alignment(
                 f"{preview(str(item), 50)!r}",
             )
             continue
-        doc_id, s, e = resolved
-        spans = tok_cache.setdefault(doc_id, token_spans(ctx.docs[doc_id].text))
-        ev = {i for i, (a, b, _) in enumerate(spans) if a < e and b > s}
-        if not ev:
-            continue
-        chunk_sets: list[tuple[str, set[int]]] = []
-        for ch in ctx.by_doc.get(doc_id, []):
-            sp = ctx.span(ch)
-            if sp is None or sp[1] <= s or sp[0] >= e:
-                continue
-            toks = {i for i, (a, b, _) in enumerate(spans) if a < sp[1] and b > sp[0]}
-            chunk_sets.append((ch.chunk_id, toks))
-        union: set[int] = set().union(*(t for _, t in chunk_sets)) if chunk_sets else set()
-        inter = len(ev & union)
-        ious.append(inter / len(ev | union))
-        precs.append(inter / len(union) if union else 0.0)
-        recs.append(inter / len(ev))
-        best = max((len(ev & t) / len(ev) for _, t in chunk_sets), default=0.0)
-        singles.append(best)
-        if not chunk_sets:
-            col.add(
-                "evidence_unchunked",
-                "error",
-                "gold evidence lies in text that no chunk covers (or chunks lack offsets)",
-                doc_id=doc_id,
-                start=s,
-                end=e,
-            )
-        elif best < 1.0:
-            col.add(
-                "evidence_split",
-                "warning" if best < 0.5 else "info",
-                f"gold evidence is split across {len(chunk_sets)} chunks (best single chunk "
-                f"holds {best:.0%})",
-                doc_id=doc_id,
-                start=s,
-                end=e,
-                suggestion="Larger chunks / semantic chunking keep answers inside one chunk.",
-                chunks=[c for c, _ in chunk_sets],
-            )
-    if not singles:
+        doc_id = evidence[0]
+        if doc_id not in doc_tokens:
+            doc_tokens[doc_id] = token_spans(ctx.docs[doc_id].text)
+        score = _score_evidence(col, ctx, evidence, doc_tokens[doc_id])
+        if score is not None:
+            scores.append(score)
+    if not scores:
         return col.finish(None, skipped=True, reason="no gold span could be resolved")
+    single = mean([s["single_chunk_recall"] for s in scores])
     return col.finish(
-        mean(singles),
-        threshold=th.min_evidence_recall,
-        iou=mean(ious),
-        precision=mean(precs),
-        recall=mean(recs),
-        single_chunk_recall=mean(singles),
+        single,
+        threshold=cfg.thresholds.min_evidence_recall,
+        iou=mean([s["iou"] for s in scores]),
+        precision=mean([s["precision"] for s in scores]),
+        recall=mean([s["recall"] for s in scores]),
+        single_chunk_recall=single,
     )
 
 

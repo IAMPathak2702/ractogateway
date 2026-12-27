@@ -20,15 +20,36 @@ developer kit constructor::
     )
 """
 
-from ractogateway.cache._models import (
-    CacheConfig,
-    CacheEntry,
-    CacheStats,
-    SemanticCacheConfig,
-    SemanticCacheEntry,
-)
-from ractogateway.cache.exact_cache import ExactMatchCache
-from ractogateway.cache.semantic_cache import EmbedFn, SemanticCache
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.cache._models import (
+        CacheConfig,
+        CacheEntry,
+        CacheStats,
+        SemanticCacheConfig,
+        SemanticCacheEntry,
+    )
+    from ractogateway.cache.exact_cache import ExactMatchCache
+    from ractogateway.cache.semantic_cache import EmbedFn, SemanticCache
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.cache._models": (
+                "CacheConfig",
+                "CacheEntry",
+                "CacheStats",
+                "SemanticCacheConfig",
+                "SemanticCacheEntry",
+            ),
+            "ractogateway.cache.exact_cache": ("ExactMatchCache",),
+            "ractogateway.cache.semantic_cache": ("EmbedFn", "SemanticCache"),
+        },
+    )
+
 
 __all__ = [
     "CacheConfig",

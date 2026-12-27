@@ -115,7 +115,7 @@ class SemanticCacheEntry(BaseModel):
 
     model_config = {"arbitrary_types_allowed": True}
 
-    def model_post_init(self, __context: Any) -> None:
+    def model_post_init(self, context: Any, /) -> None:
         # Store vector as plain list for easy serialisation / comparison.
         self.vector = list(self.vector)
         if not self.norm:

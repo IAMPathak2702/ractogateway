@@ -40,6 +40,7 @@ from typing import Any, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
 
+from ractogateway._steps import Steps, adrive, drive
 from ractogateway.adapters.base import LLMResponse, accumulate_response, try_parse_json
 from ractogateway.exceptions import ResponseModelValidationError
 
@@ -399,42 +400,10 @@ def _maybe_autofill(current: LLMResponse, config: Any, last_exc: Exception) -> L
 # ---------------------------------------------------------------------------
 
 
-def validate_and_retry(
-    response: LLMResponse,
-    config: Any,  # ChatConfig - avoid circular import
-    *,
-    adapter_run: Callable[[str], LLMResponse],
-) -> LLMResponse:
-    """Validate *response* against ``config.response_model``, retrying on failure.
-
-    Parameters
-    ----------
-    response:
-        The initial :class:`~ractogateway.adapters.base.LLMResponse` from the
-        provider API.
-    config:
-        A ``ChatConfig`` with ``response_model`` and ``max_validation_retries``
-        fields.
-    adapter_run:
-        A callable ``(correction_user_message: str) -> LLMResponse``. The kit
-        creates this closure to carry the original prompt, model, temperature,
-        and extra kwargs so retries use the same provider settings.
-
-    Returns
-    -------
-    LLMResponse
-        The response with ``.parsed`` replaced by the validated Pydantic model
-        dump on success.
-
-    Raises
-    ------
-    ResponseModelValidationError
-        When all retry attempts are exhausted and Pydantic still rejects the
-        output.
-    """
-    if config.response_model is None:
-        return response
-
+def _validation_steps(
+    response: LLMResponse, config: Any, call: Callable[[str], Any]
+) -> Steps[LLMResponse]:
+    """Validate, asking the model again through *call* until the reply is valid."""
     # If parsed payload is missing but content is JSON, recover it first.
     if _ensure_dict_payload(response) is None:
         return response
@@ -471,13 +440,9 @@ def validate_and_retry(
                 original_request=getattr(config, "user_message", None),
             )
 
-            retry_response = accumulate_response(current, adapter_run(correction))
-            if _ensure_dict_payload(retry_response) is not None:
-                current = retry_response
-            else:
-                # Retry returned non-JSON - give up early (its cost is kept).
-                current = retry_response
-                break
+            current = accumulate_response(current, (yield call(correction)))
+            if _ensure_dict_payload(current) is None:
+                break  # Retry returned non-JSON - give up early (its cost is kept).
 
     if last_exc is None:
         last_exc = ValueError(
@@ -496,6 +461,44 @@ def validate_and_retry(
         last_error=last_exc,
         raw_response=current.content,
     )
+
+
+def validate_and_retry(
+    response: LLMResponse,
+    config: Any,  # ChatConfig - avoid circular import
+    *,
+    adapter_run: Callable[[str], LLMResponse],
+) -> LLMResponse:
+    """Validate *response* against ``config.response_model``, retrying on failure.
+
+    Parameters
+    ----------
+    response:
+        The initial :class:`~ractogateway.adapters.base.LLMResponse` from the
+        provider API.
+    config:
+        A ``ChatConfig`` with ``response_model`` and ``max_validation_retries``
+        fields.
+    adapter_run:
+        A callable ``(correction_user_message: str) -> LLMResponse``. The kit
+        creates this closure to carry the original prompt, model, temperature,
+        and extra kwargs so retries use the same provider settings.
+
+    Returns
+    -------
+    LLMResponse
+        The response with ``.parsed`` replaced by the validated Pydantic model
+        dump on success.
+
+    Raises
+    ------
+    ResponseModelValidationError
+        When all retry attempts are exhausted and Pydantic still rejects the
+        output.
+    """
+    if config.response_model is None:
+        return response
+    return drive(_validation_steps(response, config, adapter_run))
 
 
 # ---------------------------------------------------------------------------
@@ -518,65 +521,7 @@ async def async_validate_and_retry(
     """
     if config.response_model is None:
         return response
-
-    if _ensure_dict_payload(response) is None:
-        return response
-
-    last_exc: Exception | None = None
-    current = response
-    model_name = getattr(config.response_model, "__name__", "response model")
-    required_fields = _required_field_names(config.response_model)
-
-    for attempt in range(config.max_validation_retries + 1):
-        try:
-            payload = _ensure_dict_payload(current)
-            if payload is None:
-                break
-            validated = config.response_model.model_validate(payload)
-            current.parsed = validated.model_dump()
-            return current
-        except ValidationError as exc:
-            last_exc = exc
-            if attempt >= config.max_validation_retries:
-                break
-
-            error_text = _format_validation_errors(exc)
-            missing_fields = _missing_error_paths(exc)
-            bad_json = current.content or json.dumps(current.parsed, indent=2)
-            correction = _build_correction_message(
-                bad_json,
-                error_text,
-                attempt + 1,
-                model_name=model_name,
-                required_fields=required_fields,
-                missing_fields=missing_fields,
-                original_request=getattr(config, "user_message", None),
-            )
-
-            retry_response = accumulate_response(current, await adapter_arun(correction))
-            if _ensure_dict_payload(retry_response) is not None:
-                current = retry_response
-            else:
-                current = retry_response
-                break
-
-    if last_exc is None:
-        last_exc = ValueError(
-            "response_model validation failed because the response was not a JSON object."
-        )
-
-    recovered = _maybe_autofill(current, config, last_exc)
-    if recovered is not None:
-        return recovered
-
-    raise ResponseModelValidationError(
-        f"response_model validation failed after "
-        f"{config.max_validation_retries + 1} attempt(s). "
-        f"Last error: {last_exc}",
-        attempts=config.max_validation_retries + 1,
-        last_error=last_exc,
-        raw_response=current.content,
-    )
+    return await adrive(_validation_steps(response, config, adapter_arun))
 
 
 # ---------------------------------------------------------------------------

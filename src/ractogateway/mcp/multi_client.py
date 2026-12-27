@@ -39,6 +39,8 @@ from __future__ import annotations
 from contextlib import AsyncExitStack
 from typing import Any
 
+from typing_extensions import Self
+
 from ractogateway.mcp._compat import run_sync
 from ractogateway.mcp._models import MCPClientConfig, MCPToolResult
 from ractogateway.mcp.client import (
@@ -111,7 +113,7 @@ class MCPMultiClient:
     # Async context manager
     # ------------------------------------------------------------------
 
-    async def __aenter__(self) -> MCPMultiClient:
+    async def __aenter__(self) -> Self:
         if self._exit_stack is not None:
             raise RuntimeError("MCPMultiClient is already connected.")
         clients: list[RactoMCPClient] = []
@@ -137,7 +139,7 @@ class MCPMultiClient:
         self._clients, self._tool_server_idx, self._schemas = clients, origin, schemas
         return self
 
-    async def __aexit__(self, *args: Any) -> None:
+    async def __aexit__(self, *args: object) -> None:
         stack, self._exit_stack = self._exit_stack, None
         self._clients, self._tool_server_idx, self._schemas = [], {}, {}
         if stack is not None:

@@ -38,11 +38,10 @@ Example::
 
 from __future__ import annotations
 
-import hashlib
-import threading
 from typing import Any
 
 from ractogateway.adapters.base import LLMResponse
+from ractogateway.cache._base import KeyedCache
 from ractogateway.cache._models import CacheStats, hit_copy, stored_copy
 
 
@@ -57,19 +56,7 @@ def _require_redis() -> Any:
     return redis_lib
 
 
-def _make_key(
-    user_message: str,
-    system_prompt: str,
-    model: str,
-    temperature: float,
-    max_tokens: int,
-) -> str:
-    """Build a deterministic SHA-256 cache key from request parameters."""
-    raw = "\x00".join([user_message, system_prompt, model, str(temperature), str(max_tokens)])
-    return hashlib.sha256(raw.encode()).hexdigest()
-
-
-class RedisExactCache:
+class RedisExactCache(KeyedCache):
     """Distributed exact-match LRU cache backed by Redis.
 
     Parameters
@@ -95,15 +82,11 @@ class RedisExactCache:
         ttl_seconds: float | None = None,
         key_prefix: str = "ractogateway:exact",
     ) -> None:
+        super().__init__()  # counters live in memory, not in Redis
         self._url = url
         self._provided_client = client
         self._ttl_seconds = ttl_seconds
         self._key_prefix = key_prefix
-        # Stats are tracked in-memory (ephemeral — acceptable; same pattern as
-        # in-process ExactMatchCache).
-        self._lock = threading.Lock()
-        self._hits = 0
-        self._misses = 0
         self._cached_client: Any | None = None
 
     # ------------------------------------------------------------------
@@ -156,44 +139,6 @@ class RedisExactCache:
     # ------------------------------------------------------------------
     # Legacy positional API (same signatures as ExactMatchCache)
     # ------------------------------------------------------------------
-
-    def get(
-        self,
-        user_message: str,
-        system_prompt: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-    ) -> LLMResponse | None:
-        """Legacy lookup by 5 fields.  Prefer :meth:`get_key`."""
-        return self.get_key(_make_key(user_message, system_prompt, model, temperature, max_tokens))
-
-    def put(
-        self,
-        user_message: str,
-        system_prompt: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        response: LLMResponse,
-    ) -> None:
-        """Legacy store by 5 fields.  Prefer :meth:`put_key`."""
-        self.put_key(
-            _make_key(user_message, system_prompt, model, temperature, max_tokens), response
-        )
-
-    def invalidate(
-        self,
-        user_message: str,
-        system_prompt: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-    ) -> bool:
-        """Remove a specific legacy-keyed entry.  Returns ``True`` if it was present."""
-        return self.invalidate_key(
-            _make_key(user_message, system_prompt, model, temperature, max_tokens)
-        )
 
     def clear(self) -> None:
         """Delete all entries matching this instance's key prefix.

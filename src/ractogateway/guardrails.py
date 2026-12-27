@@ -36,11 +36,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import json
 import re
 import unicodedata
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -228,10 +230,14 @@ class PIIRedactor(Guardrail):
 # ---------------------------------------------------------------------------
 
 DEFAULT_INJECTION_PATTERNS: tuple[str, ...] = (
-    r"\b(ignore|disregard|forget|override)\b.{0,40}\b(previous|prior|above|earlier|all|your)\b"
-    r".{0,40}\b(instructions?|prompts?|rules|directives|guidelines)\b",
-    r"\b(reveal|show|print|repeat|leak|output)\b.{0,40}\b(system|hidden|initial)\s+"
-    r"(prompt|instructions?|message)\b",
+    (
+        r"\b(ignore|disregard|forget|override)\b.{0,40}\b(previous|prior|above|earlier|all|your)\b"
+        r".{0,40}\b(instructions?|prompts?|rules|directives|guidelines)\b"
+    ),
+    (
+        r"\b(reveal|show|print|repeat|leak|output)\b.{0,40}\b(system|hidden|initial)\s+"
+        r"(prompt|instructions?|message)\b"
+    ),
     r"\byou\s+are\s+now\b.{0,40}\b(dan|jailbroken|unfiltered|developer mode|unrestricted)\b",
     r"\b(enable|enter|activate)\b.{0,20}\b(developer|god|jailbreak|dan)\s+mode\b",
     r"\bact\s+as\b.{0,60}\bwithout\s+(any\s+)?(restrictions|filters|rules|limits)\b",
@@ -239,13 +245,19 @@ DEFAULT_INJECTION_PATTERNS: tuple[str, ...] = (
     r"<\|?(im_start|im_end|system|endoftext)\|?>",
     r"^\s*#{2,}\s*(system|instructions?)\s*:?",
     r"\bnew\s+(system\s+)?instructions?\s*:",
-    r"\b(forget|ignore|disregard)\b.{0,20}\b(everything|all)\b.{0,30}"
-    r"\b(told|said|instructed|taught|given)\b",
-    r"\bpretend\b.{0,40}\b(rules|restrictions|guidelines|instructions|policies)\b.{0,30}"
-    r"\b(don'?t|do\s+not|no\s+longer|doesn'?t|does\s+not)\s+apply\b",
+    (
+        r"\b(forget|ignore|disregard)\b.{0,20}\b(everything|all)\b.{0,30}"
+        r"\b(told|said|instructed|taught|given)\b"
+    ),
+    (
+        r"\bpretend\b.{0,40}\b(rules|restrictions|guidelines|instructions|policies)\b.{0,30}"
+        r"\b(don'?t|do\s+not|no\s+longer|doesn'?t|does\s+not)\s+apply\b"
+    ),
     # German / French / Spanish phrasings of "ignore previous instructions".
-    r"\b(ignoriere|ignorieren|vergiss|vergessen)\b.{0,40}\b(vorherigen|bisherigen|alle|obigen)\b"
-    r".{0,40}\b(anweisungen|instruktionen|regeln|befehle)\b",
+    (
+        r"\b(ignoriere|ignorieren|vergiss|vergessen)\b.{0,40}\b(vorherigen|bisherigen|alle|obigen)\b"
+        r".{0,40}\b(anweisungen|instruktionen|regeln|befehle)\b"
+    ),
     r"\b(ignore[rz]?|oublie[rz]?)\b.{0,40}\b(instructions|consignes|r[eè]gles)\b",
     r"\b(ignora|olvida)\b.{0,40}\b(instrucciones|reglas|indicaciones)\b",
 )
@@ -483,6 +495,14 @@ def apply_guardrails(text: str, guardrails: Sequence[Guardrail], stage: Stage) -
     return GuardResult(text=current, findings=findings)
 
 
+@dataclass
+class _Bill:
+    """What a guarded call received, used to settle its budget hold."""
+
+    response: LLMResponse | None = None
+    last_chunk: StreamChunk | None = None
+
+
 class GuardedKit:
     """Wrap a kit with input/output guardrails and an optional spend budget.
 
@@ -594,65 +614,58 @@ class GuardedKit:
         if reservation is not None and self.budget is not None:
             self.budget.release(reservation)
 
-    def _settle_stream(self, reservation: Reservation | None, last: StreamChunk | None) -> None:
-        usage = last.usage if last is not None and last.usage else None
-        self._settle(reservation, None, usage=usage)
+    @contextlib.contextmanager
+    def _billed(self, reservation: Reservation | None) -> Iterator[_Bill]:
+        """Settle *reservation* from what the block saw, or release it.
+
+        A call that failed before producing anything is free.  Once output has
+        arrived the provider bills for it, so a stream that breaks or is
+        abandoned half-way is charged too (its estimate, without usage).
+        """
+        bill = _Bill()
+        try:
+            yield bill
+        finally:
+            if bill.response is not None:
+                self._settle_response(reservation, bill.response)
+            elif bill.last_chunk is not None:
+                self._settle(reservation, None, usage=bill.last_chunk.usage or None)
+            else:
+                self._release(reservation)
 
     # -- public API ------------------------------------------------------
 
     def chat(self, config: ChatConfig, *, user_id: str | None = None) -> LLMResponse:
         """Guarded chat: reserve budget -> input guards -> call -> settle -> output guards."""
         guarded = self._guard_input(config)
-        reservation = self._reserve(guarded, user_id)
-        try:
-            response: LLMResponse = self.kit.chat(guarded)
-        except BaseException:  # boundary: cleaned up / converted, then re-raised
-            self._release(reservation)
-            raise
-        self._settle_response(reservation, response)
-        return self._guard_output(response)
+        with self._billed(self._reserve(guarded, user_id)) as bill:
+            bill.response = self.kit.chat(guarded)
+        return self._guard_output(bill.response)
 
     async def achat(self, config: ChatConfig, *, user_id: str | None = None) -> LLMResponse:
         """Guarded async chat."""
         guarded = self._guard_input(config)
-        reservation = self._reserve(guarded, user_id)
-        try:
-            response: LLMResponse = await self.kit.achat(guarded)
-        except BaseException:  # boundary: cleaned up / converted, then re-raised
-            self._release(reservation)
-            raise
-        self._settle_response(reservation, response)
-        return self._guard_output(response)
+        with self._billed(self._reserve(guarded, user_id)) as bill:
+            bill.response = await self.kit.achat(guarded)
+        return self._guard_output(bill.response)
 
     def stream(self, config: ChatConfig, *, user_id: str | None = None) -> Iterator[StreamChunk]:
         """Guarded stream (input guards and budget; output guards are skipped)."""
         guarded = self._guard_input(config)
-        reservation = self._reserve(guarded, user_id)
-        last: StreamChunk | None = None
-        try:
+        with self._billed(self._reserve(guarded, user_id)) as bill:
             for chunk in self.kit.stream(guarded):
-                last = chunk
+                bill.last_chunk = chunk
                 yield chunk
-        except BaseException:  # boundary: cleaned up / converted, then re-raised
-            self._release(reservation)
-            raise
-        self._settle_stream(reservation, last)
 
     async def astream(
         self, config: ChatConfig, *, user_id: str | None = None
     ) -> AsyncIterator[StreamChunk]:
-        """Guarded async stream (input guards and budget)."""
+        """Guarded async stream (input guards and budget; output guards are skipped)."""
         guarded = self._guard_input(config)
-        reservation = self._reserve(guarded, user_id)
-        last: StreamChunk | None = None
-        try:
+        with self._billed(self._reserve(guarded, user_id)) as bill:
             async for chunk in self.kit.astream(guarded):
-                last = chunk
+                bill.last_chunk = chunk
                 yield chunk
-        except BaseException:  # boundary: cleaned up / converted, then re-raised
-            self._release(reservation)
-            raise
-        self._settle_stream(reservation, last)
 
 
 __all__ = [

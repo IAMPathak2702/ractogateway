@@ -59,6 +59,12 @@ class Gateway:
     # Execution
     # ------------------------------------------------------------------
 
+    def _effective_prompt(self, prompt: RactoPrompt | None) -> RactoPrompt:
+        effective = prompt or self.default_prompt
+        if effective is None:
+            raise ValueError("No prompt provided and no default_prompt configured on the Gateway.")
+        return effective
+
     def run(
         self,
         prompt: RactoPrompt | None = None,
@@ -91,25 +97,15 @@ class Gateway:
         **kwargs:
             Passed through to the adapter.
         """
-        effective_prompt = prompt or self.default_prompt
-        if effective_prompt is None:
-            raise ValueError("No prompt provided and no default_prompt configured on the Gateway.")
-
-        effective_tools = tools or self.tools
-
         response = self.adapter.run(
-            effective_prompt,
+            self._effective_prompt(prompt),
             user_message,
-            tools=effective_tools,
+            tools=tools or self.tools,
             temperature=temperature,
             max_tokens=max_tokens,
             **kwargs,
         )
-
-        if response_model is not None and response.parsed is not None:
-            response = self._validate_response(response, response_model)
-
-        return response
+        return self._validate_response(response, response_model)
 
     async def arun(
         self,
@@ -123,25 +119,15 @@ class Gateway:
         **kwargs: Any,
     ) -> LLMResponse:
         """Async variant of ``run()``."""
-        effective_prompt = prompt or self.default_prompt
-        if effective_prompt is None:
-            raise ValueError("No prompt provided and no default_prompt configured on the Gateway.")
-
-        effective_tools = tools or self.tools
-
         response = await self.adapter.arun(
-            effective_prompt,
+            self._effective_prompt(prompt),
             user_message,
-            tools=effective_tools,
+            tools=tools or self.tools,
             temperature=temperature,
             max_tokens=max_tokens,
             **kwargs,
         )
-
-        if response_model is not None and response.parsed is not None:
-            response = self._validate_response(response, response_model)
-
-        return response
+        return self._validate_response(response, response_model)
 
     # ------------------------------------------------------------------
     # Response validation
@@ -150,7 +136,7 @@ class Gateway:
     @staticmethod
     def _validate_response(
         response: LLMResponse,
-        model: type[BaseModel],
+        model: type[BaseModel] | None,
     ) -> LLMResponse:
         """Validate and re-parse the response through a Pydantic model.
 
@@ -159,7 +145,7 @@ class Gateway:
         :class:`~ractogateway.exceptions.ResponseModelValidationError` is
         raised (the Gateway does not retry — callers control retry logic).
         """
-        if not isinstance(response.parsed, dict):
+        if model is None or not isinstance(response.parsed, dict):
             return response
         try:
             validated = model.model_validate(response.parsed)

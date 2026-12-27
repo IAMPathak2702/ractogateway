@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -146,9 +145,3 @@ class TruncationConfig(BaseModel):
             return self.max_context_tokens
         found = lookup_model(MODEL_CONTEXT_LIMITS, model)
         return _DEFAULT_CONTEXT if found is None else found
-
-    def model_post_init(self, __context: Any) -> None:
-        # Ensure keep_first_n + keep_last_n doesn't trivially exceed a sane value.
-        # We don't raise here — the truncator will simply keep all messages
-        # if keep_first_n + keep_last_n ≥ len(history).
-        pass

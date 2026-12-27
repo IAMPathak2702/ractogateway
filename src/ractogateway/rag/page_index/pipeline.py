@@ -48,8 +48,10 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, TypeAlias, cast
 
+from ractogateway._best_effort import best_effort
 from ractogateway._models.chat import ChatConfig
 from ractogateway._security import iter_files_within
+from ractogateway._steps import Steps, adrive, drive
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.rag._models.document import Document
 from ractogateway.rag.page_index._bm25 import (
@@ -382,43 +384,34 @@ class PageIndexRAG:
         return await asyncio.get_running_loop().run_in_executor(None, self.retrieve, query, top_k)
 
     # ------------------------------------------------------------------
-    # Ingest — PDF
+    # Ingest — files
     # ------------------------------------------------------------------
 
-    def _file_hash(self, path: str) -> str:
-        return _sha256(Path(path).read_bytes())
-
-    def _ingest_pdf(self, path: str, extra: dict[str, Any]) -> list[PageEntry]:
-        file_hash = self._file_hash(path)
-        if file_hash in self._file_hashes:
-            # Already indexed — return cached entries
-            cached_doc_id = self._file_hashes[file_hash]
-            return [e for e in self._entries.values() if e.doc_id == cached_doc_id]
-        doc_id = str(uuid.uuid4())
+    def _ingest_file(
+        self,
+        path: str,
+        extra: dict[str, Any],
+        read: Callable[[str], tuple[str, Sequence[PageRecord]]],
+    ) -> list[PageEntry]:
+        """Index the pages *read* returns, or return the entries of a file indexed before."""
+        file_hash = _sha256(Path(path).read_bytes())
+        known = self._file_hashes.get(file_hash)
+        if known is not None:
+            return [e for e in self._entries.values() if e.doc_id == known]
+        doc_id, pages = read(path)
+        entries = self._build_entries(pages, path, doc_id, extra)
+        self._index_entries(entries)
+        # Only now: a file that could not be read may be tried again.
         self._doc_ids.add(doc_id)
         self._file_hashes[file_hash] = doc_id
-        raw_pages = self._pages_from_pdf(path)
-        entries = self._build_entries(raw_pages, path, doc_id, extra)
-        self._index_entries(entries)
         return entries
 
-    # ------------------------------------------------------------------
-    # Ingest — generic (uses FileReaderRegistry)
-    # ------------------------------------------------------------------
+    def _read_pdf(self, path: str) -> tuple[str, Sequence[PageRecord]]:
+        return str(uuid.uuid4()), self._pages_from_pdf(path)
 
-    def _ingest_generic(self, path: str, extra: dict[str, Any]) -> list[PageEntry]:
-        file_hash = self._file_hash(path)
-        if file_hash in self._file_hashes:
-            cached_doc_id = self._file_hashes[file_hash]
-            return [e for e in self._entries.values() if e.doc_id == cached_doc_id]
+    def _read_generic(self, path: str) -> tuple[str, Sequence[PageRecord]]:
         doc = self._reader_registry.read(path)
-        doc_id = doc.doc_id
-        self._doc_ids.add(doc_id)
-        self._file_hashes[file_hash] = doc_id
-        raw_pages = self._pages_from_doc(doc)
-        entries = self._build_entries(raw_pages, path, doc_id, extra)
-        self._index_entries(entries)
-        return entries
+        return doc.doc_id, self._pages_from_doc(doc)
 
     # ------------------------------------------------------------------
     # Public ingest methods (sync)
@@ -443,9 +436,8 @@ class PageIndexRAG:
             All page entries created from this file.
         """
         p = Path(path)
-        if p.suffix.lower() == ".pdf":
-            return self._ingest_pdf(str(p.resolve()), metadata)
-        return self._ingest_generic(str(p.resolve()), metadata)
+        read = self._read_pdf if p.suffix.lower() == ".pdf" else self._read_generic
+        return self._ingest_file(str(p.resolve()), metadata, read)
 
     async def aingest(self, path: str, **metadata: Any) -> list[PageEntry]:
         """Async variant of :meth:`ingest`."""
@@ -511,15 +503,19 @@ class PageIndexRAG:
         total = len(files)
         all_entries: list[PageEntry] = []
         for done, file_path in enumerate(files, start=1):
-            try:
-                all_entries.extend(self.ingest(str(file_path), **metadata))
-            except Exception as exc:  # noqa: BLE001 - per-file isolation in batch ingest: failure logged, file skipped
-                logging.getLogger(__name__).warning(
-                    "PageIndexRAG: skipping %s - %s", file_path, exc
-                )
+            all_entries += drive(self._ingest_or_skip(self.ingest, file_path, metadata))
             if on_progress is not None:
                 on_progress(done, total)
         return all_entries
+
+    @staticmethod
+    def _ingest_or_skip(
+        ingest: Callable[..., Any], path: Path, metadata: dict[str, Any]
+    ) -> Steps[list[PageEntry]]:
+        entries: list[PageEntry] = []
+        with best_effort(f"PageIndexRAG: skipping {path}, ingest", logging.getLogger(__name__)):
+            entries += yield ingest(str(path), **metadata)
+        return entries
 
     async def aingest_dir(
         self,
@@ -556,11 +552,7 @@ class PageIndexRAG:
         async def _ingest_one(fp: Path) -> list[PageEntry]:
             nonlocal done_count
             async with sem:
-                try:
-                    result = await self.aingest(str(fp), **metadata)
-                except Exception as exc:  # noqa: BLE001 - per-file isolation in batch ingest: failure logged, file skipped
-                    logging.getLogger(__name__).warning("PageIndexRAG: skipping %s - %s", fp, exc)
-                    result = []
+                result = await adrive(self._ingest_or_skip(self.aingest, fp, metadata))
                 done_count += 1
                 if on_progress is not None:
                     on_progress(done_count, total)
@@ -610,6 +602,45 @@ class PageIndexRAG:
     # RAG query (retrieve + generate)
     # ------------------------------------------------------------------
 
+    def _query_steps(
+        self,
+        question: str,
+        retrieve: Callable[..., Any],
+        chat: Callable[[ChatConfig], Any],
+        *,
+        top_k: int,
+        prompt: RactoPrompt | None,
+        temperature: float,
+        max_tokens: int,
+    ) -> Steps[PageIndexResponse]:
+        """Retrieve pages, build the context and, with a kit, ask the model."""
+        results = yield retrieve(question, top_k=top_k)
+        context = self._build_context(results)
+        context_used = self._context_template.format(context=context, question=question)
+
+        answer = None
+        if self._llm_kit is not None:
+            active_prompt = prompt or self._default_prompt
+            config = ChatConfig(
+                user_message=context_used,
+                prompt=active_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            answer = yield chat(config)
+        elif prompt is not None:
+            raise ValueError(
+                "A prompt was provided but no llm_kit is configured on this PageIndexRAG. "
+                "Pass llm_kit=<kit> to the constructor."
+            )
+
+        return PageIndexResponse(
+            answer=answer,
+            sources=results,
+            query=question,
+            context_used=context_used,
+        )
+
     def query(
         self,
         question: str,
@@ -645,32 +676,16 @@ class PageIndexRAG:
         ValueError
             If no ``llm_kit`` was provided and generation is requested.
         """
-        results = self.retrieve(question, top_k=top_k)
-        context = self._build_context(results)
-        context_used = self._context_template.format(context=context, question=question)
-
-        answer = None
-        if self._llm_kit is not None:
-            active_prompt = prompt or self._default_prompt
-            config = ChatConfig(
-                user_message=context_used,
-                prompt=active_prompt,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-            answer = self._llm_kit.chat(config)
-        elif prompt is not None:
-            raise ValueError(
-                "A prompt was provided but no llm_kit is configured on this PageIndexRAG. "
-                "Pass llm_kit=<kit> to the constructor."
-            )
-
-        return PageIndexResponse(
-            answer=answer,
-            sources=results,
-            query=question,
-            context_used=context_used,
+        steps = self._query_steps(
+            question,
+            self.retrieve,
+            lambda config: self._llm_kit.chat(config),  # noqa: PLW0108 - the kit may be None
+            top_k=top_k,
+            prompt=prompt,
+            temperature=temperature,
+            max_tokens=max_tokens,
         )
+        return drive(steps)
 
     async def aquery(
         self,
@@ -682,37 +697,22 @@ class PageIndexRAG:
         max_tokens: int = 2048,
     ) -> PageIndexResponse:
         """Async variant of :meth:`query`."""
-        results = await self.aretrieve(question, top_k=top_k)
-        context = self._build_context(results)
-        context_used = self._context_template.format(context=context, question=question)
 
-        answer = None
-        if self._llm_kit is not None:
-            active_prompt = prompt or self._default_prompt
-            config = ChatConfig(
-                user_message=context_used,
-                prompt=active_prompt,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
+        async def chat(config: ChatConfig) -> Any:
             if hasattr(self._llm_kit, "achat"):
-                answer = await self._llm_kit.achat(config)
-            else:
-                answer = await asyncio.get_running_loop().run_in_executor(
-                    None, self._llm_kit.chat, config
-                )
-        elif prompt is not None:
-            raise ValueError(
-                "A prompt was provided but no llm_kit is configured on this PageIndexRAG. "
-                "Pass llm_kit=<kit> to the constructor."
-            )
+                return await self._llm_kit.achat(config)
+            return await asyncio.to_thread(self._llm_kit.chat, config)
 
-        return PageIndexResponse(
-            answer=answer,
-            sources=results,
-            query=question,
-            context_used=context_used,
+        steps = self._query_steps(
+            question,
+            self.aretrieve,
+            chat,
+            top_k=top_k,
+            prompt=prompt,
+            temperature=temperature,
+            max_tokens=max_tokens,
         )
+        return await adrive(steps)
 
     # ------------------------------------------------------------------
     # Management

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 
 from pydantic import BaseModel, Field
 
+from ractogateway._model_caps import lookup_model
 from ractogateway.pricing import ModelPricing
 
-__all__ = ["ModelPricing", "SpanRecord"]
+__all__ = ["ModelPricing", "SpanRecord", "call_cost"]
 
 
 class SpanRecord(BaseModel):
@@ -62,3 +64,15 @@ class SpanRecord(BaseModel):
     status: str = Field(default="ok")
     error_type: str | None = Field(default=None)
     timestamp: float = Field(default_factory=time.time)
+
+
+def call_cost(
+    table: Mapping[str, ModelPricing], model: str, input_tokens: int, output_tokens: int
+) -> float | None:
+    """Cost of a call, ``None`` when the model has no price (never reported as 0)."""
+    pricing = lookup_model(table, model)
+    if pricing is None:
+        return None
+    return (
+        input_tokens * pricing.input_per_million + output_tokens * pricing.output_per_million
+    ) / 1_000_000

@@ -59,6 +59,60 @@ def _id_grades(sample: GoldenSample) -> dict[str, float] | None:
     return {k: v for k, v in grades.items() if v > 0}
 
 
+def _text_gold(sample: GoldenSample) -> tuple[list[str], list[float]]:
+    """Gold passages with content, and their relevance grades."""
+    contexts = sample.reference_contexts or []
+    ref_ids = sample.reference_context_ids or []
+    grades = [1.0] * len(contexts)
+    if sample.relevance and len(ref_ids) == len(contexts):
+        grades = [float(sample.relevance.get(str(i), 1.0)) for i in ref_ids]
+    kept = [(g, w) for g, w in zip(contexts, grades, strict=True) if normalize_answer(g)]
+    return [g for g, _ in kept], [w for _, w in kept]
+
+
+def _rank_by_ids(retrieved_ids: list[str], grades: dict[str, float]) -> Ranking:
+    retrieved, dups = _dedupe([str(i) for i in retrieved_ids])
+    gains = [grades.get(r, 0.0) for r in retrieved]
+    return Ranking(
+        gains=gains,
+        matched=[g > 0 for g in gains],
+        ideal=sorted(grades.values(), reverse=True),
+        source="ids",
+        duplicates_removed=dups,
+        retrieved=retrieved,
+    )
+
+
+def _rank_by_text(sample: GoldenSample, mode: str, threshold: float) -> Ranking:
+    gold = {j: (g, w) for j, (g, w) in enumerate(zip(*_text_gold(sample), strict=True)) if w > 0}
+    retrieved, dups = _dedupe(list(sample.retrieved_contexts or []), by_text=True)
+    claimed: set[int] = set()
+    ranking = Ranking(
+        gains=[],
+        matched=[],
+        ideal=sorted((w for _, w in gold.values()), reverse=True),
+        source="text",
+        duplicates_removed=dups,
+        retrieved=retrieved,
+    )
+    for chunk in retrieved:
+        hits = [
+            j
+            for j, (g, _) in gold.items()
+            if text_matches(chunk, g, mode=mode, threshold=threshold)
+        ]
+        fresh = [j for j in hits if j not in claimed]
+        ranking.matched.append(bool(hits))
+        if fresh:
+            best = max(fresh, key=lambda j: gold[j][1])
+            claimed.add(best)
+            ranking.gains.append(gold[best][1])
+        else:
+            ranking.gains.append(0.0)
+            ranking.redundant += bool(hits)
+    return ranking
+
+
 def build_ranking(
     sample: GoldenSample,
     *,
@@ -74,64 +128,16 @@ def build_ranking(
     ``match_threshold``).  ``prefer="text"`` reverses the order.
     """
     grades = _id_grades(sample)
-    can_ids = sample.retrieved_context_ids is not None and grades is not None
+    ids = sample.retrieved_context_ids
     can_text = sample.retrieved_contexts is not None and sample.reference_contexts is not None
-    use_ids = can_ids and (prefer == "ids" or not can_text)
-    if use_ids and grades is not None:
-        retrieved, dups = _dedupe([str(i) for i in sample.retrieved_context_ids or []])
-        id_gains = [grades.get(r, 0.0) for r in retrieved]
-        return Ranking(
-            gains=id_gains,
-            matched=[g > 0 for g in id_gains],
-            ideal=sorted(grades.values(), reverse=True),
-            source="ids",
-            duplicates_removed=dups,
-            retrieved=retrieved,
-        )
+    if ids is not None and grades is not None and (prefer == "ids" or not can_text):
+        return _rank_by_ids(ids, grades)
     if not can_text:
         raise DatasetError(
             f"Sample {sample.id!r} needs retrieved_context_ids + reference_context_ids/relevance "
             "or retrieved_contexts + reference_contexts"
         )
-    gold = [g for g in sample.reference_contexts or [] if normalize_answer(g)]
-    ref_ids = sample.reference_context_ids or []
-    gold_grades = [1.0] * len(gold)
-    if sample.relevance and len(ref_ids) == len(sample.reference_contexts or []):
-        gold_grades = [
-            float(sample.relevance.get(str(i), 1.0))
-            for i, g in zip(ref_ids, sample.reference_contexts or [], strict=True)
-            if normalize_answer(g)
-        ]
-    retrieved, dups = _dedupe(list(sample.retrieved_contexts or []), by_text=True)
-    claimed: set[int] = set()
-    gains: list[float] = []
-    matched: list[bool] = []
-    redundant = 0
-    for chunk in retrieved:
-        hits = [
-            j
-            for j, g in enumerate(gold)
-            if gold_grades[j] > 0
-            and text_matches(chunk, g, mode=match_mode, threshold=match_threshold)
-        ]
-        fresh = [j for j in hits if j not in claimed]
-        if fresh:
-            best = max(fresh, key=lambda j: gold_grades[j])
-            claimed.add(best)
-            gains.append(gold_grades[best])
-        else:
-            gains.append(0.0)
-            redundant += bool(hits)
-        matched.append(bool(hits))
-    return Ranking(
-        gains=gains,
-        matched=matched,
-        ideal=sorted((g for g in gold_grades if g > 0), reverse=True),
-        source="text",
-        duplicates_removed=dups,
-        redundant=redundant,
-        retrieved=retrieved,
-    )
+    return _rank_by_text(sample, match_mode, match_threshold)
 
 
 __all__ = ["Ranking", "build_ranking"]

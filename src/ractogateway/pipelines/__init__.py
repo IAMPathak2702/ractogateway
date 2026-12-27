@@ -91,57 +91,120 @@ Usage::
     print(result.to_markdown())
 """
 
-from ractogateway.pipelines.agent import (
-    FINISH_TOOL,
-    AgentPipeline,
-    AgentRateLimitExceededError,
-    AgentResult,
-    AgentStep,
-    AgentUsage,
-    AsyncAgentPipeline,
-    StopReason,
-    ToolExecutor,
-    make_finish_tool,
-    make_http_tool,
-    make_memory_tools,
-    make_rag_tool,
-    make_rag_tool_async,
-    make_sql_tool,
-)
-from ractogateway.pipelines.list_classifier import (
-    AsyncListClassifierPipeline,
-    AuditEntry,
-    ClassifierRateLimitExceededError,
-    ClassifierResult,
-    ClassifierUsage,
-    ListClassifierPipeline,
-)
-from ractogateway.pipelines.sql_analyst import (
-    AsyncSQLAnalystPipeline,
-    ChartSpec,
-    PipelineUsage,
-    RateLimitExceededError,
-    ReadOnlySQLGuard,
-    ReadOnlyViolationError,
-    SQLAnalystPipeline,
-    SQLAnalystResult,
-    clear_schema_cache,
-)
-from ractogateway.pipelines.video_processor import (
-    AsyncVideoProcessorPipeline,
-    DeduplicationMethod,
-    FrameAnalysisMode,
-    FrameEntry,
-    TranscriberBackend,
-    TranscriptSegment,
-    VideoConfig,
-    VideoInput,
-    VideoProcessorPipeline,
-    VideoProcessorResult,
-    VideoProcessorUsage,
-    VideoRateLimitExceededError,
-    VideoSection,
-)
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.pipelines.agent import (
+        FINISH_TOOL,
+        AgentPipeline,
+        AgentRateLimitExceededError,
+        AgentResult,
+        AgentStep,
+        AgentUsage,
+        AsyncAgentPipeline,
+        StopReason,
+        ToolExecutor,
+        make_finish_tool,
+        make_http_tool,
+        make_memory_tools,
+        make_rag_tool,
+        make_rag_tool_async,
+        make_sql_tool,
+    )
+    from ractogateway.pipelines.list_classifier import (
+        AsyncListClassifierPipeline,
+        AuditEntry,
+        ClassifierRateLimitExceededError,
+        ClassifierResult,
+        ClassifierUsage,
+        ListClassifierPipeline,
+    )
+    from ractogateway.pipelines.sql_analyst import (
+        AsyncSQLAnalystPipeline,
+        ChartSpec,
+        PipelineUsage,
+        RateLimitExceededError,
+        ReadOnlySQLGuard,
+        ReadOnlyViolationError,
+        SQLAnalystPipeline,
+        SQLAnalystResult,
+        clear_schema_cache,
+    )
+    from ractogateway.pipelines.video_processor import (
+        AsyncVideoProcessorPipeline,
+        DeduplicationMethod,
+        FrameAnalysisMode,
+        FrameEntry,
+        TranscriberBackend,
+        TranscriptSegment,
+        VideoConfig,
+        VideoInput,
+        VideoProcessorPipeline,
+        VideoProcessorResult,
+        VideoProcessorUsage,
+        VideoRateLimitExceededError,
+        VideoSection,
+    )
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.pipelines.agent": (
+                "FINISH_TOOL",
+                "AgentPipeline",
+                "AgentRateLimitExceededError",
+                "AgentResult",
+                "AgentStep",
+                "AgentUsage",
+                "AsyncAgentPipeline",
+                "StopReason",
+                "ToolExecutor",
+                "make_finish_tool",
+                "make_http_tool",
+                "make_memory_tools",
+                "make_rag_tool",
+                "make_rag_tool_async",
+                "make_sql_tool",
+            ),
+            "ractogateway.pipelines.list_classifier": (
+                "AsyncListClassifierPipeline",
+                "AuditEntry",
+                "ClassifierRateLimitExceededError",
+                "ClassifierResult",
+                "ClassifierUsage",
+                "ListClassifierPipeline",
+            ),
+            "ractogateway.pipelines.sql_analyst": (
+                "AsyncSQLAnalystPipeline",
+                "ChartSpec",
+                "PipelineUsage",
+                "RateLimitExceededError",
+                "ReadOnlySQLGuard",
+                "ReadOnlyViolationError",
+                "SQLAnalystPipeline",
+                "SQLAnalystResult",
+                "clear_schema_cache",
+            ),
+            "ractogateway.pipelines.video_processor": (
+                "AsyncVideoProcessorPipeline",
+                "DeduplicationMethod",
+                "FrameAnalysisMode",
+                "FrameEntry",
+                "TranscriberBackend",
+                "TranscriptSegment",
+                "VideoConfig",
+                "VideoInput",
+                "VideoProcessorPipeline",
+                "VideoProcessorResult",
+                "VideoProcessorUsage",
+                "VideoRateLimitExceededError",
+                "VideoSection",
+            ),
+        },
+    )
+
 
 __all__ = [
     # Agent

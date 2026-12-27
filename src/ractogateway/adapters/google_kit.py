@@ -6,15 +6,9 @@ import os
 from typing import Any
 
 from ractogateway._model_caps import gemini_thinking_level, gemini_uses_thinking_level
+from ractogateway.adapters._request import RequestAdapter, token_usage
 from ractogateway.adapters._tool_messages import google_tool_contents, pop_tool_kwargs
-from ractogateway.adapters.base import (
-    BaseLLMAdapter,
-    ChatTurn,
-    FinishReason,
-    LLMResponse,
-    ToolCallResult,
-)
-from ractogateway.exceptions import provider_errors
+from ractogateway.adapters.base import ChatTurn, FinishReason, LLMResponse, ToolCallResult
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.tools.registry import ToolRegistry
 
@@ -85,7 +79,41 @@ def _with_tool_turns(contents: Any, exchanges: list[Any], followup: str | None) 
     return out
 
 
-class GoogleLLMKit(BaseLLMAdapter):
+def read_parts(response: Any) -> tuple[list[str], list[str], list[ToolCallResult]]:
+    """Text, thinking and tool calls of a response or stream event."""
+    text: list[str] = []
+    thinking: list[str] = []
+    tool_calls: list[ToolCallResult] = []
+    candidate = response.candidates[0] if response.candidates else None
+    parts = candidate.content.parts if candidate and candidate.content else None
+    for part in parts or []:
+        if part.text:
+            (thinking if getattr(part, "thought", False) else text).append(part.text)
+        call = part.function_call
+        if call:
+            tool_calls.append(
+                ToolCallResult(
+                    id=getattr(call, "id", "") or "",
+                    name=call.name,
+                    arguments=dict(call.args) if call.args else {},
+                )
+            )
+    return text, thinking, tool_calls
+
+
+def google_usage(raw: Any) -> dict[str, int]:
+    """Token usage from ``usage_metadata``."""
+    if not raw:
+        return {}
+    return token_usage(
+        getattr(raw, "prompt_token_count", 0),
+        getattr(raw, "candidates_token_count", 0),
+        getattr(raw, "total_token_count", 0) or 0,
+        cache_read_tokens=getattr(raw, "cached_content_token_count", 0),
+    )
+
+
+class GoogleLLMKit(RequestAdapter):
     """Adapter for the Google Gemini API via ``google-genai``.
 
     Parameters
@@ -97,8 +125,6 @@ class GoogleLLMKit(BaseLLMAdapter):
     """
 
     provider: str = "google"
-    #: Receives ``tool_exchanges=`` and sends tool results as native messages.
-    supports_native_tool_messages: bool = True
 
     def __init__(
         self,
@@ -169,70 +195,27 @@ class GoogleLLMKit(BaseLLMAdapter):
     # Response normalisation
     # ------------------------------------------------------------------
 
+    def _shared_client(self, *, async_: bool = False) -> Any:
+        return super()._shared_client()
+
+    def _send(self, client: Any, request: dict[str, Any]) -> Any:
+        return client.models.generate_content(**request)
+
+    async def _asend(self, client: Any, request: dict[str, Any]) -> Any:
+        return await client.aio.models.generate_content(**request)
+
     def _normalise(self, response: Any) -> LLMResponse:
-        # google-genai response: response.text, response.candidates, etc.
-        content: str | None = None
-        thinking: str | None = None
-        tool_calls: list[ToolCallResult] = []
-        finish = FinishReason.STOP
-
-        candidate = response.candidates[0] if response.candidates else None
-        if candidate:
-            parts = candidate.content.parts if candidate.content else []
-            text_parts: list[str] = []
-            thinking_parts: list[str] = []
-
-            for part in parts:
-                if getattr(part, "thought", False):
-                    if part.text:
-                        thinking_parts.append(part.text)
-                elif part.text:
-                    text_parts.append(part.text)
-                if part.function_call:
-                    fc = part.function_call
-                    args = dict(fc.args) if fc.args else {}
-                    tool_calls.append(
-                        ToolCallResult(
-                            id=fc.id if hasattr(fc, "id") and fc.id else "",
-                            name=fc.name,
-                            arguments=args,
-                        )
-                    )
-
-            if text_parts:
-                content = "\n".join(text_parts)
-            if thinking_parts:
-                thinking = "\n".join(thinking_parts)
-            if tool_calls:
-                finish = FinishReason.TOOL_CALL
-
-        # Usage
-        usage: dict[str, int] = {}
-        if hasattr(response, "usage_metadata") and response.usage_metadata:
-            um = response.usage_metadata
-            usage = {
-                "prompt_tokens": getattr(um, "prompt_token_count", 0) or 0,
-                "completion_tokens": getattr(um, "candidates_token_count", 0) or 0,
-                "total_tokens": getattr(um, "total_token_count", 0) or 0,
-            }
-            cached = getattr(um, "cached_content_token_count", 0) or 0
-            if isinstance(cached, int) and cached:
-                usage["cache_read_tokens"] = cached
-
+        text, thinking, tool_calls = read_parts(response)
         return self._build_response(
-            content=content,
-            thinking=thinking,
+            content="\n".join(text) if text else None,
+            thinking="\n".join(thinking) if thinking else None,
             tool_calls=tool_calls,
-            finish_reason=finish,
-            usage=usage,
+            finish_reason=FinishReason.TOOL_CALL if tool_calls else FinishReason.STOP,
+            usage=google_usage(getattr(response, "usage_metadata", None)),
             raw=response,
         )
 
-    # ------------------------------------------------------------------
-    # Execution
-    # ------------------------------------------------------------------
-
-    def run(
+    def _build_request(
         self,
         prompt: RactoPrompt,
         user_message: str,
@@ -242,69 +225,21 @@ class GoogleLLMKit(BaseLLMAdapter):
         temperature: float = 0.0,
         max_tokens: int = 4096,
         **kwargs: Any,
-    ) -> LLMResponse:
+    ) -> dict[str, Any]:
+        """Gemini takes contents and a ``GenerateContentConfig``, not a message list."""
         from google.genai import types
 
-        client = self._shared_client()
-        _atts = list(kwargs.pop("attachments", None) or [])
+        attachments = list(kwargs.pop("attachments", None) or [])
         exchanges, followup = pop_tool_kwargs(kwargs)
-        gen_config = self._build_config(
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
+        config = self._build_config(
+            tools=tools, temperature=temperature, max_tokens=max_tokens, **kwargs
         )
-        system_prompt = prompt.compile()
-        contents = _with_tool_turns(
-            build_google_contents(history, user_message, attachments=_atts), exchanges, followup
-        )
-        with provider_errors("google"):
-            response = client.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_prompt,
-                    **gen_config,
-                ),
-            )
-        return self._normalise(response)
-
-    async def arun(
-        self,
-        prompt: RactoPrompt,
-        user_message: str,
-        *,
-        history: list[ChatTurn] | None = None,
-        tools: ToolRegistry | None = None,
-        temperature: float = 0.0,
-        max_tokens: int = 4096,
-        **kwargs: Any,
-    ) -> LLMResponse:
-        from google.genai import types
-
-        client = self._shared_client()
-        _atts = list(kwargs.pop("attachments", None) or [])
-        exchanges, followup = pop_tool_kwargs(kwargs)
-        gen_config = self._build_config(
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        system_prompt = prompt.compile()
-        contents = _with_tool_turns(
-            build_google_contents(history, user_message, attachments=_atts), exchanges, followup
-        )
-        with provider_errors("google"):
-            response = await client.aio.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_prompt,
-                    **gen_config,
-                ),
-            )
-        return self._normalise(response)
+        contents = build_google_contents(history, user_message, attachments=attachments)
+        return {
+            "model": self.model,
+            "contents": _with_tool_turns(contents, exchanges, followup),
+            "config": types.GenerateContentConfig(system_instruction=prompt.compile(), **config),
+        }
 
     # ------------------------------------------------------------------
     # Config building

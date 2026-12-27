@@ -38,12 +38,9 @@ import os
 import time
 from typing import Any
 
-from ractogateway.adapters.base import (
-    FinishReason,
-    LLMResponse,
-    strip_markdown_fences,
-    try_parse_json,
-)
+from ractogateway._steps import Steps, adrive, drive
+from ractogateway.adapters.anthropic_kit import AnthropicLLMKit, anthropic_usage
+from ractogateway.batch._base import BatchProcessorBase, batch_response
 from ractogateway.batch._models import BatchItem, BatchJobInfo, BatchResult, BatchStatus
 from ractogateway.exceptions import provider_errors
 from ractogateway.prompts.engine import RactoPrompt
@@ -121,44 +118,28 @@ def _parse_anthropic_result(result: Any) -> BatchResult:
 
     message = result.result.message
 
-    # Extract text content
-    text_parts: list[str] = []
-    for block in message.content:
-        if block.type == "text":
-            text_parts.append(block.text)
-
-    content = "\n".join(text_parts) if text_parts else None
-    cleaned = strip_markdown_fences(content) if content else None
-    parsed = try_parse_json(cleaned) if cleaned else None
-
-    finish_map = {
-        "end_turn": FinishReason.STOP,
-        "tool_use": FinishReason.TOOL_CALL,
-        "max_tokens": FinishReason.LENGTH,
-    }
-    finish = finish_map.get(getattr(message, "stop_reason", "end_turn"), FinishReason.STOP)
-
-    usage: dict[str, int] = {}
-    if hasattr(message, "usage") and message.usage:
-        inp = getattr(message.usage, "input_tokens", 0) or 0
-        out = getattr(message.usage, "output_tokens", 0) or 0
-        usage = {
-            "prompt_tokens": inp,
-            "completion_tokens": out,
-            "total_tokens": inp + out,
-        }
-
-    llm_response = LLMResponse(
-        content=cleaned,
-        parsed=parsed,
-        finish_reason=finish,
-        usage=usage,
-        raw=result,
+    text_parts = [block.text for block in message.content if block.type == "text"]
+    return batch_response(
+        custom_id,
+        "\n".join(text_parts) if text_parts else None,
+        AnthropicLLMKit._map_finish_reason(getattr(message, "stop_reason", None)),
+        anthropic_usage(getattr(message, "usage", None)),
+        result,
     )
-    return BatchResult(custom_id=custom_id, response=llm_response, raw=result)
 
 
-class AnthropicBatchProcessor:
+def _job_info(batch: Any, count: int) -> BatchJobInfo:
+    return BatchJobInfo(
+        job_id=batch.id,
+        provider="anthropic",
+        status=_map_batch_status(batch.processing_status),
+        created_at=_ts(batch.created_at),
+        request_count=count,
+        raw=batch,
+    )
+
+
+class AnthropicBatchProcessor(BatchProcessorBase):
     """Submit thousands of Claude requests to Anthropic's Message Batches API
     at ~50 % of standard API cost.
 
@@ -200,23 +181,46 @@ class AnthropicBatchProcessor:
     # Client factories
     # ------------------------------------------------------------------
 
-    def _sync_client(self) -> Any:
-        anthropic = _require_anthropic()
+    def _client_kwargs(self) -> dict[str, Any]:
         key = self._api_key or os.environ.get("ANTHROPIC_API_KEY")
-        kw: dict[str, Any] = {"api_key": key} if key else {}
-        return anthropic.Anthropic(**kw)
+        return {"api_key": key} if key else {}
+
+    def _sync_client(self) -> Any:
+        return _require_anthropic().Anthropic(**self._client_kwargs())
 
     def _async_client(self) -> Any:
-        anthropic = _require_anthropic()
-        key = self._api_key or os.environ.get("ANTHROPIC_API_KEY")
-        kw: dict[str, Any] = {"api_key": key} if key else {}
-        return anthropic.AsyncAnthropic(**kw)
+        return _require_anthropic().AsyncAnthropic(**self._client_kwargs())
 
-    def _resolve_prompt(self, prompt: RactoPrompt | None) -> RactoPrompt:
-        p = prompt or self._default_prompt
-        if p is None:
-            raise ValueError("No prompt provided and no default_prompt on the processor.")
-        return p
+    # ------------------------------------------------------------------
+    # Provider calls (shared by sync and async)
+    # ------------------------------------------------------------------
+
+    def _payload(self, items: list[BatchItem], prompt: RactoPrompt) -> list[dict[str, Any]]:
+        return _build_requests(items, prompt, self._model)
+
+    def _submit_steps(
+        self, client: Any, payload: Any, count: int, **options: Any
+    ) -> Steps[BatchJobInfo]:
+        batch = yield client.beta.messages.batches.create(requests=payload, **options)
+        return _job_info(batch, count)
+
+    def _poll_steps(self, client: Any, job_id: str) -> Steps[BatchJobInfo]:
+        batch = yield client.beta.messages.batches.retrieve(job_id)
+        rc = batch.request_counts
+        total = (rc.processing + rc.succeeded + rc.errored + rc.canceled + rc.expired) if rc else 0
+        return _job_info(batch, total)
+
+    @staticmethod
+    def _result_steps(client: Any, job_id: str) -> Steps[Any]:
+        """The (sync or async) iterator over the job's results."""
+        batch = yield client.beta.messages.batches.retrieve(job_id)
+        if batch.processing_status != "ended":
+            raise RuntimeError(
+                f"Batch {job_id!r} is not completed yet "
+                f"(processing_status={batch.processing_status!r})."
+            )
+        results = yield client.beta.messages.batches.results(job_id)
+        return results
 
     # ------------------------------------------------------------------
     # Sync API
@@ -233,41 +237,7 @@ class AnthropicBatchProcessor:
         Returns immediately with a :class:`BatchJobInfo`
         (status = IN_PROGRESS).
         """
-        resolved_prompt = self._resolve_prompt(prompt)
-        requests = _build_requests(items, resolved_prompt, self._model)
-        client = self._sync_client()
-
-        with provider_errors("anthropic"):
-            batch = client.beta.messages.batches.create(requests=requests)
-
-        created_ts = _ts(batch.created_at)
-        return BatchJobInfo(
-            job_id=batch.id,
-            provider="anthropic",
-            status=_map_batch_status(batch.processing_status),
-            created_at=created_ts,
-            request_count=len(items),
-            raw=batch,
-        )
-
-    def poll_status(self, job_id: str) -> BatchJobInfo:
-        """Fetch the current status of batch job *job_id*."""
-        client = self._sync_client()
-        with provider_errors("anthropic"):
-            batch = client.beta.messages.batches.retrieve(job_id)
-
-        created_ts = _ts(batch.created_at)
-        rc = batch.request_counts
-        total = (rc.processing + rc.succeeded + rc.errored + rc.canceled + rc.expired) if rc else 0
-
-        return BatchJobInfo(
-            job_id=batch.id,
-            provider="anthropic",
-            status=_map_batch_status(batch.processing_status),
-            created_at=created_ts,
-            request_count=total,
-            raw=batch,
-        )
+        return self._submit(items, prompt)
 
     def get_results(self, job_id: str) -> list[BatchResult]:
         """Stream and parse results for a completed batch job.
@@ -279,19 +249,8 @@ class AnthropicBatchProcessor:
         """
         client = self._sync_client()
         with provider_errors("anthropic"):
-            batch = client.beta.messages.batches.retrieve(job_id)
-
-        if batch.processing_status != "ended":
-            raise RuntimeError(
-                f"Batch {job_id!r} is not completed yet "
-                f"(processing_status={batch.processing_status!r})."
-            )
-
-        results: list[BatchResult] = []
-        with provider_errors("anthropic"):
-            for result in client.beta.messages.batches.results(job_id):
-                results.append(_parse_anthropic_result(result))
-        return results
+            results = drive(self._result_steps(client, job_id))
+            return [_parse_anthropic_result(result) for result in results]
 
     def submit_and_wait(
         self,
@@ -311,21 +270,7 @@ class AnthropicBatchProcessor:
             Maximum total wait.  Default ``86400`` (24 h).
         """
         info = self.submit_batch(items, prompt=prompt)
-        deadline = time.monotonic() + max_wait_s
-
-        while True:
-            info = self.poll_status(info.job_id)
-            if info.status == BatchStatus.COMPLETED:
-                return self.get_results(info.job_id)
-            if info.status in (BatchStatus.FAILED, BatchStatus.CANCELLED, BatchStatus.EXPIRED):
-                raise RuntimeError(
-                    f"Batch {info.job_id!r} ended with status {info.status.value!r}."
-                )
-            if time.monotonic() > deadline:
-                raise TimeoutError(
-                    f"Batch {info.job_id!r} did not complete within {max_wait_s:.0f} s."
-                )
-            time.sleep(poll_interval_s)
+        return self._wait(info, poll_interval_s, max_wait_s)
 
     # ------------------------------------------------------------------
     # Async API
@@ -338,58 +283,14 @@ class AnthropicBatchProcessor:
         prompt: RactoPrompt | None = None,
     ) -> BatchJobInfo:
         """Async variant of :meth:`submit_batch`."""
-        resolved_prompt = self._resolve_prompt(prompt)
-        requests = _build_requests(items, resolved_prompt, self._model)
-        client = self._async_client()
-
-        with provider_errors("anthropic"):
-            batch = await client.beta.messages.batches.create(requests=requests)
-
-        created_ts = _ts(batch.created_at)
-        return BatchJobInfo(
-            job_id=batch.id,
-            provider="anthropic",
-            status=_map_batch_status(batch.processing_status),
-            created_at=created_ts,
-            request_count=len(items),
-            raw=batch,
-        )
-
-    async def apoll_status(self, job_id: str) -> BatchJobInfo:
-        """Async variant of :meth:`poll_status`."""
-        client = self._async_client()
-        with provider_errors("anthropic"):
-            batch = await client.beta.messages.batches.retrieve(job_id)
-
-        created_ts = _ts(batch.created_at)
-        rc = batch.request_counts
-        total = (rc.processing + rc.succeeded + rc.errored + rc.canceled + rc.expired) if rc else 0
-        return BatchJobInfo(
-            job_id=batch.id,
-            provider="anthropic",
-            status=_map_batch_status(batch.processing_status),
-            created_at=created_ts,
-            request_count=total,
-            raw=batch,
-        )
+        return await self._asubmit(items, prompt)
 
     async def aget_results(self, job_id: str) -> list[BatchResult]:
         """Async variant of :meth:`get_results`."""
         client = self._async_client()
         with provider_errors("anthropic"):
-            batch = await client.beta.messages.batches.retrieve(job_id)
-
-        if batch.processing_status != "ended":
-            raise RuntimeError(
-                f"Batch {job_id!r} is not completed yet "
-                f"(processing_status={batch.processing_status!r})."
-            )
-
-        results: list[BatchResult] = []
-        with provider_errors("anthropic"):
-            async for result in await client.beta.messages.batches.results(job_id):
-                results.append(_parse_anthropic_result(result))
-        return results
+            results = await adrive(self._result_steps(client, job_id))
+            return [_parse_anthropic_result(result) async for result in results]
 
     async def asubmit_and_wait(
         self,
@@ -400,21 +301,5 @@ class AnthropicBatchProcessor:
         max_wait_s: float = 86_400.0,
     ) -> list[BatchResult]:
         """Async variant of :meth:`submit_and_wait`."""
-        import asyncio
-
         info = await self.asubmit_batch(items, prompt=prompt)
-        deadline = time.monotonic() + max_wait_s
-
-        while True:
-            info = await self.apoll_status(info.job_id)
-            if info.status == BatchStatus.COMPLETED:
-                return await self.aget_results(info.job_id)
-            if info.status in (BatchStatus.FAILED, BatchStatus.CANCELLED, BatchStatus.EXPIRED):
-                raise RuntimeError(
-                    f"Batch {info.job_id!r} ended with status {info.status.value!r}."
-                )
-            if time.monotonic() > deadline:
-                raise TimeoutError(
-                    f"Batch {info.job_id!r} did not complete within {max_wait_s:.0f} s."
-                )
-            await asyncio.sleep(poll_interval_s)
+        return await self._await(info, poll_interval_s, max_wait_s)

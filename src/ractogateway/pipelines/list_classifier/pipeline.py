@@ -82,8 +82,11 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal
 
+from ractogateway._best_effort import best_effort
 from ractogateway._models.chat import ChatConfig
+from ractogateway._steps import Steps, adrive, drive
 from ractogateway.adapters.base import LLMResponse
+from ractogateway.pipelines._shared import ConversationPipeline, check_rate_limit
 from ractogateway.pipelines.list_classifier._models import (
     ClassifierRateLimitExceededError,
     ClassifierResult,
@@ -174,16 +177,26 @@ _DEFAULT_CLASSIFIER_PROMPT = RactoPrompt(
         "object — no prose, no markdown code fences, no text outside the JSON."
     ),
     constraints=[
-        "SELECTION: Only select options that appear verbatim in the provided "
-        "numbered list.  Never invent, paraphrase, or abbreviate option names.",
-        "FORMAT: Output ONLY a valid JSON object.  No ```json fences, "
-        "no leading/trailing text, no comments inside the JSON.",
-        "EXACTNESS: Copy option strings exactly — same capitalisation, "
-        "same spacing, same punctuation as shown in the list.",
-        "CONFIDENCE: Confidence values must be floats in [0.0, 1.0]. "
-        "List multiple selections in descending confidence order (best match first).",
-        "NO_MATCH: If no option matches well, still pick the single closest option "
-        "and assign it a low confidence (< 0.3) rather than returning empty.",
+        (
+            "SELECTION: Only select options that appear verbatim in the provided "
+            "numbered list.  Never invent, paraphrase, or abbreviate option names."
+        ),
+        (
+            "FORMAT: Output ONLY a valid JSON object.  No ```json fences, "
+            "no leading/trailing text, no comments inside the JSON."
+        ),
+        (
+            "EXACTNESS: Copy option strings exactly — same capitalisation, "
+            "same spacing, same punctuation as shown in the list."
+        ),
+        (
+            "CONFIDENCE: Confidence values must be floats in [0.0, 1.0]. "
+            "List multiple selections in descending confidence order (best match first)."
+        ),
+        (
+            "NO_MATCH: If no option matches well, still pick the single closest option "
+            "and assign it a low confidence (< 0.3) rather than returning empty."
+        ),
         "SINGLE_MODE: In single-selection mode 'selected' must be a plain string, not a list.",
         "MULTI_MODE: In multiple-selection mode 'selected' must be a JSON array of strings.",
     ],
@@ -291,7 +304,7 @@ def _llm_response_to_result(response: LLMResponse) -> ClassifierResult | None:
     """Deserialise a cached :class:`LLMResponse` back to a :class:`ClassifierResult`."""
     try:
         return ClassifierResult.model_validate_json(response.content or "")
-    except Exception:  # noqa: BLE001
+    except ValueError:  # not one of our entries, or an older format
         return None
 
 
@@ -538,7 +551,7 @@ def _parse_and_validate(
 # ---------------------------------------------------------------------------
 
 
-class ListClassifierPipeline:
+class ListClassifierPipeline(ConversationPipeline):
     """Map a natural-language query to one or more items from a candidate list.
 
     Supports every RactoGateway provider via the ``kit`` parameter or the
@@ -642,6 +655,9 @@ class ListClassifierPipeline:
             options=["Billing", "Technical Support", "Sales"],
         )
     """
+
+    _NAME = "list_classifier"
+    _LOG = logger
 
     def __init__(
         self,
@@ -935,49 +951,7 @@ class ListClassifierPipeline:
             session_id=session_id,
             user_id=user_id,
         )
-        ts = _utc_now()
-        t0 = time.perf_counter()
-
-        # ── Cache lookup (bypasses LLM + rate limit on hit) ──────────────
-        cached = self._lookup_exact_cache(user_query, cfg)
-        if cached is None:
-            cached = self._lookup_semantic_cache(user_query)
-        if cached is not None:
-            latency_ms = (time.perf_counter() - t0) * 1000
-            self._audit_log(
-                cached,
-                session_id=cfg["session_id"],
-                user_id=cfg["user_id"],
-                latency_ms=latency_ms,
-                timestamp=ts,
-            )
-            return self._format_output(cached, cfg["output_format"])
-
-        # ── Live LLM call ─────────────────────────────────────────────────
-        if self._safe_mode:
-            try:
-                result = self._execute(user_query, cfg)
-            except Exception as exc:  # noqa: BLE001
-                result = ClassifierResult(
-                    user_query=user_query,
-                    options_provided=cfg["options"],
-                    error=str(exc),
-                )
-        else:
-            result = self._execute(user_query, cfg)
-
-        latency_ms = (time.perf_counter() - t0) * 1000
-        if not result.error:
-            self._store_exact_cache(user_query, cfg, result)
-            self._store_semantic_cache(user_query, result)
-        self._audit_log(
-            result,
-            session_id=cfg["session_id"],
-            user_id=cfg["user_id"],
-            latency_ms=latency_ms,
-            timestamp=ts,
-        )
-        return self._format_output(result, cfg["output_format"])
+        return drive(self._run_steps(user_query, cfg, "chat"))
 
     def batch_run(
         self,
@@ -1047,49 +1021,7 @@ class ListClassifierPipeline:
             session_id=session_id,
             user_id=user_id,
         )
-        ts = _utc_now()
-        t0 = time.perf_counter()
-
-        # ── Cache lookup (bypasses LLM + rate limit on hit) ──────────────
-        cached = self._lookup_exact_cache(user_query, cfg)
-        if cached is None:
-            cached = self._lookup_semantic_cache(user_query)
-        if cached is not None:
-            latency_ms = (time.perf_counter() - t0) * 1000
-            self._audit_log(
-                cached,
-                session_id=cfg["session_id"],
-                user_id=cfg["user_id"],
-                latency_ms=latency_ms,
-                timestamp=ts,
-            )
-            return self._format_output(cached, cfg["output_format"])
-
-        # ── Live LLM call ─────────────────────────────────────────────────
-        if self._safe_mode:
-            try:
-                result = await self._aexecute(user_query, cfg)
-            except Exception as exc:  # noqa: BLE001
-                result = ClassifierResult(
-                    user_query=user_query,
-                    options_provided=cfg["options"],
-                    error=str(exc),
-                )
-        else:
-            result = await self._aexecute(user_query, cfg)
-
-        latency_ms = (time.perf_counter() - t0) * 1000
-        if not result.error:
-            self._store_exact_cache(user_query, cfg, result)
-            self._store_semantic_cache(user_query, result)
-        self._audit_log(
-            result,
-            session_id=cfg["session_id"],
-            user_id=cfg["user_id"],
-            latency_ms=latency_ms,
-            timestamp=ts,
-        )
-        return self._format_output(result, cfg["output_format"])
+        return await adrive(self._run_steps(user_query, cfg, "achat"))
 
     async def abatch_run(
         self,
@@ -1148,113 +1080,53 @@ class ListClassifierPipeline:
     # Core sync execution
     # ------------------------------------------------------------------
 
-    def _execute(self, user_query: str, cfg: dict[str, Any]) -> ClassifierResult:
-        options: list[str] = cfg["options"]
-        options_enum = _build_options_enum(options)
+    def _run_steps(
+        self, user_query: str, cfg: dict[str, Any], chat: str
+    ) -> Steps[ClassifierResult | str | dict[str, Any]]:
+        """Body of :meth:`run` and :meth:`arun`; *chat* names the kit method to call."""
+        timestamp = _utc_now()
+        start = time.perf_counter()
 
-        self._check_rate_limit(cfg["user_id"])
-        memory_ctx = self._get_memory_context(cfg["session_id"])
-
-        usage = ClassifierUsage()
-        prior_response = ""
-        last_error = ""
-        selected: list[str] = []
-        confidences: list[float] | None = None
-        all_scores: dict[str, float] | None = None
-        reasoning: str | None = None
-        fuzzy_corrected = False
-
-        for attempt in range(self._max_retries + 1):
-            message = _build_classifier_message(
-                user_query=user_query,
-                options=options,
-                selection_mode=cfg["selection_mode"],
-                include_confidence=self._include_confidence,
-                include_reasoning=self._include_reasoning,
-                score_all=self._score_all,
-                option_descriptions=self._option_descriptions,
-                memory_ctx=memory_ctx,
-                prior_response=prior_response if attempt > 0 else "",
-                error_msg=last_error if attempt > 0 else "",
-            )
-
-            start = time.perf_counter()
-            chat_config = ChatConfig(
-                user_message=message,
-                prompt=self._prompt,
-                temperature=cfg["temperature"],
-                max_tokens=cfg["max_tokens"],
-            )
-            response = self._kit.chat(chat_config)
-            latency_ms = (time.perf_counter() - start) * 1000
-
-            resp_usage: dict[str, int] = response.usage or {}
-            usage.input_tokens += resp_usage.get("prompt_tokens", 0)
-            usage.output_tokens += resp_usage.get("completion_tokens", 0)
-            if attempt > 0:
-                usage.retry_count += 1
-
-            content = response.content or ""
-            self._record_span("classify", latency_ms, resp_usage)
-
-            try:
-                selected, confidences, all_scores, reasoning, fuzzy_corrected = (
-                    _parse_and_validate(
-                        content,
-                        options,
-                        options_enum,
-                        cfg["selection_mode"],
-                        self._include_confidence,
-                        self._include_reasoning,
-                        self._score_all,
-                        self._case_sensitive,
-                        cfg["confidence_threshold"],
-                        self._fuzzy_fallback,
-                    )
-                )
-                break
-            except ValueError as exc:
-                last_error = str(exc)
-                prior_response = content
-                if attempt >= self._max_retries:
-                    raise
-
-        self._save_memory(cfg["session_id"], user_query, ", ".join(selected))
-        self._emit_metrics(usage)
-
-        return ClassifierResult(
-            user_query=user_query,
-            options_provided=options,
-            selected=selected,
-            confidences=confidences,
-            all_scores=all_scores,
-            reasoning=reasoning,
-            fuzzy_corrected=fuzzy_corrected,
-            uncertain=bool(self._uncertain_label and self._uncertain_label in selected),
-            usage=usage,
+        # A cache hit skips both the model call and the rate limit.
+        result = self._lookup_exact_cache(user_query, cfg) or self._lookup_semantic_cache(
+            user_query
         )
+        if result is None:
+            try:
+                result = yield from self._classify_steps(user_query, cfg, chat)
+            except Exception as exc:  # safe mode: returned in the result, otherwise re-raised
+                if not self._safe_mode:
+                    raise
+                result = ClassifierResult(
+                    user_query=user_query, options_provided=cfg["options"], error=str(exc)
+                )
+            if not result.error:
+                self._store_exact_cache(user_query, cfg, result)
+                self._store_semantic_cache(user_query, result)
+        self._audit_log(
+            result,
+            session_id=cfg["session_id"],
+            user_id=cfg["user_id"],
+            latency_ms=(time.perf_counter() - start) * 1000,
+            timestamp=timestamp,
+        )
+        return self._format_output(result, cfg["output_format"])
 
-    # ------------------------------------------------------------------
-    # Core async execution
-    # ------------------------------------------------------------------
-
-    async def _aexecute(self, user_query: str, cfg: dict[str, Any]) -> ClassifierResult:
+    def _classify_steps(
+        self, user_query: str, cfg: dict[str, Any], chat: str
+    ) -> Steps[ClassifierResult]:
+        """Ask the model, validate its choice, and ask again while the choice is invalid."""
         options: list[str] = cfg["options"]
         options_enum = _build_options_enum(options)
 
-        self._check_rate_limit(cfg["user_id"])
+        check_rate_limit(
+            self._rate_limiter, cfg["user_id"], 500, ClassifierRateLimitExceededError, logger
+        )
         memory_ctx = self._get_memory_context(cfg["session_id"])
-
         usage = ClassifierUsage()
-        prior_response = ""
-        last_error = ""
-        selected: list[str] = []
-        confidences: list[float] | None = None
-        all_scores: dict[str, float] | None = None
-        reasoning: str | None = None
-        fuzzy_corrected = False
+        prior_response = last_error = ""
 
-        for attempt in range(self._max_retries + 1):
+        while True:
             message = _build_classifier_message(
                 user_query=user_query,
                 options=options,
@@ -1264,29 +1136,24 @@ class ListClassifierPipeline:
                 score_all=self._score_all,
                 option_descriptions=self._option_descriptions,
                 memory_ctx=memory_ctx,
-                prior_response=prior_response if attempt > 0 else "",
-                error_msg=last_error if attempt > 0 else "",
+                prior_response=prior_response,
+                error_msg=last_error,
             )
-
             start = time.perf_counter()
-            chat_config = ChatConfig(
-                user_message=message,
-                prompt=self._prompt,
-                temperature=cfg["temperature"],
-                max_tokens=cfg["max_tokens"],
+            response = yield getattr(self._kit, chat)(
+                ChatConfig(
+                    user_message=message,
+                    prompt=self._prompt,
+                    temperature=cfg["temperature"],
+                    max_tokens=cfg["max_tokens"],
+                )
             )
-            response = await self._kit.achat(chat_config)
-            latency_ms = (time.perf_counter() - start) * 1000
-
             resp_usage: dict[str, int] = response.usage or {}
             usage.input_tokens += resp_usage.get("prompt_tokens", 0)
             usage.output_tokens += resp_usage.get("completion_tokens", 0)
-            if attempt > 0:
-                usage.retry_count += 1
+            self._record_span("classify", (time.perf_counter() - start) * 1000, resp_usage)
 
             content = response.content or ""
-            self._record_span("classify", latency_ms, resp_usage)
-
             try:
                 selected, confidences, all_scores, reasoning, fuzzy_corrected = (
                     _parse_and_validate(
@@ -1304,14 +1171,19 @@ class ListClassifierPipeline:
                 )
                 break
             except ValueError as exc:
-                last_error = str(exc)
-                prior_response = content
-                if attempt >= self._max_retries:
+                if usage.retry_count >= self._max_retries:
                     raise
+                last_error, prior_response = str(exc), content
+                usage.retry_count += 1
 
         self._save_memory(cfg["session_id"], user_query, ", ".join(selected))
-        self._emit_metrics(usage)
-
+        self._record_request(
+            self._NAME,
+            "pipeline",
+            0.0,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+        )
         return ClassifierResult(
             user_query=user_query,
             options_provided=options,
@@ -1397,11 +1269,8 @@ class ListClassifierPipeline:
     # Pipeline-level caching
     # ------------------------------------------------------------------
 
-    def _lookup_exact_cache(self, user_query: str, cfg: dict[str, Any]) -> ClassifierResult | None:
-        """Return a cached :class:`ClassifierResult` on an exact hit, else ``None``."""
-        if self._exact_cache is None:
-            return None
-        key = _exact_cache_key(
+    def _cache_key(self, user_query: str, cfg: dict[str, Any]) -> tuple[str, str, str, float, int]:
+        return _exact_cache_key(
             user_query,
             cfg["options"],
             cfg["selection_mode"],
@@ -1412,62 +1281,41 @@ class ListClassifierPipeline:
             cfg["max_tokens"],
             cfg["confidence_threshold"],
         )
-        try:
-            cached = self._exact_cache.get(*key)
-        except Exception:  # noqa: BLE001
+
+    @staticmethod
+    def _lookup(cache: Any, key: tuple[Any, ...], kind: str) -> ClassifierResult | None:
+        """Read *key* from *cache*; a broken cache counts as a miss."""
+        if cache is None:
             return None
-        if cached is None:
-            return None
-        result = _llm_response_to_result(cached)
-        if result is not None:
-            result = result.model_copy(update={"cache_hit": "exact"})
-        return result
+        cached = None
+        with best_effort(f"Classifier {kind}-cache read", logger):
+            cached = cache.get(*key)
+        result = None if cached is None else _llm_response_to_result(cached)
+        return result and result.model_copy(update={"cache_hit": kind})
+
+    def _lookup_exact_cache(self, user_query: str, cfg: dict[str, Any]) -> ClassifierResult | None:
+        """Return a cached :class:`ClassifierResult` on an exact hit, else ``None``."""
+        return self._lookup(self._exact_cache, self._cache_key(user_query, cfg), "exact")
 
     def _store_exact_cache(
         self, user_query: str, cfg: dict[str, Any], result: ClassifierResult
     ) -> None:
         """Store *result* in the exact cache (non-fatal on error)."""
-        if self._exact_cache is None:
-            return
-        key = _exact_cache_key(
-            user_query,
-            cfg["options"],
-            cfg["selection_mode"],
-            self._include_confidence,
-            self._include_reasoning,
-            self._score_all,
-            cfg["temperature"],
-            cfg["max_tokens"],
-            cfg["confidence_threshold"],
-        )
-        try:
-            self._exact_cache.put(*key, _result_to_llm_response(result))
-        except Exception as exc:  # noqa: BLE001 - cache is optional
-            logger.warning("Classifier exact-cache write failed: %s", exc)
+        if self._exact_cache is not None:
+            with best_effort("Classifier exact-cache write", logger):
+                self._exact_cache.put(
+                    *self._cache_key(user_query, cfg), _result_to_llm_response(result)
+                )
 
     def _lookup_semantic_cache(self, user_query: str) -> ClassifierResult | None:
         """Return a cached :class:`ClassifierResult` on a semantic hit, else ``None``."""
-        if self._semantic_cache is None:
-            return None
-        try:
-            cached = self._semantic_cache.get(user_query)
-        except Exception:  # noqa: BLE001
-            return None
-        if cached is None:
-            return None
-        result = _llm_response_to_result(cached)
-        if result is not None:
-            result = result.model_copy(update={"cache_hit": "semantic"})
-        return result
+        return self._lookup(self._semantic_cache, (user_query,), "semantic")
 
     def _store_semantic_cache(self, user_query: str, result: ClassifierResult) -> None:
         """Store *result* in the semantic cache (non-fatal on error)."""
-        if self._semantic_cache is None:
-            return
-        try:
-            self._semantic_cache.put(user_query, _result_to_llm_response(result))
-        except Exception as exc:  # noqa: BLE001 - cache is optional
-            logger.warning("Classifier semantic-cache write failed: %s", exc)
+        if self._semantic_cache is not None:
+            with best_effort("Classifier semantic-cache write", logger):
+                self._semantic_cache.put(user_query, _result_to_llm_response(result))
 
     # ------------------------------------------------------------------
     # Audit logging
@@ -1485,7 +1333,7 @@ class ListClassifierPipeline:
         """Emit an :class:`AuditEntry` to the configured ``audit_logger`` (non-fatal)."""
         if self._audit_logger is None:
             return
-        try:
+        with best_effort("Classifier audit log write", logger):
             entry = result.to_audit_entry(
                 timestamp=timestamp,
                 user_id=user_id,
@@ -1493,96 +1341,6 @@ class ListClassifierPipeline:
                 latency_ms=latency_ms,
             )
             self._audit_logger.log(entry)
-        except Exception as exc:  # best-effort: logged with traceback, never fatal
-            logger.warning("Classifier audit log write failed: %s", exc, exc_info=True)
-
-    # ------------------------------------------------------------------
-    # Rate limiting
-    # ------------------------------------------------------------------
-
-    def _check_rate_limit(self, user_id: str | None) -> None:
-        if self._rate_limiter is None or not user_id:
-            return
-        try:
-            allowed: bool = self._rate_limiter.check_and_consume(user_id, 500)
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            raise ClassifierRateLimitExceededError(
-                f"Rate limiter error for user '{user_id}': {exc}"
-            ) from exc
-        if not allowed:
-            try:
-                remaining = self._rate_limiter.get_remaining(user_id)
-            except Exception:  # noqa: BLE001
-                remaining = 0
-            raise ClassifierRateLimitExceededError(
-                f"Rate limit exceeded for user '{user_id}'. Remaining quota: {remaining} tokens."
-            )
-
-    # ------------------------------------------------------------------
-    # Memory helpers
-    # ------------------------------------------------------------------
-
-    def _get_memory_context(self, session_id: str | None) -> str:
-        if self._memory is None or not session_id:
-            return ""
-        try:
-            history: list[dict[str, Any]] = self._memory.get_history(session_id)
-        except Exception:  # noqa: BLE001
-            return ""
-        if not history:
-            return ""
-        parts = ["Prior conversation context:"]
-        for turn in history[-6:]:
-            role = str(turn.get("role", "unknown")).upper()
-            content_snippet = str(turn.get("content", ""))[:300]
-            parts.append(f"  {role}: {content_snippet}")
-        return "\n".join(parts) + "\n\n"
-
-    def _save_memory(self, session_id: str | None, user_query: str, answer: str) -> None:
-        if self._memory is None or not session_id:
-            return
-        try:
-            self._memory.append(session_id, "user", user_query)
-            if answer:
-                self._memory.append(session_id, "assistant", answer)
-        except Exception as exc:  # noqa: BLE001 - memory is optional
-            logger.warning("Classifier memory write failed for session %r: %s", session_id, exc)
-
-    # ------------------------------------------------------------------
-    # Telemetry
-    # ------------------------------------------------------------------
-
-    def _record_span(self, operation: str, latency_ms: float, usage: dict[str, int]) -> None:
-        if self._tracer is not None:
-            self._tracer.record_chat_span(
-                provider="pipeline",
-                model=f"list_classifier.{operation}",
-                latency_ms=latency_ms,
-                input_tokens=usage.get("prompt_tokens", 0),
-                output_tokens=usage.get("completion_tokens", 0),
-            )
-        if self._metrics is not None:
-            self._metrics.record_request(
-                provider="pipeline",
-                model=f"list_classifier.{operation}",
-                operation="chat",
-                status="ok",
-                latency_s=latency_ms / 1000,
-                input_tokens=usage.get("prompt_tokens", 0),
-                output_tokens=usage.get("completion_tokens", 0),
-            )
-
-    def _emit_metrics(self, usage: ClassifierUsage) -> None:
-        if self._metrics is not None:
-            self._metrics.record_request(
-                provider="pipeline",
-                model="list_classifier",
-                operation="pipeline",
-                status="ok",
-                latency_s=0.0,
-                input_tokens=usage.input_tokens,
-                output_tokens=usage.output_tokens,
-            )
 
 
 # ---------------------------------------------------------------------------

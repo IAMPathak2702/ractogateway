@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from calendar import monthrange
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 
@@ -228,6 +230,98 @@ def evaluate_boolean_query(text: str, query: str) -> bool:
     return parser.parse(text)
 
 
+#: quarter -> (years before the fiscal year's name, first month, last month)
+_FISCAL_QUARTERS = {1: (1, 4, 6), 2: (1, 7, 9), 3: (1, 10, 12), 4: (0, 1, 3)}
+
+
+def _fiscal_quarter(match: re.Match[str], _now: datetime) -> DateRange:
+    """Indian fiscal years start in April: Q4 falls in the year the FY is named after."""
+    quarter, fy = int(match.group(1)), int(match.group(2))
+    years_before, first, last = _FISCAL_QUARTERS[quarter]
+    year = fy - years_before
+    return _date_range(
+        f"Q{quarter} FY{fy}",
+        date(year, first, 1),
+        date(year, last, monthrange(year, last)[1]),
+    )
+
+
+def _week_before_diwali(match: re.Match[str], now: datetime) -> DateRange | None:
+    year = _extract_year(match.string, now.year)
+    diwali = _HOLIDAYS["diwali"].get(year)
+    if diwali is None:
+        return None
+    return _date_range(
+        f"week before Diwali {year}", diwali - timedelta(days=13), diwali - timedelta(days=7)
+    )
+
+
+def _last_diwali(_match: re.Match[str], now: datetime) -> DateRange | None:
+    year = now.year
+    diwali = _HOLIDAYS["diwali"].get(year)
+    if diwali is not None and datetime.combine(diwali, time.max, tzinfo=timezone.utc) > now:
+        year -= 1
+        diwali = _HOLIDAYS["diwali"].get(year)
+    return None if diwali is None else _date_range(f"Diwali {year}", diwali, diwali)
+
+
+def _after_holi(match: re.Match[str], now: datetime) -> DateRange | None:
+    year = _extract_year(match.string, now.year)
+    holi = _HOLIDAYS["holi"].get(year)
+    if holi is None:
+        return None
+    return _date_range(
+        f"after Holi before FY end {year}", holi + timedelta(days=1), date(year, 3, 31)
+    )
+
+
+def _before_budget(match: re.Match[str], now: datetime) -> DateRange:
+    year = _extract_year(match.string, now.year)
+    return _date_range(f"before budget {year}", date(year, 1, 1), date(year, 1, 31))
+
+
+def _gst_filing_week(_match: re.Match[str], now: datetime) -> DateRange:
+    return _date_range(
+        "GST filing week", date(now.year, now.month, 18), date(now.year, now.month, 21)
+    )
+
+
+def _year_end_rush(_match: re.Match[str], now: datetime) -> DateRange:
+    return _date_range(f"year end rush {now.year}", date(now.year, 3, 15), date(now.year, 3, 31))
+
+
+def _week(match: re.Match[str], now: datetime) -> DateRange:
+    weeks_ago = 1 if match.group(1) == "last" else 0
+    monday = now.date() - timedelta(days=now.weekday() + 7 * weeks_ago)
+    return _date_range(f"{match.group(1)} week", monday, monday + timedelta(days=6))
+
+
+def _month(match: re.Match[str], now: datetime) -> DateRange:
+    first = now.date().replace(day=1)
+    if match.group(1) == "last":
+        first = (first - timedelta(days=1)).replace(day=1)
+    last_day = monthrange(first.year, first.month)[1]
+    return _date_range(f"{match.group(1)} month", first, first.replace(day=last_day))
+
+
+_DateResolver = Callable[["re.Match[str]", datetime], "DateRange | None"]
+
+#: The first pattern found in the (lower-case) text decides.
+_DATE_RULES: tuple[tuple[re.Pattern[str], _DateResolver], ...] = (
+    (re.compile(r"\bq([1-4])\s*fy\s*(\d{4})\b"), _fiscal_quarter),
+    (re.compile(r"week before diwali"), _week_before_diwali),
+    (re.compile(r"last diwali"), _last_diwali),
+    (re.compile(r"^(?=.*after holi)(?=.*financial year end)", re.DOTALL), _after_holi),
+    (re.compile(r"before budget"), _before_budget),
+    (re.compile(r"gst filing week"), _gst_filing_week),
+    (re.compile(r"year end rush"), _year_end_rush),
+    (re.compile(r"\b(last)\s+week\b"), _week),
+    (re.compile(r"\b(this)\s+week\b"), _week),
+    (re.compile(r"\b(last)\s+month\b"), _month),
+    (re.compile(r"\b(this)\s+month\b"), _month),
+)
+
+
 class IndianCalendar:
     """Resolve a few common Indian date references into concrete ranges."""
 
@@ -237,125 +331,12 @@ class IndianCalendar:
     def resolve(self, reference: str, *, now: datetime | None = None) -> DateRange | None:
         """Resolve a natural-language Indian business date expression."""
         current = now or datetime.now(tz=timezone.utc)
-        lowered = reference.casefold().strip()
-        resolved: DateRange | None = None
-
-        fy_match = re.search(r"\bq([1-4])\s*fy\s*(\d{4})\b", lowered)
-        if fy_match is not None:
-            quarter = int(fy_match.group(1))
-            fiscal_year_end = int(fy_match.group(2))
-            fiscal_year_start = fiscal_year_end - 1
-            quarter_starts = {
-                1: date(fiscal_year_start, 4, 1),
-                2: date(fiscal_year_start, 7, 1),
-                3: date(fiscal_year_start, 10, 1),
-                4: date(fiscal_year_end, 1, 1),
-            }
-            quarter_ends = {
-                1: date(fiscal_year_start, 6, 30),
-                2: date(fiscal_year_start, 9, 30),
-                3: date(fiscal_year_start, 12, 31),
-                4: date(fiscal_year_end, 3, 31),
-            }
-            resolved = _date_range(
-                f"Q{quarter} FY{fiscal_year_end}",
-                quarter_starts[quarter],
-                quarter_ends[quarter],
-            )
-        elif "week before diwali" in lowered:
-            year = _extract_year(lowered, current.year)
-            diwali = _HOLIDAYS["diwali"].get(year)
-            if diwali is None:
-                return None
-            resolved = _date_range(
-                f"week before Diwali {year}",
-                diwali - timedelta(days=13),
-                diwali - timedelta(days=7),
-            )
-        elif "last diwali" in lowered:
-            year = current.year
-            diwali = _HOLIDAYS["diwali"].get(year)
-            if (
-                diwali is not None
-                and datetime.combine(
-                    diwali,
-                    time.max,
-                    tzinfo=timezone.utc,
-                )
-                > current
-            ):
-                year -= 1
-            diwali = _HOLIDAYS["diwali"].get(year)
-            if diwali is None:
-                return None
-            resolved = _date_range(f"Diwali {year}", diwali, diwali)
-        elif "after holi" in lowered and "financial year end" in lowered:
-            year = _extract_year(lowered, current.year)
-            holi = _HOLIDAYS["holi"].get(year)
-            if holi is None:
-                return None
-            resolved = _date_range(
-                f"after Holi before FY end {year}",
-                holi + timedelta(days=1),
-                date(year, 3, 31),
-            )
-        elif "before budget" in lowered:
-            year = _extract_year(lowered, current.year)
-            resolved = _date_range(
-                f"before budget {year}",
-                date(year, 1, 1),
-                date(year, 1, 31),
-            )
-        elif "gst filing week" in lowered:
-            start = date(current.year, current.month, 18)
-            end = date(current.year, current.month, 21)
-            resolved = _date_range("GST filing week", start, end)
-        elif "year end rush" in lowered:
-            resolved = _date_range(
-                f"year end rush {current.year}",
-                date(current.year, 3, 15),
-                date(current.year, 3, 31),
-            )
-        elif re.search(r"\blast\s+week\b", lowered):
-            start_of_week = date(current.year, current.month, current.day) - timedelta(
-                days=current.weekday() + 7
-            )
-            resolved = _date_range(
-                "last week",
-                start_of_week,
-                start_of_week + timedelta(days=6),
-            )
-        elif re.search(r"\bthis\s+week\b", lowered):
-            start_of_week = date(current.year, current.month, current.day) - timedelta(
-                days=current.weekday()
-            )
-            resolved = _date_range(
-                "this week",
-                start_of_week,
-                start_of_week + timedelta(days=6),
-            )
-        elif re.search(r"\blast\s+month\b", lowered):
-            month = current.month - 1 if current.month > 1 else 12
-            year = current.year if current.month > 1 else current.year - 1
-            import calendar
-
-            last_day = calendar.monthrange(year, month)[1]
-            resolved = _date_range(
-                "last month",
-                date(year, month, 1),
-                date(year, month, last_day),
-            )
-        elif re.search(r"\bthis\s+month\b", lowered):
-            import calendar
-
-            last_day = calendar.monthrange(current.year, current.month)[1]
-            resolved = _date_range(
-                "this month",
-                date(current.year, current.month, 1),
-                date(current.year, current.month, last_day),
-            )
-
-        return resolved
+        text = reference.casefold().strip()
+        for pattern, resolver in _DATE_RULES:
+            match = pattern.search(text)
+            if match is not None:
+                return resolver(match, current)
+        return None
 
 
 def _extract_year(text: str, fallback: int) -> int:

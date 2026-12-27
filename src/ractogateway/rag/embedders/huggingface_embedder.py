@@ -8,15 +8,13 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from ractogateway.rag.embedders._api import ApiEmbedder
 from ractogateway.rag.embedders._utils import (
-    batched,
     mean_pool,
-    postprocess,
     require_module,
     resolve_prefixes,
     to_float_list,
 )
-from ractogateway.rag.embedders.base import BaseEmbedder
 
 
 def _require_hf_hub() -> Any:
@@ -62,7 +60,7 @@ def _pool_output(raw: Any, n_inputs: int) -> list[list[float]]:
     raise ValueError(f"Unexpected feature_extraction output shape (depth={depth}).")
 
 
-class HuggingFaceInferenceEmbedder(BaseEmbedder):
+class HuggingFaceInferenceEmbedder(ApiEmbedder):
     """Embed texts via ``huggingface_hub.InferenceClient.feature_extraction``.
 
     Works with the HF serverless Inference API / Inference Providers,
@@ -95,6 +93,8 @@ class HuggingFaceInferenceEmbedder(BaseEmbedder):
         Ask the server to truncate over-long inputs.
     """
 
+    _DIMS = _KNOWN_DIMS
+
     def __init__(
         self,
         model: str = "BAAI/bge-m3",
@@ -117,22 +117,11 @@ class HuggingFaceInferenceEmbedder(BaseEmbedder):
         self._batch_size = batch_size
         self._normalize = normalize
         self._dimensions = dimensions
-        self._query_prefix, self._document_prefix = resolve_prefixes(
+        self._query_mode, self._document_mode = resolve_prefixes(
             model, query_prefix, document_prefix
         )
         self._timeout = timeout
         self._truncate = truncate
-
-    @property
-    def model(self) -> str:
-        """The model id this embedder was configured with."""
-        return self._model
-
-    @property
-    def dimension(self) -> int:
-        if self._dimensions is not None:
-            return self._dimensions
-        return _KNOWN_DIMS.get(self._model, -1)
 
     def _client_kwargs(self) -> dict[str, Any]:
         kw: dict[str, Any] = {}
@@ -154,37 +143,15 @@ class HuggingFaceInferenceEmbedder(BaseEmbedder):
             kw["truncate"] = self._truncate
         return kw
 
-    def _finish(self, vectors: list[list[float]]) -> list[list[float]]:
-        return postprocess(vectors, dimensions=self._dimensions, normalize=self._normalize)
-
-    def _run(self, texts: list[str], prefix: str) -> list[list[float]]:
+    def _connect(self, *, async_: bool) -> Any:
         hf = _require_hf_hub()
-        client = hf.InferenceClient(**self._client_kwargs())
-        out: list[list[float]] = []
-        for batch in batched([prefix + t for t in texts], self._batch_size):
-            payload: Any = batch[0] if len(batch) == 1 else batch
-            raw = client.feature_extraction(payload, **self._call_kwargs())
-            out.extend(_pool_output(raw, len(batch)))
-        return self._finish(out)
+        cls = hf.AsyncInferenceClient if async_ else hf.InferenceClient
+        return cls(**self._client_kwargs())
 
-    async def _arun(self, texts: list[str], prefix: str) -> list[list[float]]:
-        hf = _require_hf_hub()
-        client = hf.AsyncInferenceClient(**self._client_kwargs())
-        out: list[list[float]] = []
-        for batch in batched([prefix + t for t in texts], self._batch_size):
-            payload: Any = batch[0] if len(batch) == 1 else batch
-            raw = await client.feature_extraction(payload, **self._call_kwargs())
-            out.extend(_pool_output(raw, len(batch)))
-        return self._finish(out)
+    def _request(self, client: Any, batch: list[str], mode: Any) -> Any:
+        texts = [mode + text for text in batch]
+        payload: Any = texts[0] if len(texts) == 1 else texts
+        return client.feature_extraction(payload, **self._call_kwargs())
 
-    def embed(self, texts: list[str]) -> list[list[float]]:
-        return self._run(texts, self._document_prefix)
-
-    async def aembed(self, texts: list[str]) -> list[list[float]]:
-        return await self._arun(texts, self._document_prefix)
-
-    def embed_query(self, text: str) -> list[float]:
-        return self._run([text], self._query_prefix)[0]
-
-    async def aembed_query(self, text: str) -> list[float]:
-        return (await self._arun([text], self._query_prefix))[0]
+    def _vectors(self, response: Any, count: int) -> list[list[float]]:
+        return _pool_output(response, count)

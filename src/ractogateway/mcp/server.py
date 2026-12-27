@@ -42,41 +42,31 @@ Claude Desktop ``claude_desktop_config.json``::
 from __future__ import annotations
 
 import asyncio
-import base64
-import contextlib
-import hmac
 import inspect
-import ipaddress
 import os
-import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
+import sys
+from collections.abc import Callable, Mapping
 from typing import Any, Literal
-from urllib.parse import unquote
 
-from ractogateway._models.chat import Message
-from ractogateway.mcp._compat import protected_stdio, protocol_error, sdk_is_v2
+from ractogateway.mcp._compat import protected_stdio, sdk_is_v2
+from ractogateway.mcp._content import Resource, content_handlers, uri_pattern
+from ractogateway.mcp._http import (
+    HTTPTransport,
+    MCPHTTPGuard,
+    TokenVerifier,
+    is_loopback_host,
+    sse_app,
+    streamable_http_app,
+)
 from ractogateway.mcp._models import MCPToolResult
 from ractogateway.mcp._runtime import (
-    USER_SCOPE_KEY,
-    HandlerError,
     MCPServerSettings,
     ServerRuntime,
     as_tool_result,
     bind_context,
     invoke,
-    result_text,
 )
 from ractogateway.tools.registry import ToolRegistry, ToolSchema
-
-#: Verifies a bearer token; returns the user id, or ``None`` to reject it.
-TokenVerifier = Callable[[str], "str | Awaitable[str | None] | None"]
-
-_RESOURCE_NOT_FOUND = -32002
-_INVALID_PARAMS = -32602
-_INTERNAL_ERROR = -32603
-
-HTTPTransport = Literal["sse", "streamable-http"]
 
 # ---------------------------------------------------------------------------
 # Lazy provider imports
@@ -128,126 +118,6 @@ async def _dispatch(registry: ToolRegistry, name: str, arguments: dict[str, Any]
     """Run one tool call without a client; every failure becomes an ``is_error`` result."""
     settings = MCPServerSettings()
     return await as_tool_result(invoke(registry, name, arguments, settings), settings)
-
-
-# ---------------------------------------------------------------------------
-# Resources and prompts
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class _Resource:
-    uri: str
-    name: str
-    description: str
-    mime_type: str
-    pattern: re.Pattern[str] | None  # None: a fixed URI, not a template
-
-    def match(self, uri: str) -> dict[str, str] | None:
-        """Template arguments for *uri*, or ``None`` when it does not match."""
-        if self.pattern is None:
-            return {} if uri == self.uri else None
-        found = self.pattern.fullmatch(uri)
-        if found is None:
-            return None
-        values = {k: unquote(v) for k, v in found.groupdict().items()}
-        # An encoded "../" must not reach code that builds paths from the value.
-        if any("/" in v or "\\" in v or v in (".", "..") for v in values.values()):
-            return None
-        return values
-
-
-def _uri_pattern(uri: str) -> re.Pattern[str] | None:
-    """Regex for a URI template such as ``users://{user_id}/profile``."""
-    parts = re.split(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", uri)
-    if len(parts) == 1:
-        return None
-    return re.compile(
-        "".join(
-            f"(?P<{part}>[^/?#]+)" if index % 2 else re.escape(part)
-            for index, part in enumerate(parts)
-        )
-    )
-
-
-def _prompt_messages(value: Any) -> list[tuple[str, str]]:
-    """Normalise a prompt function's return value to ``(role, text)`` pairs."""
-    items = value if isinstance(value, (list, tuple)) else [value]
-    messages: list[tuple[str, str]] = []
-    for item in items:
-        if isinstance(item, Mapping):
-            messages.append((str(item.get("role", "user")), result_text(item.get("content", ""))))
-        elif isinstance(item, Message):
-            messages.append((item.role.value, item.content))
-        else:
-            messages.append(("user", result_text(item)))
-    return messages
-
-
-# ---------------------------------------------------------------------------
-# HTTP apps
-# ---------------------------------------------------------------------------
-
-
-def _sse_app(mcp_server: Any) -> Any:
-    """Starlette app for the SSE transport (``/sse`` + ``/messages/``)."""
-    from mcp.server.sse import SseServerTransport
-    from starlette.applications import Starlette
-    from starlette.responses import Response
-    from starlette.routing import Mount, Route
-
-    sse = SseServerTransport("/messages/")
-
-    async def _handle_sse(request: Any) -> Any:
-        async with sse.connect_sse(request.scope, request.receive, request._send) as streams:
-            await mcp_server.run(
-                streams[0], streams[1], mcp_server.create_initialization_options()
-            )
-        # Starlette calls the return value; None would raise on every disconnect.
-        return Response()
-
-    return Starlette(
-        routes=[
-            Route("/sse", endpoint=_handle_sse),
-            Mount("/messages/", app=sse.handle_post_message),
-        ]
-    )
-
-
-def _streamable_http_app(mcp_server: Any, settings: MCPServerSettings) -> Any:
-    """Starlette app for the streamable-HTTP transport (``/mcp``)."""
-    from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-    from starlette.applications import Starlette
-    from starlette.routing import Route
-
-    # A new manager per lifespan: the SDK's cannot be started twice.
-    current: list[Any] = []
-
-    class _Endpoint:  # a class instance, so Starlette treats it as a raw ASGI app
-        async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-            if not current:
-                raise RuntimeError(
-                    "The MCP session manager is not running. Run this app's lifespan "
-                    "(see RactoMCPServer.get_asgi_app)."
-                )
-            await current[0].handle_request(scope, receive, send)
-
-    @contextlib.asynccontextmanager
-    async def _lifespan(_app: Any) -> AsyncIterator[None]:
-        manager = StreamableHTTPSessionManager(
-            mcp_server,
-            stateless=settings.stateless,
-            session_idle_timeout=None if settings.stateless else settings.session_ttl,
-            max_sessions=settings.max_sessions,
-        )
-        async with manager.run():
-            current.append(manager)
-            try:
-                yield
-            finally:
-                current.clear()
-
-    return Starlette(routes=[Route("/mcp", endpoint=_Endpoint())], lifespan=_lifespan)
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +189,7 @@ class RactoMCPServer:
         self._name = name
         self._settings = settings or MCPServerSettings()
         self._annotations: dict[str, dict[str, Any]] = {}
-        self._resources: dict[str, _Resource] = {}
+        self._resources: dict[str, Resource] = {}
         self._resource_registry = ToolRegistry()
         self._prompt_registry = ToolRegistry()
         self._description = description
@@ -450,7 +320,7 @@ class RactoMCPServer:
 
         def _register(fn: Callable[..., Any]) -> Callable[..., Any]:
             bound = bind_context(fn)
-            pattern = _uri_pattern(uri)
+            pattern = uri_pattern(uri)
             wanted = set(inspect.signature(bound).parameters)
             given = set(pattern.groupindex) if pattern else set()
             if wanted != given:
@@ -460,7 +330,7 @@ class RactoMCPServer:
                 )
             self._resource_registry.register(bound, name=uri, description=description)
             schema = self._resource_registry.tools[uri]
-            self._resources[uri] = _Resource(
+            self._resources[uri] = Resource(
                 uri=uri,
                 name=name or fn.__name__,
                 description=schema.description,
@@ -548,7 +418,7 @@ class RactoMCPServer:
             if not auth_tokens and token_verifier is None:
                 token = token or os.environ.get("RACTOGATEWAY_MCP_TOKEN") or None
             authenticated = bool(token or auth_tokens or token_verifier)
-            if not _is_loopback_host(host) and not authenticated and not allow_unauthenticated:
+            if not is_loopback_host(host) and not authenticated and not allow_unauthenticated:
                 raise ValueError(
                     f"Refusing to expose MCP tools on {host!r} without authentication. "
                     "Pass auth_token=... (or set RACTOGATEWAY_MCP_TOKEN), bind to "
@@ -614,9 +484,9 @@ class RactoMCPServer:
         _require_mcp_http_server()
         mcp_server = self._build_server(*_require_mcp_server(), transport=transport)
         if transport == "sse":
-            app = _sse_app(mcp_server)
+            app = sse_app(mcp_server)
         elif transport == "streamable-http":
-            app = _streamable_http_app(mcp_server, self._settings)
+            app = streamable_http_app(mcp_server, self._settings)
         else:
             raise ValueError(
                 f"Unknown transport {transport!r}. Choose 'sse' or 'streamable-http'."
@@ -645,11 +515,16 @@ class RactoMCPServer:
 
         async def _serve(*streams: Any) -> None:
             async with stdio_server(*streams) as (read_stream, write_stream):
-                await server.run(
-                    read_stream,
-                    write_stream,
-                    server.create_initialization_options(),
-                )
+                try:
+                    await server.run(
+                        read_stream,
+                        write_stream,
+                        server.create_initialization_options(),
+                    )
+                finally:
+                    # Text a tool printed must leave the buffer while stdout is still
+                    # diverted; SDK 2.x restores it without flushing.
+                    sys.stdout.flush()
 
         if sdk_is_v2():
             await _serve()
@@ -680,7 +555,7 @@ class RactoMCPServer:
             allowed_origins=allowed_origins,
             # A loopback server must only answer to loopback Host headers;
             # anything else is a DNS-rebinding attempt from a web page.
-            allowed_hosts=["127.0.0.1", "localhost", "::1"] if _is_loopback_host(host) else None,
+            allowed_hosts=["127.0.0.1", "localhost", "::1"] if is_loopback_host(host) else None,
         )
         uconfig = uvicorn.Config(guarded, host=host, port=port, log_level="info")
         userver = uvicorn.Server(uconfig)
@@ -726,7 +601,13 @@ class RactoMCPServer:
         registry._arg_models.update(self._registry._arg_models)
         annotations = {k: v for k, v in self._annotations.items() if v}
         runtime = ServerRuntime(self._settings, transport)
-        extra = self._content_handlers(runtime, mcp_types)
+        extra = content_handlers(
+            runtime,
+            mcp_types,
+            list(self._resources.values()),
+            self._resource_registry,
+            self._prompt_registry,
+        )
 
         def _tools() -> list[Any]:
             return [
@@ -793,107 +674,6 @@ class RactoMCPServer:
             server.request_handlers[request_type] = _legacy(handler)
         return server
 
-    def _content_handlers(self, runtime: ServerRuntime, mcp_types: Any) -> dict[str, Any]:
-        """``{method: async handler(raw_context, params)}`` for resources and prompts."""
-        resources = list(self._resources.values())
-        prompts = self._prompt_registry
-
-        async def _run(raw: Any, registry: ToolRegistry, name: str, args: dict[str, Any]) -> Any:
-            try:
-                return await runtime.invoke(runtime.context(raw), registry, name, args)
-            except HandlerError as exc:
-                raise protocol_error(_INTERNAL_ERROR, str(exc)) from exc
-
-        async def _list_resources(_raw: Any, _params: Any) -> Any:
-            return mcp_types.ListResourcesResult(
-                resources=[
-                    mcp_types.Resource(
-                        uri=r.uri, name=r.name, description=r.description, mimeType=r.mime_type
-                    )
-                    for r in resources
-                    if r.pattern is None
-                ]
-            )
-
-        async def _list_templates(_raw: Any, _params: Any) -> Any:
-            return mcp_types.ListResourceTemplatesResult(
-                resourceTemplates=[
-                    mcp_types.ResourceTemplate(
-                        uriTemplate=r.uri,
-                        name=r.name,
-                        description=r.description,
-                        mimeType=r.mime_type,
-                    )
-                    for r in resources
-                    if r.pattern is not None
-                ]
-            )
-
-        async def _read_resource(raw: Any, params: Any) -> Any:
-            uri = str(params.uri)
-            for r in resources:
-                args = r.match(uri)
-                if args is None:
-                    continue
-                value = await _run(raw, self._resource_registry, r.uri, args)
-                if isinstance(value, bytes):
-                    content = mcp_types.BlobResourceContents(
-                        uri=params.uri,
-                        mimeType=r.mime_type,
-                        blob=base64.b64encode(value).decode("ascii"),
-                    )
-                else:
-                    content = mcp_types.TextResourceContents(
-                        uri=params.uri, mimeType=r.mime_type, text=result_text(value)
-                    )
-                return mcp_types.ReadResourceResult(contents=[content])
-            raise protocol_error(_RESOURCE_NOT_FOUND, f"Resource not found: {uri}")
-
-        async def _list_prompts(_raw: Any, _params: Any) -> Any:
-            return mcp_types.ListPromptsResult(
-                prompts=[
-                    mcp_types.Prompt(
-                        name=s.name,
-                        description=s.description,
-                        arguments=[
-                            mcp_types.PromptArgument(
-                                name=p.name,
-                                description=p.description or None,
-                                required=p.required,
-                            )
-                            for p in s.parameters
-                        ],
-                    )
-                    for s in prompts.schemas
-                ]
-            )
-
-        async def _get_prompt(raw: Any, params: Any) -> Any:
-            schema = prompts.get_schema(params.name)
-            if schema is None:
-                raise protocol_error(_INVALID_PARAMS, f"Unknown prompt: {params.name}")
-            value = await _run(raw, prompts, params.name, dict(params.arguments or {}))
-            return mcp_types.GetPromptResult(
-                description=schema.description,
-                messages=[
-                    mcp_types.PromptMessage(
-                        role="assistant" if role == "assistant" else "user",
-                        content=mcp_types.TextContent(type="text", text=text),
-                    )
-                    for role, text in _prompt_messages(value)
-                ],
-            )
-
-        handlers: dict[str, Any] = {}
-        if resources:
-            handlers["list_resources"] = _list_resources
-            handlers["list_resource_templates"] = _list_templates
-            handlers["read_resource"] = _read_resource
-        if len(prompts):
-            handlers["list_prompts"] = _list_prompts
-            handlers["get_prompt"] = _get_prompt
-        return handlers
-
     # ------------------------------------------------------------------
     # Informational
     # ------------------------------------------------------------------
@@ -913,139 +693,3 @@ class RactoMCPServer:
 
     def __repr__(self) -> str:
         return f"RactoMCPServer(name={self._name!r}, tools={self.tool_names})"
-
-
-# ---------------------------------------------------------------------------
-# HTTP transport security
-# ---------------------------------------------------------------------------
-
-
-_HTTP_UNAUTHORIZED = 401
-_HTTP_FORBIDDEN = 403
-
-
-def _is_loopback_host(host: str) -> bool:
-    h = host.strip().strip("[]").lower()
-    if h == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(h).is_loopback
-    except ValueError:
-        return False
-
-
-def _host_without_port(value: str) -> str:
-    value = value.strip().lower()
-    if value.startswith("["):
-        return value[1 : value.find("]")] if "]" in value else value
-    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
-
-
-class MCPHTTPGuard:
-    """ASGI middleware: bearer-token auth + Host/Origin checks for MCP over HTTP.
-
-    * ``auth_token`` — requests must carry ``Authorization: Bearer <token>``
-      (compared in constant time).
-    * ``auth_tokens`` — ``{token: user}``, or ``token_verifier`` — a function from
-      token to user id. Both record the user for ``MCPContext.user``.
-    * ``health`` — answer ``GET /health`` before any other check.
-    * ``allowed_hosts`` — permitted ``Host`` header names (DNS-rebinding
-      protection for local servers). ``None`` disables the check.
-    * ``allowed_origins`` — permitted ``Origin`` values; requests with any
-      other Origin header are rejected. ``None`` means "no browser origins".
-    """
-
-    def __init__(
-        self,
-        app: Any,
-        *,
-        auth_token: str | None = None,
-        allowed_hosts: list[str] | None = None,
-        allowed_origins: list[str] | None = None,
-        auth_tokens: Mapping[str, str] | None = None,
-        token_verifier: TokenVerifier | None = None,
-        health: bool = False,
-    ) -> None:
-        self.app = app
-        self._tokens: list[tuple[bytes, str | None]] = []
-        if auth_token:
-            self._tokens.append((auth_token.encode(), None))
-        for token, user in (auth_tokens or {}).items():
-            if not token or not user:
-                raise ValueError("auth_tokens needs a non-empty token and user in every entry.")
-            self._tokens.append((token.encode(), user))
-        self._verifier = token_verifier
-        self._health = health
-        self._hosts = {h.strip("[]").lower() for h in allowed_hosts} if allowed_hosts else None
-        self._origins = {o.rstrip("/").lower() for o in allowed_origins or []}
-
-    async def _authenticate(self, header: str) -> tuple[bool, str | None]:
-        """Return ``(accepted, user)`` for an ``Authorization`` header."""
-        scheme, _, credential = header.partition(" ")
-        credential = credential.strip()
-        # The scheme name is case-insensitive (RFC 9110).
-        if scheme.lower() != "bearer" or not credential:
-            return False, None
-        supplied = credential.encode("latin-1")
-        accepted, user = False, None
-        for token, owner in self._tokens:  # no early exit: constant-time over all tokens
-            if hmac.compare_digest(supplied, token):
-                accepted, user = True, owner
-        if not accepted and self._verifier is not None:
-            verified = self._verifier(credential)
-            user = await verified if inspect.isawaitable(verified) else verified
-            accepted = bool(user)
-        return accepted, user
-
-    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope.get("type") not in ("http", "websocket"):
-            await self.app(scope, receive, send)
-            return
-        path = scope.get("path", "").removeprefix(scope.get("root_path", ""))
-        if self._health and scope.get("method") in ("GET", "HEAD") and path == "/health":
-            await _send_body(send, 200, b'{"status":"ok"}', b"application/json")
-            return
-        headers = {
-            k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])
-        }
-        host = _host_without_port(headers.get("host", ""))
-        if self._hosts is not None and host not in self._hosts:
-            await _deny(send, _HTTP_FORBIDDEN, "Host not allowed")
-            return
-        origin = headers.get("origin")
-        if origin is not None and origin.rstrip("/").lower() not in self._origins:
-            await _deny(send, _HTTP_FORBIDDEN, "Origin not allowed")
-            return
-        if self._tokens or self._verifier is not None:
-            accepted, user = await self._authenticate(headers.get("authorization", ""))
-            if not accepted:
-                await _deny(send, _HTTP_UNAUTHORIZED, "Unauthorized")
-                return
-            scope = {**scope, USER_SCOPE_KEY: user}
-        await self.app(scope, receive, send)
-
-
-async def _send_body(send: Any, status: int, body: bytes, content_type: bytes) -> None:
-    headers = [(b"content-type", content_type), (b"content-length", str(len(body)).encode())]
-    await send({"type": "http.response.start", "status": status, "headers": headers})
-    await send({"type": "http.response.body", "body": body})
-
-
-async def _deny(send: Any, status: int, message: str) -> None:
-    body = message.encode()
-    await send(
-        {
-            "type": "http.response.start",
-            "status": status,
-            "headers": [
-                (b"content-type", b"text/plain; charset=utf-8"),
-                (b"content-length", str(len(body)).encode()),
-                (
-                    (b"www-authenticate", b"Bearer")
-                    if status == _HTTP_UNAUTHORIZED
-                    else (b"x-deny", b"1")
-                ),
-            ],
-        }
-    )
-    await send({"type": "http.response.body", "body": body})

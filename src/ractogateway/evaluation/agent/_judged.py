@@ -497,42 +497,47 @@ class MultiAgentHandoff(JudgedMetric):
                 current = c.agent
         return out
 
-    def _plan(self, sample: GoldenSample) -> JudgePlan:
-        traj = trajectory_from_sample(sample)
-        start = self.start_agent or sample.metadata.get("start_agent")
-        hops = self.handoffs(traj, start)
-        path = [t for _, t in hops]
+    def _routing(self, path: list[str], reference: list[str]) -> float:
+        if self.routing_mode != "set":
+            ok, _ = match_trajectory(
+                [ToolCall(name=x) for x in path],
+                [ToolCall(name=x) for x in reference],
+                "strict",
+                CallMatcher("ignore"),
+            )
+            return float(ok)
+        common = sum((Counter(path) & Counter(reference)).values())
+        p = common / len(path) if path else float(not reference)
+        r = common / len(reference) if reference else float(not path)
+        return 2 * p * r / (p + r) if p + r else 0.0
+
+    def _components(
+        self, sample: GoldenSample, start: str | None, hops: list[tuple[str | None, str]]
+    ) -> dict[str, float]:
+        """Every deterministic check that applies to *sample*."""
+        path = [target for _, target in hops]
+        agents = [start, *path] if start else path
         comps: dict[str, float] = {}
         if self.allowed_graph:
-            bad = [
-                (a, b)
-                for a, b in hops
-                if a is not None and b not in self.allowed_graph.get(a, set())
-            ]
-            comps["allowed_graph"] = 0.0 if bad else 1.0
-        ref = sample.metadata.get("reference_handoffs")
-        if ref is not None:
-            ref_path = [str(x) for x in ref]
-            if self.routing_mode == "set":
-                common = sum((Counter(path) & Counter(ref_path)).values())
-                p = common / len(path) if path else float(not ref_path)
-                r = common / len(ref_path) if ref_path else float(not path)
-                comps["routing"] = 2 * p * r / (p + r) if p + r else 0.0
-            else:
-                ref_calls = [ToolCall(name=x) for x in ref_path]
-                ok, _ = match_trajectory(
-                    [ToolCall(name=x) for x in path], ref_calls, "strict", CallMatcher("ignore")
-                )
-                comps["routing"] = float(ok)
-        agents = [start, *path] if start else path
-        ping = any(agents[i] == agents[i + 2] for i in range(len(agents) - 2))
-        comps["no_ping_pong"] = 0.0 if ping else 1.0
+            allowed = all(a is None or b in self.allowed_graph.get(a, set()) for a, b in hops)
+            comps["allowed_graph"] = float(allowed)
+        reference = sample.metadata.get("reference_handoffs")
+        if reference is not None:
+            comps["routing"] = self._routing(path, [str(x) for x in reference])
+        ping_pong = any(a == b for a, b in zip(agents, agents[2:], strict=False))
+        comps["no_ping_pong"] = float(not ping_pong)
         if self.max_handoffs is not None:
             comps["budget"] = float(len(hops) <= self.max_handoffs)
         expected_final = sample.metadata.get("expected_final_agent")
         if expected_final is not None:
-            final_agent = agents[-1] if agents else None
-            comps["final_agent"] = float(final_agent == expected_final)
+            comps["final_agent"] = float(bool(agents) and agents[-1] == expected_final)
+        return comps
+
+    def _plan(self, sample: GoldenSample) -> JudgePlan:
+        traj = trajectory_from_sample(sample)
+        start = self.start_agent or sample.metadata.get("start_agent")
+        hops = self.handoffs(traj, start)
+        comps = self._components(sample, start, hops)
         if self.judge is not None and hops:
             data = yield JudgeCall(
                 LLMJudge.build_prompt(
@@ -546,9 +551,8 @@ class MultiAgentHandoff(JudgedMetric):
                 _scored(1.0),
             )
             comps["context"] = data["score"]
-        score = sum(comps.values()) / len(comps) if comps else None
         return self.result(
-            score,
+            sum(comps.values()) / len(comps),
             reason=", ".join(f"{k}={v:.2f}" for k, v in comps.items()),
             handoffs=hops,
             components=comps,

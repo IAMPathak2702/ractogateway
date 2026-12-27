@@ -104,6 +104,9 @@ with MCPSession(cfg) as session:
 await client.call_tool("charge", {"order": "A1"}, idempotency_key="charge-A1")
 ```
 
+Without a token the key is private to the client's network address, so clients behind the
+same NAT share keys. Use `auth_tokens` when keys must be separate.
+
 Failed calls are not remembered, so they can be retried. Results are kept in memory for
 `dedupe_ttl` seconds. For payments and similar actions, also enforce the key in your
 database, because server memory does not survive a restart.
@@ -118,9 +121,20 @@ server = RactoMCPServer("shop", settings=MCPServerSettings(
     max_concurrency=50,
     rate_limit_per_minute=120,   # per user, or per session when anonymous
     max_output_chars=20_000,
-    mask_errors=True,            # do not send exception text to clients
+    mask_errors=True,            # the default over HTTP; off for stdio
 ))
 ```
+
+- **Errors:** with `mask_errors`, clients get a general message and never the exception
+  text. The log records the exception type; set the logger to `DEBUG` for the details.
+- **Rate limit:** counts calls that run. A repeated request answered from memory is free.
+- **Concurrency:** Python cannot stop a running thread, so a sync tool that times out keeps
+  its slot until it returns. A call that finds no free slot within `tool_timeout` is told
+  the server is busy.
+- **Several processes:** sessions, limits and remembered results live in one process. With
+  more than one worker, use sticky routing.
+- **Behind a proxy:** limits for anonymous callers use the client address. Set
+  `FORWARDED_ALLOW_IPS` to your proxy's address, or every caller looks like the proxy.
 
 `GET /health` answers without a token. Each tool call is logged on
 `ractogateway.mcp.server` with tool, user, session, outcome and duration, never its
@@ -179,7 +193,7 @@ print(result.content)
 
 In `arun()` each tool call may take 30 seconds. Change it with
 `MCPAgent(kit, registry, tool_timeout=120)`, or `None` for no limit. In `run()`, set
-`MCPClientConfig(timeout=...)` to limit remote calls.
+`MCPClientConfig(timeout=...)` to limit remote calls (60 seconds by default).
 
 ## Aggregate Multiple Servers
 

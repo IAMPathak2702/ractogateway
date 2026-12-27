@@ -371,6 +371,9 @@ docs = [
     "sphinx-rtd-theme>=3.0,<4",
     "sphinx-autodoc-typehints>=2.5,<4",
     "myst-parser>=4.0,<6",
+    # CVE-2026-144963 / CVE-2026-144966. Sphinx allows docutils 0.23 only from 9.2,
+    # which needs Python 3.13: build the docs on 3.13+.
+    "docutils>=0.23.1; python_version >= '3.13'",
 ]
 
 [project.scripts]
@@ -428,6 +431,7 @@ select = [
     "C4",   # flake8-comprehensions
     "PTH",  # flake8-use-pathlib
     "PL",   # pylint
+    "C901", # function complexity, see [tool.ruff.lint.mccabe]
     "BLE",  # blind except: every broad catch needs a "# noqa: BLE001 - reason"
 ]
 ignore = [
@@ -442,6 +446,9 @@ ignore = [
     "PLC0415", # intentional lazy provider imports inside _require_xxx() functions
 ]
 
+[tool.ruff.lint.mccabe]
+max-complexity = 20
+
 [tool.ruff.lint.isort]
 known-first-party = ["ractogateway"]
 
@@ -450,80 +457,39 @@ known-first-party = ["ractogateway"]
 # Command dispatchers / request translators: one branch per command or field.
 "src/ractogateway/cli.py" = ["PLR0911"]
 "src/ractogateway/factory.py" = ["PLR0911", "PLR0912"]
-"src/ractogateway/server/_convert.py" = ["PLR0912"]
-"src/ractogateway/server/app.py" = ["PLR0911", "PLR0915"]
 "tests/test_ractosearch.py" = ["RUF001"]  # full-width / CJK test strings are intentional
 "src/ractogateway/prompts/engine.py" = ["E501", "PLR0911", "PLR0912"]  # verbose guardrail strings; field-validation dispatcher
 "src/ractogateway/tools/registry.py" = ["PLR2004"]            # magic length constant is self-documenting
-# Middleware pipeline in each kit: cache + routing + tracing logic exceeds pylint branch/statement limits by design
-"src/ractogateway/anthropic_developer_kit/kit.py" = ["PLR0911", "PLR0912", "PLR0915"]
-"src/ractogateway/google_developer_kit/kit.py" = ["PLR0912", "PLR0915"]
-"src/ractogateway/openai_developer_kit/kit.py" = ["PLR0912", "PLR0915"]
-"src/ractogateway/bedrock_developer_kit/kit.py" = ["PLR0911", "PLR0912", "PLR0915"]
-"src/ractogateway/adapters/bedrock_kit.py" = ["PLR0912", "PLR0915"]
-"src/ractogateway/rag/stores/faiss_store.py" = ["S301", "S403"] # pickle used for local persistence
+# One branch per request field.
+"src/ractogateway/anthropic_developer_kit/kit.py" = ["PLR0911", "PLR0912"]
+"src/ractogateway/rag/stores/faiss_store.py" = ["S301"] # pickle used for local persistence
 "src/ractogateway/rag/stores/pgvector_store.py" = ["S608"]    # SQL string formatting is parameterised
-"src/ractogateway/rag/chunkers/recursive_chunker.py" = ["PLR0912"] # chunking algorithm needs branching
-# Batch processors: JSON parsing in result loop, long line URLs in JSONL body
-"src/ractogateway/batch/openai_batch.py" = ["S603", "PLR0912", "E501"]
-"src/ractogateway/batch/anthropic_batch.py" = ["PLR0911", "PLR0912"]
-# Local-model kits: streaming state machines have >6 return paths; lazy imports
-"src/ractogateway/ollama_developer_kit/kit.py" = ["PLR0911", "PLR0912", "PLR0915"]
 "src/ractogateway/ollama_developer_kit/server.py" = ["S603"]  # subprocess calls are intentional (managed ollama binary)
-"src/ractogateway/huggingface_developer_kit/kit.py" = ["PLR0911", "PLR0912", "PLR0915"]
-"src/ractogateway/adapters/ollama_kit.py" = ["PLC0415"]
-"src/ractogateway/adapters/huggingface_kit.py" = ["PLC0415"]
-# Redis: 5-param signatures mirror ExactMatchCache; SCAN-based clear is intentional
-"src/ractogateway/redis/exact_cache.py" = ["PLR0913"]
-# Celery: worker registers dynamic tasks via closures
-"src/ractogateway/celery/worker.py" = ["PLR0913"]
-# MCP: agentic loop branches; SLF001 for intentional private-attr access within package
-"src/ractogateway/mcp/agent.py" = ["PLR0912"]
-"src/ractogateway/mcp/multi_client.py" = ["PLR0912"]
-"src/ractogateway/mcp/client.py" = ["SLF001"]
-"src/ractogateway/mcp/server.py" = ["SLF001"]
 # Telemetry: S106 false-positive on "token_type" label arg; N806 handled by renaming
 "src/ractogateway/telemetry/metrics.py" = ["S106"]
 # Mail intelligence: heuristic scoring thresholds and keyword tables are inline by design.
 "src/ractogateway/mail/_intelligence.py" = ["PLR2004", "N806"]
 "src/ractogateway/mail/_thread.py" = ["PLR2004"]
-"src/ractogateway/mail/_spam.py" = ["PLR0911"]
-"src/ractogateway/mail/search.py" = ["PLR0912", "PLR0915"]
 # llama-cpp's class is imported lazily under its upstream name.
 "src/ractogateway/local/_backends.py" = ["N806"]
 # Evaluation: metric thresholds, seeded bootstrap RNG (not crypto), branchy format sniffers,
-# NaN self-comparison and CJK sentence punctuation are intentional.
-"src/ractogateway/evaluation/**/*.py" = [
-    "PLR0911", "PLR0912", "PLR0915", "PLR2004", "S311", "RUF001", "PLW2901", "PLR0124",
-]
+# and CJK sentence punctuation are intentional.
+"src/ractogateway/evaluation/**/*.py" = ["PLR0911", "PLR0912", "PLR0915", "PLR2004", "S311", "RUF001", "PLW2901"]
 # RactoSearch: Unicode code-point ranges and geo bounds are self-documenting literals.
 "src/ractogateway/ractosearch/_text.py" = ["PLR2004", "RUF001"]
 "src/ractogateway/ractosearch/index.py" = ["PLR2004"]
 # Package __init__ collects a large TYPE_CHECKING import surface for re-exports.
 "src/ractogateway/__init__.py" = ["I001"]
 # Prebuilt pipelines: long prompt strings and branchy dispatchers.
-"src/ractogateway/pipelines/list_classifier/pipeline.py" = ["E501", "PLR0912", "PLR0915", "RUF001", "RUF002"]
+"src/ractogateway/pipelines/list_classifier/pipeline.py" = ["PLR0912", "RUF001", "RUF002"]
 # Telemetry tests use local inline imports and runtime-only symbols by design.
 "tests/test_telemetry.py" = ["E501", "F821", "I001", "UP037"]
-# Sphinx config and SQL pipeline internals are WIP and intentionally permissive.
 "docs/conf.py" = ["I001"]
-"src/ractogateway/pipelines/sql_analyst/_schema.py" = ["E501", "PLR0911", "PLR0912", "PLR0915", "S608"]
+"src/ractogateway/pipelines/sql_analyst/_schema.py" = ["PLR0911", "S608"]
 "src/ractogateway/pipelines/sql_analyst/_viz.py" = ["PLR0911", "PLR2004"]
-"src/ractogateway/pipelines/sql_analyst/pipeline.py" = ["E501"]
-# Video Processor pipeline — complex async/sync concurrency + many-branch dispatch
-"src/ractogateway/pipelines/video_processor/pipeline.py" = [
-    "E501",
-    "PLR0911",
-    "PLR0912",
-    "PLR0915",
-    "PLR2004",
-]
-"src/ractogateway/pipelines/video_processor/_extractor.py" = ["E501", "PLR0912", "PLR0915", "S603"]
-"src/ractogateway/pipelines/video_processor/_transcriber.py" = ["E501", "PLR0911", "PLR0912"]
-"src/ractogateway/pipelines/video_processor/_analyzer.py" = ["E501", "PLR0912"]
-"src/ractogateway/pipelines/video_processor/_summarizer.py" = ["E501"]
-"src/ractogateway/pipelines/video_processor/_rag.py" = ["E501"]
-"src/ractogateway/pipelines/video_processor/_loader.py" = ["E501", "S108"]
+# Video pipeline: thresholds, and one return per transcription backend.
+"src/ractogateway/pipelines/video_processor/pipeline.py" = ["PLR2004"]
+"src/ractogateway/pipelines/video_processor/_transcriber.py" = ["PLR0911"]
 "src/ractogateway/pipelines/agent/pipeline.py" = ["E501"]
 "tests/test_agent_pipeline.py" = [
     "E501",
@@ -650,6 +616,6 @@ branch = true
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
-# Ratchet: 76.2% measured on 2026-12-15 (0.4.3) with all extras installed (core: 88.6%,
+# Ratchet: 80.7% measured on 2026-12-27 without the heavy extras (core: 91.2%,
 # gate 85% via scripts/check_core_coverage.py). Only raise this.
-fail_under = 75
+fail_under = 79

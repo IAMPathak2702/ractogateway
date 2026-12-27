@@ -50,10 +50,26 @@ Quick start::
     history = memory.get_history(conv_id)
 """
 
-from ractogateway.redis._models import ChatMemoryConfig, RateLimitConfig
-from ractogateway.redis.chat_memory import RedisChatMemory
-from ractogateway.redis.exact_cache import RedisExactCache
-from ractogateway.redis.rate_limiter import RedisRateLimiter
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.redis._models import ChatMemoryConfig, RateLimitConfig
+    from ractogateway.redis.chat_memory import RedisChatMemory
+    from ractogateway.redis.exact_cache import RedisExactCache
+    from ractogateway.redis.rate_limiter import RedisRateLimiter
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.redis._models": ("ChatMemoryConfig", "RateLimitConfig"),
+            "ractogateway.redis.chat_memory": ("RedisChatMemory",),
+            "ractogateway.redis.exact_cache": ("RedisExactCache",),
+            "ractogateway.redis.rate_limiter": ("RedisRateLimiter",),
+        },
+    )
+
 
 __all__ = [
     "ChatMemoryConfig",

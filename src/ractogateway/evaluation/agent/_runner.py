@@ -24,7 +24,13 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ractogateway.evaluation._base import BaseMetric, MetricResult
+from ractogateway._steps import Steps, adrive, drive
+from ractogateway.evaluation._base import (
+    BaseMetric,
+    MetricResult,
+    asafe_scores,
+    safe_score,
+)
 from ractogateway.evaluation._dataset import GoldenDataset, GoldenSample
 from ractogateway.evaluation._errors import DatasetError
 from ractogateway.evaluation._judge import LLMJudge
@@ -297,16 +303,20 @@ class AgentEvaluationReport(BaseModel):
         lines = [
             f"# {self.name}",
             "",
-            f"Tasks: {s['tasks']} | trials per task: {s['n_trials']} | "
-            f"success rate: {f(s['success_rate'])} | errors: {s['errors']}",
+            (
+                f"Tasks: {s['tasks']} | trials per task: {s['n_trials']} | "
+                f"success rate: {f(s['success_rate'])} | errors: {s['errors']}"
+            ),
             "",
             "| k | pass@k | pass^k |",
             "|---|---|---|",
             *(f"| {k} | {f(s['pass_at_k'][k])} | {f(s['pass_hat_k'][k])} |" for k in self.ks),
             "",
-            f"Mean steps: {f(s['mean_steps'])} | mean tokens: {f(s['mean_tokens'])} | "
-            f"mean latency ms: {f(s['mean_latency_ms'])} | cost/success: "
-            f"{f(s['cost_per_success'])}",
+            (
+                f"Mean steps: {f(s['mean_steps'])} | mean tokens: {f(s['mean_tokens'])} | "
+                f"mean latency ms: {f(s['mean_latency_ms'])} | cost/success: "
+                f"{f(s['cost_per_success'])}"
+            ),
         ]
         if s["metrics"]:
             lines += ["", "| metric | mean |", "|---|---|"]
@@ -418,11 +428,6 @@ class AgentRunner:
             }
         )
 
-    def _failure(self, metric: BaseMetric, exc: Exception) -> MetricResult:
-        if self.raise_exceptions:
-            raise exc
-        return MetricResult(name=metric.name, score=None, error=f"{type(exc).__name__}: {exc}")
-
     def _finish_trial(
         self,
         trial: int,
@@ -449,10 +454,16 @@ class AgentRunner:
             traj = traj.model_copy(update={"latency_ms": latency})
         return traj
 
-    def _run_trial(self, sample: GoldenSample, trial: int) -> TrialResult:
+    def _trial_steps(
+        self,
+        sample: GoldenSample,
+        trial: int,
+        call: Callable[[Any], Any],
+        score: Callable[[GoldenSample], Any],
+    ) -> Steps[TrialResult]:
         t0 = time.perf_counter()
         try:
-            raw = self._call_sync(self._input(sample))
+            raw = yield call(self._input(sample))
             latency = (time.perf_counter() - t0) * 1000
             traj = self._to_traj(raw, latency)
         except Exception as exc:  # boundary: cleaned up / converted, then re-raised
@@ -460,38 +471,24 @@ class AgentRunner:
                 raise
             latency = (time.perf_counter() - t0) * 1000
             return self._finish_trial(trial, None, {}, f"{type(exc).__name__}: {exc}", latency)
-        scored = self.scored_sample(sample, traj)
-        results: dict[str, MetricResult] = {}
-        for m in self.metrics:
-            try:
-                results[m.name] = m.score(scored)
-            except Exception as exc:  # noqa: BLE001 - metric isolation: one failing metric is recorded, not fatal
-                results[m.name] = self._failure(m, exc)
+        results = yield score(self.scored_sample(sample, traj))
         return self._finish_trial(trial, traj, results, traj.error, latency)
+
+    def _run_trial(self, sample: GoldenSample, trial: int) -> TrialResult:
+        def score(scored: GoldenSample) -> dict[str, MetricResult]:
+            return {m.name: safe_score(m, scored, self.raise_exceptions) for m in self.metrics}
+
+        return drive(self._trial_steps(sample, trial, self._call_sync, score))
 
     async def _arun_trial(self, sample: GoldenSample, trial: int) -> TrialResult:
-        t0 = time.perf_counter()
-        try:
-            coro = self._call_async(self._input(sample))
-            raw = await (asyncio.wait_for(coro, self.timeout) if self.timeout else coro)
-            latency = (time.perf_counter() - t0) * 1000
-            traj = self._to_traj(raw, latency)
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            if self.raise_exceptions:
-                raise
-            latency = (time.perf_counter() - t0) * 1000
-            return self._finish_trial(trial, None, {}, f"{type(exc).__name__}: {exc}", latency)
-        scored = self.scored_sample(sample, traj)
+        async def call(payload: Any) -> Any:
+            coro = self._call_async(payload)
+            return await (asyncio.wait_for(coro, self.timeout) if self.timeout else coro)
 
-        async def one(m: BaseMetric) -> MetricResult:
-            try:
-                return await m.ascore(scored)
-            except Exception as exc:  # noqa: BLE001 - metric isolation: one failing metric is recorded, not fatal
-                return self._failure(m, exc)
+        async def score(scored: GoldenSample) -> dict[str, MetricResult]:
+            return await asafe_scores(self.metrics, scored, self.raise_exceptions)
 
-        values = await asyncio.gather(*(one(m) for m in self.metrics))
-        results = {m.name: v for m, v in zip(self.metrics, values, strict=True)}
-        return self._finish_trial(trial, traj, results, traj.error, latency)
+        return await adrive(self._trial_steps(sample, trial, call, score))
 
     def _report(
         self, ds: GoldenDataset, trials: dict[tuple[int, int], TrialResult]
@@ -579,12 +576,4 @@ def score_trajectory(
     traj = Trajectory.coerce(trajectory)
     base = sample or GoldenSample(id="0")
     scored = AgentRunner.scored_sample(base, traj)
-    out: dict[str, MetricResult] = {}
-    for m in metrics:
-        try:
-            out[m.name] = m.score(scored)
-        except Exception as exc:  # noqa: BLE001 - metric isolation: one failing metric is recorded, not fatal
-            out[m.name] = MetricResult(
-                name=m.name, score=None, error=f"{type(exc).__name__}: {exc}"
-            )
-    return out
+    return {m.name: safe_score(m, scored) for m in metrics}

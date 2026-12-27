@@ -19,8 +19,22 @@ Quick start::
     # Routes to gpt-4o-mini automatically.
 """
 
-from ractogateway.routing._models import RoutingTier
-from ractogateway.routing.router import CostAwareRouter
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.routing._models import RoutingTier
+    from ractogateway.routing.router import CostAwareRouter
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.routing._models": ("RoutingTier",),
+            "ractogateway.routing.router": ("CostAwareRouter",),
+        },
+    )
+
 
 __all__ = [
     "CostAwareRouter",

@@ -47,11 +47,28 @@ Public API
     Compute estimated USD cost from token counts.
 """
 
-from ractogateway.telemetry._models import ModelPricing, SpanRecord
-from ractogateway.telemetry._pricing import DEFAULT_COST_TABLE, compute_cost
-from ractogateway.telemetry.metrics import GatewayMetricsMiddleware
-from ractogateway.telemetry.prometheus_exporter import PrometheusExporter
-from ractogateway.telemetry.tracer import RactoTracer
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.telemetry._models import ModelPricing, SpanRecord
+    from ractogateway.telemetry._pricing import DEFAULT_COST_TABLE, compute_cost
+    from ractogateway.telemetry.metrics import GatewayMetricsMiddleware
+    from ractogateway.telemetry.prometheus_exporter import PrometheusExporter
+    from ractogateway.telemetry.tracer import RactoTracer
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.telemetry._models": ("ModelPricing", "SpanRecord"),
+            "ractogateway.telemetry._pricing": ("DEFAULT_COST_TABLE", "compute_cost"),
+            "ractogateway.telemetry.metrics": ("GatewayMetricsMiddleware",),
+            "ractogateway.telemetry.prometheus_exporter": ("PrometheusExporter",),
+            "ractogateway.telemetry.tracer": ("RactoTracer",),
+        },
+    )
+
 
 __all__ = [
     "DEFAULT_COST_TABLE",

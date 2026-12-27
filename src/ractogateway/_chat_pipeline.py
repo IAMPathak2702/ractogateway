@@ -22,7 +22,7 @@ The rest of a kit's plumbing lives here too (0.4.3):
 * ``_sync_client()`` / ``_async_client()`` cache the SDK clients built by
   ``_new_sync_client()`` / ``_new_async_client()``;
 * :class:`EmbeddingPipelineMixin` gives ``embed`` / ``aembed`` with tracing
-  and metrics around the kit's ``_do_embed`` / ``_do_aembed``;
+  and metrics around the kit's ``_embed_call``;
 * :func:`flush_tool_calls` turns streamed tool-call fragments into results.
 
 Pipeline (sync and async are the same steps)::
@@ -49,10 +49,9 @@ Guarantees
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import TYPE_CHECKING, Any, cast
 
 from ractogateway._tool_runtime import (
@@ -66,6 +65,7 @@ from ractogateway._validation import (
     validate_stream_final,
     with_inferred_response_model,
 )
+from ractogateway.adapters._request import parse_tool_arguments
 from ractogateway.adapters._tool_messages import ToolExchange
 from ractogateway.adapters.base import (
     ChatTurn,
@@ -93,17 +93,52 @@ def flush_tool_calls(acc: dict[int, dict[str, Any]]) -> list[ToolCallResult]:
 
     Arguments that are not valid JSON are kept as ``{"_raw": "<text>"}``.
     """
-    results: list[ToolCallResult] = []
-    for index in sorted(acc):  # provider order, even if fragments arrived interleaved
-        entry = acc[index]
-        try:
-            args: dict[str, Any] = json.loads(entry["args"]) if entry["args"] else {}
-        except json.JSONDecodeError:
-            args = {"_raw": entry["args"]}
-        if not isinstance(args, dict):
-            args = {"_raw": entry["args"]}
-        results.append(ToolCallResult(id=entry["id"], name=entry["name"], arguments=args))
-    return results
+    # Sorted: provider order, even if fragments arrived interleaved.
+    return [
+        ToolCallResult(
+            id=call["id"], name=call["name"], arguments=parse_tool_arguments(call["args"])
+        )
+        for _, call in sorted(acc.items())
+    ]
+
+
+def openai_style_chunk(
+    event: Any,
+    accumulated: str,
+    tc_acc: dict[int, dict[str, Any]],
+    map_finish_reason: Callable[[str | None], FinishReason],
+) -> StreamChunk:
+    """Convert a stream event in OpenAI's format; tool-call fragments collect in *tc_acc*."""
+    from ractogateway._models.stream import StreamChunk, StreamDelta
+
+    choice = event.choices[0]
+    text = getattr(choice.delta, "content", None) or ""
+    delta = StreamDelta(text=text)
+    for call in getattr(choice.delta, "tool_calls", None) or []:
+        entry = tc_acc.setdefault(
+            getattr(call, "index", 0),
+            {"id": str(getattr(call, "id", "") or ""), "name": "", "args": ""},
+        )
+        function = getattr(call, "function", None)
+        fragment = getattr(function, "arguments", None)
+        entry["name"] = getattr(function, "name", None) or entry["name"]
+        entry["args"] += fragment or ""
+        delta = StreamDelta(
+            text=text,
+            tool_call_id=entry["id"],
+            tool_call_name=entry["name"],
+            tool_call_args_fragment=fragment,
+        )
+    reason = getattr(choice, "finish_reason", None)
+    final = reason is not None
+    return StreamChunk(
+        delta=delta,
+        accumulated_text=accumulated + text,
+        finish_reason=map_finish_reason(reason) if final else None,
+        tool_calls=flush_tool_calls(tc_acc) if final else [],
+        is_final=final,
+        raw=event,
+    )
 
 
 class KitPlumbingMixin:
@@ -161,11 +196,11 @@ class KitPlumbingMixin:
         adapter.retry_policy = self._retry
         return adapter
 
-    def _new_sync_client(self) -> Any:  # pragma: no cover - kits override
-        raise NotImplementedError
+    def _new_sync_client(self) -> Any:
+        return self._adapter._make_client()
 
-    def _new_async_client(self) -> Any:  # pragma: no cover - kits override
-        raise NotImplementedError
+    def _new_async_client(self) -> Any:
+        return self._adapter._make_client(async_=True)
 
     def _sync_client(self) -> Any:
         """Cached sync SDK client (one connection pool reused across calls)."""
@@ -180,11 +215,11 @@ class KitPlumbingMixin:
         return cache_for(self).async_(self._new_async_client)
 
 
-class EmbeddingPipelineMixin:
+class EmbeddingPipelineMixin(KitPlumbingMixin):
     """``embed`` / ``aembed`` with tracing and metrics, for kits that embed.
 
-    A kit implements ``_do_embed(client, config)`` / ``_do_aembed(client,
-    config)`` (and the client factories); this mixin times the call and
+    A kit implements ``_embed_call`` and ``_embed_response`` (or ``_do_embed`` /
+    ``_do_aembed`` when sync and async differ); this mixin times the call and
     records one span / metric on success or failure.
     """
 
@@ -193,17 +228,26 @@ class EmbeddingPipelineMixin:
     _tracer: Any
     _metrics: Any
 
-    def _sync_client(self) -> Any:  # pragma: no cover - provided by KitPlumbingMixin
+    def _embed_call(  # pragma: no cover - kits override
+        self, client: Any, config: EmbeddingConfig, model: str
+    ) -> Any:
+        """Call the provider's embedding API (an async client returns an awaitable)."""
         raise NotImplementedError
 
-    def _async_client(self) -> Any:  # pragma: no cover - provided by KitPlumbingMixin
+    def _embed_response(  # pragma: no cover - kits override
+        self, raw: Any, texts: list[str], model: str
+    ) -> EmbeddingResponse:
+        """Convert the provider's reply."""
         raise NotImplementedError
 
     def _do_embed(self, client: Any, config: EmbeddingConfig) -> EmbeddingResponse:
-        raise NotImplementedError  # pragma: no cover - kits override
+        model = config.model or self._embedding_model
+        return self._embed_response(self._embed_call(client, config, model), config.texts, model)
 
     async def _do_aembed(self, client: Any, config: EmbeddingConfig) -> EmbeddingResponse:
-        raise NotImplementedError  # pragma: no cover - kits override
+        model = config.model or self._embedding_model
+        raw = await self._embed_call(client, config, model)
+        return self._embed_response(raw, config.texts, model)
 
     def _record_embed(
         self,
@@ -789,9 +833,54 @@ class ChatPipelineMixin(KitPlumbingMixin):
         self._pl_stream_done(state, model)
 
 
+class PlainStreamMixin(ChatPipelineMixin):
+    """Streams of kits whose chat call only needs ``stream=True``.
+
+    A kit implements ``_convert_event(event, accumulated, tc_acc)``.
+    """
+
+    @staticmethod
+    def _convert_event(  # pragma: no cover - kits override
+        event: Any, accumulated: str, tc_acc: dict[int, dict[str, Any]]
+    ) -> StreamChunk | None:
+        raise NotImplementedError
+
+    def _converter(self) -> Callable[[Any], StreamChunk | None]:
+        """Event converter that remembers the text and tool calls so far."""
+        text = ""
+        tc_acc: dict[int, dict[str, Any]] = {}
+
+        def convert(event: Any) -> StreamChunk | None:
+            nonlocal text
+            chunk = self._convert_event(event, text, tc_acc)
+            if chunk is not None:
+                text = chunk.accumulated_text
+            return chunk
+
+        return convert
+
+    def _stream_events(self, request: Any, model: str) -> Iterator[StreamChunk]:
+        convert = self._converter()
+        for event in self._adapter._send(self._sync_client(), {**request, "stream": True}):
+            chunk = convert(event)
+            if chunk is not None:
+                yield chunk
+
+    async def _astream_events(self, request: Any, model: str) -> AsyncIterator[StreamChunk]:
+        convert = self._converter()
+        async for event in await self._adapter._send(
+            self._async_client(), {**request, "stream": True}
+        ):
+            chunk = convert(event)
+            if chunk is not None:
+                yield chunk
+
+
 __all__ = [
     "ChatPipelineMixin",
     "EmbeddingPipelineMixin",
     "KitPlumbingMixin",
+    "PlainStreamMixin",
     "flush_tool_calls",
+    "openai_style_chunk",
 ]

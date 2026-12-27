@@ -62,7 +62,7 @@ def _is_youtube_url(text: str) -> bool:
 
 
 def _is_http_url(text: str) -> bool:
-    return text.startswith("http://") or text.startswith("https://")
+    return text.startswith(("http://", "https://"))
 
 
 def _is_frame_list(source: object) -> bool:

@@ -11,7 +11,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from ractogateway.evaluation._base import BaseMetric, MetricResult
-from ractogateway.evaluation._dataset import GoldenDataset
+from ractogateway.evaluation._dataset import GoldenDataset, GoldenSample
 from ractogateway.evaluation._errors import DatasetError
 from ractogateway.evaluation._stats import cohen_kappa
 
@@ -128,6 +128,27 @@ def _numeric(values: Sequence[Any]) -> bool:
     return all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values)
 
 
+def _per_label(
+    judge: Sequence[str], human: Sequence[str], labels: Sequence[str]
+) -> dict[str, dict[str, float | None]]:
+    """Precision, recall, F1 and support of every label."""
+    judged, support = Counter(judge), Counter(human)
+    agreed = Counter(h for h, j in zip(human, judge, strict=True) if h == j)
+    out: dict[str, dict[str, float | None]] = {}
+    for lab in labels:
+        p = agreed[lab] / judged[lab] if judged[lab] else None
+        r = agreed[lab] / support[lab] if support[lab] else None
+        f1 = 2 * p * r / (p + r) if p and r else None
+        out[lab] = {"precision": p, "recall": r, "f1": f1, "support": float(support[lab])}
+    return out
+
+
+def _quadratic_kappa(judge: Sequence[Any], human: Sequence[Any]) -> float | None:
+    # zero-padded ranks: core cohen_kappa orders labels by str()
+    rank = {v: f"{i:06d}" for i, v in enumerate(sorted({*judge, *human}))}
+    return cohen_kappa([rank[v] for v in judge], [rank[v] for v in human], weights="quadratic")
+
+
 def judge_agreement(
     judge_labels: Sequence[Any],
     human_labels: Sequence[Any],
@@ -142,48 +163,28 @@ def judge_agreement(
     n = len(human_labels)
     if n == 0:
         return AgreementReport(n=0, accuracy=None, cohen_kappa=None)
-    labels = sorted({*map(str, judge_labels), *map(str, human_labels)})
     j_s, h_s = [str(v) for v in judge_labels], [str(v) for v in human_labels]
+    labels = sorted({*j_s, *h_s})
     confusion = {h: dict.fromkeys(labels, 0) for h in labels}
     for h, j in zip(h_s, j_s, strict=True):
         confusion[h][j] += 1
-    per_label: dict[str, dict[str, float | None]] = {}
-    jc, hc = Counter(j_s), Counter(h_s)
-    for lab in labels:
-        tp = confusion[lab][lab]
-        p = tp / jc[lab] if jc[lab] else None
-        r = tp / hc[lab] if hc[lab] else None
-        f1 = 2 * p * r / (p + r) if p is not None and r is not None and p + r else None
-        per_label[lab] = {"precision": p, "recall": r, "f1": f1, "support": float(hc[lab])}
-    numeric = _numeric(judge_labels) and _numeric(human_labels)
-    weighted = None
-    rho = None
-    if numeric:
-        ordered = sorted({*judge_labels, *human_labels})
-        # zero-padded ranks: core cohen_kappa orders labels by str()
-        weighted = cohen_kappa(
-            [f"{ordered.index(v):06d}" for v in judge_labels],
-            [f"{ordered.index(v):06d}" for v in human_labels],
-            weights="quadratic",
-        )
-        rho = spearman([float(v) for v in judge_labels], [float(v) for v in human_labels])
     correct = [a == b for a, b in zip(j_s, h_s, strict=True)]
-    ece = (
-        expected_calibration_error(judge_confidences, correct, n_bins=n_bins)
-        if judge_confidences is not None
-        else None
-    )
-    return AgreementReport(
+    report = AgreementReport(
         n=n,
         accuracy=sum(correct) / n,
         cohen_kappa=cohen_kappa(j_s, h_s),
-        weighted_kappa=weighted,
-        spearman=rho,
         labels=labels,
         confusion=confusion,
-        per_label=per_label,
-        ece=ece,
+        per_label=_per_label(j_s, h_s, labels),
     )
+    if _numeric(judge_labels) and _numeric(human_labels):
+        report.weighted_kappa = _quadratic_kappa(judge_labels, human_labels)
+        report.spearman = spearman(
+            [float(v) for v in judge_labels], [float(v) for v in human_labels]
+        )
+    if judge_confidences is not None:
+        report.ece = expected_calibration_error(judge_confidences, correct, n_bins=n_bins)
+    return report
 
 
 class JudgeCalibration:
@@ -227,25 +228,21 @@ class JudgeCalibration:
         scored = await asyncio.gather(*(self.metric.ascore(s) for s in ds.samples))
         return self._report(list(zip(ds.samples, scored, strict=True)))
 
-    def _report(self, results: Sequence[tuple[Any, MetricResult]]) -> AgreementReport:
-        labelled = [(s, r) for s, r in results if s.metadata.get(self.human_field) is not None]
+    def _human_label(self, sample: GoldenSample) -> Any:
+        return sample.metadata.get(self.human_field)
+
+    def _report(self, results: Sequence[tuple[GoldenSample, MetricResult]]) -> AgreementReport:
+        labelled = [(h, r) for s, r in results if (h := self._human_label(s)) is not None]
         if not labelled:
             raise DatasetError(f"No sample has metadata[{self.human_field!r}]")
-        humans = [s.metadata[self.human_field] for s, _ in labelled]
-        if all(isinstance(h, bool) for h in humans):
-            humans = [int(h) for h in humans]
-        binary = {*humans} <= {0, 1}
-        judged = [(self._label(r, binary), h) for (_, r), h in zip(labelled, humans, strict=True)]
-        judged = [(j, h) for j, h in judged if j is not None]
-        report = judge_agreement([j for j, _ in judged], [h for _, h in judged])
-        unl = [
-            float(lab)
-            for s, r in results
-            if s.metadata.get(self.human_field) is None
-            and (lab := self._label(r, binary)) is not None
-        ]
-        if len(unl) >= 2 and len(judged) >= 2 and _numeric([h for _, h in judged]):
-            report.ppi = ppi_mean_ci(
-                unl, [float(j) for j, _ in judged], [float(h) for _, h in judged]
-            )
+        if all(isinstance(h, bool) for h, _ in labelled):
+            labelled = [(int(h), r) for h, r in labelled]
+        binary = {h for h, _ in labelled} <= {0, 1}
+        pairs = [(j, h) for h, r in labelled if (j := self._label(r, binary)) is not None]
+        judged, humans = [j for j, _ in pairs], [h for _, h in pairs]
+        report = judge_agreement(judged, humans)
+        unlabelled = [self._label(r, binary) for s, r in results if self._human_label(s) is None]
+        pool = [float(label) for label in unlabelled if label is not None]
+        if min(len(pool), len(pairs)) >= 2 and _numeric(humans):
+            report.ppi = ppi_mean_ci(pool, [float(j) for j in judged], [float(h) for h in humans])
         return report

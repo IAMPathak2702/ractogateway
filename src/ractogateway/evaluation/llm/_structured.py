@@ -55,55 +55,61 @@ class JSONValidity(BaseMetric):
 Schema = type[BaseModel] | Mapping[str, Any]
 
 
-def _is_model(schema: Any) -> bool:
-    return isinstance(schema, type) and issubclass(schema, BaseModel)
+FieldReport = tuple[float, dict[str, list[str]]]
 
 
-def schema_field_report(value: Any, schema: Schema) -> tuple[float, dict[str, list[str]]]:
-    """Fraction of schema fields that are valid + errors per field (``"$"`` = root)."""
-    if _is_model(schema):
-        model: type[BaseModel] = schema  # type: ignore[assignment]
-        names = [f.alias or n for n, f in model.model_fields.items()]
-        if not isinstance(value, Mapping):
-            return 0.0, {"$": [f"expected object, got {type(value).__name__}"]}
-        try:
-            model.model_validate(value)
-            return 1.0, {}
-        except ValidationError as exc:
-            errors: dict[str, list[str]] = {}
-            for e in exc.errors():
-                key = str(e["loc"][0]) if e.get("loc") else "$"
-                path = ".".join(str(p) for p in e.get("loc", ()))
-                errors.setdefault(key, []).append(f"{path}: {e['msg']}")
-        bad_known = [k for k in errors if k in names]
-        extra = [k for k in errors if k not in names]
-        total = len(names) + len(extra)
-        return (len(names) - len(bad_known)) / total if total else 0.0, errors
-    js: Mapping[str, Any] = schema  # type: ignore[assignment]
-    props: Mapping[str, Any] = js.get("properties") or {}
-    if js.get("type") != "object" and not props:
-        errs = validate_json_schema(value, js)
-        return (0.0 if errs else 1.0), ({"$": errs} if errs else {})
+def _not_an_object(value: Any) -> FieldReport:
+    return 0.0, {"$": [f"expected object, got {type(value).__name__}"]}
+
+
+def _model_field_report(value: Any, model: type[BaseModel]) -> FieldReport:
     if not isinstance(value, Mapping):
-        return 0.0, {"$": [f"expected object, got {type(value).__name__}"]}
-    required = set(js.get("required") or [])
-    errors = {}
+        return _not_an_object(value)
+    try:
+        model.model_validate(value)
+        return 1.0, {}
+    except ValidationError as exc:
+        errors: dict[str, list[str]] = {}
+        for e in exc.errors():
+            loc = e.get("loc", ())
+            key = str(loc[0]) if loc else "$"
+            errors.setdefault(key, []).append(f"{'.'.join(str(p) for p in loc)}: {e['msg']}")
+    names = [f.alias or n for n, f in model.model_fields.items()]
+    bad_known = sum(1 for k in errors if k in names)
+    total = len(names) + len(errors) - bad_known  # unknown keys count as extra fields
+    return (len(names) - bad_known) / total if total else 0.0, errors
+
+
+def _json_field_report(value: Any, schema: Mapping[str, Any]) -> FieldReport:
+    props: Mapping[str, Any] = schema.get("properties") or {}
+    if schema.get("type") != "object" and not props:
+        errs = validate_json_schema(value, schema)
+        return (0.0, {"$": errs}) if errs else (1.0, {})
+    if not isinstance(value, Mapping):
+        return _not_an_object(value)
+    required = set(schema.get("required") or [])
+    errors: dict[str, list[str]] = {}
     for name, sub in props.items():
-        if name not in value:
-            if name in required:
-                errors[name] = [f"$.{name}: required property missing"]
-            continue
-        errs = validate_json_schema(value[name], sub, path=f"$.{name}", root=js)
-        if errs:
-            errors[name] = errs
-    extra_keys = (
-        [k for k in value if k not in props] if js.get("additionalProperties") is False else []
-    )
-    for k in extra_keys:
+        if name in value:
+            errs = validate_json_schema(value[name], sub, path=f"$.{name}", root=schema)
+            if errs:
+                errors[name] = errs
+        elif name in required:
+            errors[name] = [f"$.{name}: required property missing"]
+    extra = [k for k in value if k not in props]
+    if schema.get("additionalProperties") is not False:
+        extra = []
+    for k in extra:
         errors[k] = [f"$.{k}: unexpected property"]
-    total = len(props) + len(extra_keys)
-    bad = len(errors)
-    return ((total - bad) / total if total else 1.0), errors
+    total = len(props) + len(extra)
+    return ((total - len(errors)) / total if total else 1.0), errors
+
+
+def schema_field_report(value: Any, schema: Schema) -> FieldReport:
+    """Fraction of schema fields that are valid + errors per field (``"$"`` = root)."""
+    if isinstance(schema, type):
+        return _model_field_report(value, schema)
+    return _json_field_report(value, schema)
 
 
 class SchemaCompliance(BaseMetric):

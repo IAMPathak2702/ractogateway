@@ -45,9 +45,12 @@ import logging
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from typing import Any
 
+from ractogateway._steps import Steps, adrive, drive
 from ractogateway.exceptions import RactoGatewayError
+from ractogateway.pipelines._shared import check_rate_limit
 
 from ._checkpoint import CheckpointStore, validate_run_id
 from ._executor import (
@@ -237,79 +240,52 @@ def _build_partial_answer(goal: str, steps: list[AgentStep], last_error: str) ->
     )
 
 
-def _coerce_response_format(
-    answer: str,
-    model_class: Any,
-    kit: Any,
-    prompt: Any,
-) -> Any:
-    """Parse *answer* into *model_class*.
+def _parse_json_as(model_class: Any, text: str) -> Any:
+    """Validate the JSON object in *text*; raises ``ValueError`` when there is none."""
+    raw = text.strip()
+    found = re.search(r"\{.*\}", raw, re.DOTALL)
+    return model_class.model_validate(json.loads(found.group(0) if found else raw))
 
-    Attempt 1: direct JSON parse + Pydantic validation.
-    Attempt 2: one LLM correction call to reformat the answer.
-    Returns ``None`` on total failure.
+
+def _response_format_steps(
+    answer: str, model_class: Any, chat: Callable[..., Any], prompt: Any
+) -> Steps[Any]:
+    """Parse *answer* into *model_class*, asking the model once to reformat it.
+
+    Returns ``None`` when both attempts fail.
     """
-    # Attempt 1 — direct parse
+    from ractogateway._models.chat import ChatConfig
+
     try:
-        raw = answer.strip()
-        m = re.search(r"\{.*\}", raw, re.DOTALL)
-        if m:
-            raw = m.group(0)
-        return model_class.model_validate(json.loads(raw))
+        return _parse_json_as(model_class, answer)
     except ValueError as exc:  # JSONDecodeError and pydantic ValidationError
         logger.debug("Agent answer is not valid %s JSON: %s", model_class.__name__, exc)
-
-    # Attempt 2 — ask LLM to reformat
     try:
-        from ractogateway._models.chat import ChatConfig
-
-        msg = (
-            f"Reformat the following text as a valid JSON object matching the "
-            f"{model_class.__name__} schema. Return ONLY the JSON object.\n\nText:\n{answer}"
+        response = yield chat(
+            ChatConfig(
+                user_message=(
+                    f"Reformat the following text as a valid JSON object matching the "
+                    f"{model_class.__name__} schema. Return ONLY the JSON object.\n\n"
+                    f"Text:\n{answer}"
+                ),
+                prompt=prompt,
+            )
         )
-        resp = kit.chat(ChatConfig(user_message=msg, prompt=prompt))
-        raw = (resp.content or "").strip()
-        m = re.search(r"\{.*\}", raw, re.DOTALL)
-        if m:
-            raw = m.group(0)
-        return model_class.model_validate(json.loads(raw))
+        return _parse_json_as(model_class, response.content or "")
     except (ValueError, RactoGatewayError):  # bad JSON / validation / LLM call failed
         return None
 
 
-async def _acoerce_response_format(
-    answer: str,
-    model_class: Any,
-    kit: Any,
-    prompt: Any,
-) -> Any:
-    """Async variant of :func:`_coerce_response_format`."""
-    # Attempt 1 — direct parse
-    try:
-        raw = answer.strip()
-        m = re.search(r"\{.*\}", raw, re.DOTALL)
-        if m:
-            raw = m.group(0)
-        return model_class.model_validate(json.loads(raw))
-    except ValueError as exc:  # JSONDecodeError and pydantic ValidationError
-        logger.debug("Agent answer is not valid %s JSON: %s", model_class.__name__, exc)
+@dataclass
+class _RunState:
+    """Progress of one run; this is what a checkpoint stores."""
 
-    # Attempt 2 — ask LLM to reformat
-    try:
-        from ractogateway._models.chat import ChatConfig
-
-        msg = (
-            f"Reformat the following text as a valid JSON object matching the "
-            f"{model_class.__name__} schema. Return ONLY the JSON object.\n\nText:\n{answer}"
-        )
-        resp = await kit.achat(ChatConfig(user_message=msg, prompt=prompt))
-        raw = (resp.content or "").strip()
-        m = re.search(r"\{.*\}", raw, re.DOTALL)
-        if m:
-            raw = m.group(0)
-        return model_class.model_validate(json.loads(raw))
-    except (ValueError, RactoGatewayError):  # bad JSON / validation / LLM call failed
-        return None
+    step_cap: int
+    usage: AgentUsage = field(default_factory=AgentUsage)
+    steps: list[AgentStep] = field(default_factory=list)
+    consecutive_errors: int = 0
+    seen_calls: dict[str, str] = field(default_factory=dict)
+    step_num: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -475,18 +451,6 @@ class AgentPipeline:
             anti_hallucination=False,
         )
 
-    # ── Rate limiter ─────────────────────────────────────────────────────────
-
-    def _check_rate_limit(self, user_id: str) -> None:
-        if self._rate_limiter is None:
-            return
-        allowed = self._rate_limiter.check_and_consume(user_id, 1)
-        if not allowed:
-            raise AgentRateLimitExceededError(
-                f"Rate limit exceeded for user '{user_id}'. "
-                f"Remaining: {self._rate_limiter.get_remaining(user_id)}"
-            )
-
     # ── Public sync API ──────────────────────────────────────────────────────
 
     def run(
@@ -525,23 +489,17 @@ class AgentPipeline:
             Contains the final answer, all steps, stop reason, token usage,
             and (when *response_format* is set) the parsed structured output.
         """
-        uid = self._user_id if user_id is _UNSET else user_id
-        steps_cap = self._max_steps if max_steps is _UNSET else int(max_steps)
-
-        if self._safe_mode:
-            try:
-                result = self._run_loop(goal, steps_cap, uid, session_id, response_format, run_id)
-                self._finish_checkpoint(run_id, result)
-                return result
-            except Exception as exc:  # noqa: BLE001 - safe_mode contract: every failure becomes result.error
-                return AgentResult(
-                    goal=goal,
-                    stop_reason=StopReason.ERROR,
-                    error=f"{type(exc).__name__}: {exc}",
-                )
-        result = self._run_loop(goal, steps_cap, uid, session_id, response_format, run_id)
-        self._finish_checkpoint(run_id, result)
-        return result
+        return drive(
+            self._run_steps(
+                goal,
+                self._max_steps if max_steps is _UNSET else int(max_steps),
+                self._user_id if user_id is _UNSET else user_id,
+                response_format,
+                run_id,
+                self._kit.chat,
+                self._exec_sync,
+            )
+        )
 
     # ── Public async API ─────────────────────────────────────────────────────
 
@@ -573,25 +531,17 @@ class AgentPipeline:
         response_format:
             A Pydantic ``BaseModel`` subclass for structured output parsing.
         """
-        uid = self._user_id if user_id is _UNSET else user_id
-        steps_cap = self._max_steps if max_steps is _UNSET else int(max_steps)
-
-        if self._safe_mode:
-            try:
-                result = await self._arun_loop(
-                    goal, steps_cap, uid, session_id, response_format, run_id
-                )
-                self._finish_checkpoint(run_id, result)
-                return result
-            except Exception as exc:  # noqa: BLE001 - safe_mode contract: every failure becomes result.error
-                return AgentResult(
-                    goal=goal,
-                    stop_reason=StopReason.ERROR,
-                    error=f"{type(exc).__name__}: {exc}",
-                )
-        result = await self._arun_loop(goal, steps_cap, uid, session_id, response_format, run_id)
-        self._finish_checkpoint(run_id, result)
-        return result
+        return await adrive(
+            self._run_steps(
+                goal,
+                self._max_steps if max_steps is _UNSET else int(max_steps),
+                self._user_id if user_id is _UNSET else user_id,
+                response_format,
+                run_id,
+                self._kit.achat,
+                self._exec_async,
+            )
+        )
 
     # -- Durable runs ---------------------------------------------------------
 
@@ -619,17 +569,7 @@ class AgentPipeline:
             raise KeyError(f"No checkpoint for run_id {run_id!r}.")
         return str(state["goal"])
 
-    def _save_checkpoint(
-        self,
-        run_id: str | None,
-        goal: str,
-        usage: AgentUsage,
-        steps: list[AgentStep],
-        consecutive_errors: int,
-        seen_calls: dict[str, str],
-        step_cap: int,
-        step_num: int,
-    ) -> None:
+    def _save_checkpoint(self, run_id: str | None, goal: str, state: _RunState) -> None:
         if self._checkpoints is None or run_id is None:
             return
         self._checkpoints.save(
@@ -637,18 +577,16 @@ class AgentPipeline:
             {
                 "version": 1,
                 "goal": goal,
-                "usage": usage.model_dump(),
-                "steps": [s.model_dump() for s in steps],
-                "consecutive_errors": consecutive_errors,
-                "seen_calls": seen_calls,
-                "step_cap": step_cap,
-                "step_num": step_num,
+                "usage": state.usage.model_dump(),
+                "steps": [s.model_dump() for s in state.steps],
+                "consecutive_errors": state.consecutive_errors,
+                "seen_calls": state.seen_calls,
+                "step_cap": state.step_cap,
+                "step_num": state.step_num,
             },
         )
 
-    def _load_checkpoint(
-        self, run_id: str | None, goal: str
-    ) -> tuple[AgentUsage, list[AgentStep], int, dict[str, str], int, int] | None:
+    def _load_checkpoint(self, run_id: str | None, goal: str) -> _RunState | None:
         if self._checkpoints is None or run_id is None:
             return None
         state = self._checkpoints.load(validate_run_id(run_id))
@@ -659,13 +597,13 @@ class AgentPipeline:
                 f"Checkpoint {run_id!r} belongs to a different goal; use a new run_id "
                 "or call resume()."
             )
-        return (
-            AgentUsage.model_validate(state["usage"]),
-            [AgentStep.model_validate(s) for s in state["steps"]],
-            int(state["consecutive_errors"]),
-            {str(k): str(v) for k, v in dict(state["seen_calls"]).items()},
-            int(state["step_cap"]),
-            int(state["step_num"]),
+        return _RunState(
+            step_cap=int(state["step_cap"]),
+            usage=AgentUsage.model_validate(state["usage"]),
+            steps=[AgentStep.model_validate(s) for s in state["steps"]],
+            consecutive_errors=int(state["consecutive_errors"]),
+            seen_calls={str(k): str(v) for k, v in dict(state["seen_calls"]).items()},
+            step_num=int(state["step_num"]),
         )
 
     def _finish_checkpoint(self, run_id: str | None, result: AgentResult) -> None:
@@ -678,41 +616,29 @@ class AgentPipeline:
     # ── Private helpers ───────────────────────────────────────────────────────
 
     def _filter_calls(
-        self,
-        calls: list[_ToolCall],
-        step_cap: int,
-        steps: list[AgentStep],
-        step_num: int,
-        thought: str | None,
-    ) -> tuple[list[_ToolCall], int]:
-        """Filter finish/request_more_steps from *calls*; apply step extension.
-
-        Returns ``(tool_calls, updated_step_cap)``.
-        """
+        self, calls: list[_ToolCall], state: _RunState, thought: str | None
+    ) -> list[_ToolCall]:
+        """The calls the executor should run; ``request_more_steps`` is applied to *state*."""
         tool_calls: list[_ToolCall] = []
-        for call_name, call_inp in calls:
-            if call_name == FINISH_TOOL:
+        for name, tool_input in calls:
+            if name == FINISH_TOOL:
                 continue
-            if call_name == REQUEST_STEPS_TOOL:
-                additional = min(
-                    int(call_inp.get("additional", 3)),
-                    self._max_step_extension,
+            if name != REQUEST_STEPS_TOOL:
+                tool_calls.append((name, tool_input))
+                continue
+            additional = min(int(tool_input.get("additional", 3)), self._max_step_extension)
+            state.step_cap += max(0, additional)
+            state.steps.append(
+                AgentStep(
+                    step_num=state.step_num,
+                    thought=thought,
+                    tool_name=REQUEST_STEPS_TOOL,
+                    tool_input=tool_input,
+                    observation=f"Granted {additional} extra steps. New cap: {state.step_cap}.",
+                    duration_ms=0.0,
                 )
-                if additional > 0:
-                    step_cap += additional
-                steps.append(
-                    AgentStep(
-                        step_num=step_num,
-                        thought=thought,
-                        tool_name=REQUEST_STEPS_TOOL,
-                        tool_input=call_inp,
-                        observation=f"Granted {additional} extra steps. New cap: {step_cap}.",
-                        duration_ms=0.0,
-                    )
-                )
-            else:
-                tool_calls.append((call_name, call_inp))
-        return tool_calls, step_cap
+            )
+        return tool_calls
 
     def _exec_sync(self, tool_calls: list[_ToolCall]) -> list[tuple[str, float]]:
         """Execute tool calls synchronously, in parallel when appropriate."""
@@ -737,204 +663,107 @@ class AgentPipeline:
     def _apply_results(
         self,
         tool_calls: list[_ToolCall],
-        exec_results: list[tuple[str, float]],
-        steps: list[AgentStep],
-        seen_calls: dict[str, str],
-        step_num: int,
+        results: list[tuple[str, float]],
+        state: _RunState,
         thought: str | None,
-        consecutive_errors: int,
         goal: str,
-        usage: AgentUsage,
-    ) -> tuple[int, AgentResult | None]:
-        """Record tool results into *steps*/*seen_calls*; return circuit-break result if triggered."""
-        step_thought: str | None = thought
-        for (name, inp), (obs, dur) in zip(tool_calls, exec_results, strict=False):
-            seen_calls[_call_key(name, inp)] = obs
-            steps.append(
+    ) -> AgentResult | None:
+        """Record the tool results; returns the final result when the circuit breaks."""
+        for (name, tool_input), (observation, duration) in zip(tool_calls, results, strict=False):
+            state.seen_calls[_call_key(name, tool_input)] = observation
+            state.steps.append(
                 AgentStep(
-                    step_num=step_num,
-                    thought=step_thought,
+                    step_num=state.step_num,
+                    thought=thought,
                     tool_name=name,
-                    tool_input=inp,
-                    observation=obs,
-                    duration_ms=dur,
+                    tool_input=tool_input,
+                    observation=observation,
+                    duration_ms=duration,
                 )
             )
-            step_thought = None
-            if obs.startswith("ERROR"):
-                consecutive_errors += 1
-                if consecutive_errors >= self._max_consecutive_errors:
-                    partial = _build_partial_answer(goal, steps, obs)
-                    return consecutive_errors, AgentResult(
-                        goal=goal,
-                        final_answer=partial,
-                        steps=steps,
-                        stop_reason=StopReason.CIRCUIT_BREAK,
-                        error=f"Circuit breaker: {consecutive_errors} consecutive tool errors.",
-                        usage=usage,
-                    )
-            else:
-                consecutive_errors = 0
-        return consecutive_errors, None
+            thought = None  # shown once per step
+            if not observation.startswith("ERROR"):
+                state.consecutive_errors = 0
+                continue
+            state.consecutive_errors += 1
+            if state.consecutive_errors >= self._max_consecutive_errors:
+                return AgentResult(
+                    goal=goal,
+                    final_answer=_build_partial_answer(goal, state.steps, observation),
+                    steps=state.steps,
+                    stop_reason=StopReason.CIRCUIT_BREAK,
+                    error=f"Circuit breaker: {state.consecutive_errors} consecutive tool errors.",
+                    usage=state.usage,
+                )
+        return None
 
-    # ── Sync execution loop ───────────────────────────────────────────────────
+    # ── Execution loop ───────────────────────────────────────────────────────
 
-    def _run_loop(
+    def _run_steps(
         self,
         goal: str,
         max_steps: int,
-        user_id: str,
-        _session_id: str | None,
+        user_id: str | None,
         response_format: type | None,
-        run_id: str | None = None,
-    ) -> AgentResult:
+        run_id: str | None,
+        chat: Callable[..., Any],
+        execute: Callable[[list[_ToolCall]], Any],
+    ) -> Steps[AgentResult]:
+        """Body of :meth:`run` and :meth:`arun`."""
+        try:
+            result = yield from self._loop_steps(
+                goal, max_steps, user_id, response_format, run_id, chat, execute
+            )
+            self._finish_checkpoint(run_id, result)
+            return result
+        except Exception as exc:  # safe mode: returned in the result, otherwise re-raised
+            if not self._safe_mode:
+                raise
+            return AgentResult(
+                goal=goal, stop_reason=StopReason.ERROR, error=f"{type(exc).__name__}: {exc}"
+            )
+
+    def _loop_steps(
+        self,
+        goal: str,
+        max_steps: int,
+        user_id: str | None,
+        response_format: type | None,
+        run_id: str | None,
+        chat: Callable[..., Any],
+        execute: Callable[[list[_ToolCall]], Any],
+    ) -> Steps[AgentResult]:
+        """Think, act and observe until the agent finishes or runs out of steps."""
         from ractogateway._models.chat import ChatConfig
 
-        self._check_rate_limit(user_id)
-
-        usage = AgentUsage()
-        steps: list[AgentStep] = []
-        consecutive_errors = 0
-        seen_calls: dict[str, str] = {}
-        step_cap = max_steps
-        step_num = 0
-        restored = self._load_checkpoint(run_id, goal)
-        if restored is not None:
-            usage, steps, consecutive_errors, seen_calls, step_cap, step_num = restored
-
-        while step_num < step_cap:
-            self._save_checkpoint(
-                run_id, goal, usage, steps, consecutive_errors, seen_calls, step_cap, step_num
-            )
-            step_num += 1
-
-            transcript = _build_transcript(goal, steps, seen_calls)
-            response = self._kit.chat(ChatConfig(user_message=transcript, prompt=self._prompt))
-
-            if hasattr(response, "usage") and isinstance(response.usage, dict):
-                raw: dict[str, Any] = response.usage
-                in_tok: int = int(raw.get("input_tokens") or raw.get("prompt_tokens") or 0)
-                out_tok: int = int(raw.get("output_tokens") or raw.get("completion_tokens") or 0)
-                usage.total_input_tokens += in_tok
-                usage.total_output_tokens += out_tok
-            usage.steps_taken = step_num
-
-            thought, calls = _parse_response(response.content or "")
-
-            # ── Finish (single finish call) ──────────────────────────────
-            if len(calls) == 1 and calls[0][0] == FINISH_TOOL:
-                tool_input = calls[0][1]
-                answer = tool_input.get("answer", response.content or "")
-                steps.append(
-                    AgentStep(
-                        step_num=step_num,
-                        thought=thought,
-                        tool_name=FINISH_TOOL,
-                        tool_input=tool_input,
-                        observation="",
-                        is_finish=True,
-                    )
-                )
-                parsed = (
-                    _coerce_response_format(str(answer), response_format, self._kit, self._prompt)
-                    if response_format is not None
-                    else None
-                )
-                return AgentResult(
-                    goal=goal,
-                    final_answer=str(answer),
-                    steps=steps,
-                    stop_reason=StopReason.FINISHED,
-                    usage=usage,
-                    parsed_output=parsed,
-                )
-
-            # ── Filter calls; intercept request_more_steps ───────────────
-            tool_calls, step_cap = self._filter_calls(calls, step_cap, steps, step_num, thought)
-            if not tool_calls:
-                continue
-
-            # ── Execute tools (parallel if multiple) ─────────────────────
-            exec_results = self._exec_sync(tool_calls)
-            usage.tools_called += len(exec_results)
-
-            # ── Record results; check circuit breaker ─────────────────────
-            consecutive_errors, cb_result = self._apply_results(
-                tool_calls,
-                exec_results,
-                steps,
-                seen_calls,
-                step_num,
-                thought,
-                consecutive_errors,
-                goal,
-                usage,
-            )
-            if cb_result is not None:
-                return cb_result
-
-        # ── Max steps reached ────────────────────────────────────────────
-        return AgentResult(
-            goal=goal,
-            final_answer=None,
-            steps=steps,
-            stop_reason=StopReason.MAX_STEPS,
-            usage=usage,
+        check_rate_limit(
+            self._rate_limiter, user_id or "default", 1, AgentRateLimitExceededError, logger
         )
+        state = self._load_checkpoint(run_id, goal) or _RunState(step_cap=max_steps)
+        usage = state.usage
+        while state.step_num < state.step_cap:
+            self._save_checkpoint(run_id, goal, state)
+            state.step_num += 1
 
-    # ── Async execution loop ──────────────────────────────────────────────────
-
-    async def _arun_loop(
-        self,
-        goal: str,
-        max_steps: int,
-        user_id: str,
-        _session_id: str | None,
-        response_format: type | None,
-        run_id: str | None = None,
-    ) -> AgentResult:
-        from ractogateway._models.chat import ChatConfig
-
-        self._check_rate_limit(user_id)
-
-        usage = AgentUsage()
-        steps: list[AgentStep] = []
-        consecutive_errors = 0
-        seen_calls: dict[str, str] = {}
-        step_cap = max_steps
-        step_num = 0
-        restored = self._load_checkpoint(run_id, goal)
-        if restored is not None:
-            usage, steps, consecutive_errors, seen_calls, step_cap, step_num = restored
-
-        while step_num < step_cap:
-            self._save_checkpoint(
-                run_id, goal, usage, steps, consecutive_errors, seen_calls, step_cap, step_num
-            )
-            step_num += 1
-
-            transcript = _build_transcript(goal, steps, seen_calls)
-            response = await self._kit.achat(
-                ChatConfig(user_message=transcript, prompt=self._prompt)
-            )
-
-            if hasattr(response, "usage") and isinstance(response.usage, dict):
-                raw: dict[str, Any] = response.usage
-                in_tok: int = int(raw.get("input_tokens") or raw.get("prompt_tokens") or 0)
-                out_tok: int = int(raw.get("output_tokens") or raw.get("completion_tokens") or 0)
-                usage.total_input_tokens += in_tok
-                usage.total_output_tokens += out_tok
-            usage.steps_taken = step_num
-
+            transcript = _build_transcript(goal, state.steps, state.seen_calls)
+            response = yield chat(ChatConfig(user_message=transcript, prompt=self._prompt))
+            tokens = getattr(response, "usage", None)
+            if isinstance(tokens, dict):
+                usage.total_input_tokens += int(
+                    tokens.get("input_tokens") or tokens.get("prompt_tokens") or 0
+                )
+                usage.total_output_tokens += int(
+                    tokens.get("output_tokens") or tokens.get("completion_tokens") or 0
+                )
+            usage.steps_taken = state.step_num
             thought, calls = _parse_response(response.content or "")
 
-            # ── Finish ───────────────────────────────────────────────────
             if len(calls) == 1 and calls[0][0] == FINISH_TOOL:
                 tool_input = calls[0][1]
-                answer = tool_input.get("answer", response.content or "")
-                steps.append(
+                answer = str(tool_input.get("answer", response.content or ""))
+                state.steps.append(
                     AgentStep(
-                        step_num=step_num,
+                        step_num=state.step_num,
                         thought=thought,
                         tool_name=FINISH_TOOL,
                         tool_input=tool_input,
@@ -942,51 +771,33 @@ class AgentPipeline:
                         is_finish=True,
                     )
                 )
-                parsed = (
-                    await _acoerce_response_format(
-                        str(answer), response_format, self._kit, self._prompt
+                parsed = None
+                if response_format is not None:
+                    parsed = yield from _response_format_steps(
+                        answer, response_format, chat, self._prompt
                     )
-                    if response_format is not None
-                    else None
-                )
                 return AgentResult(
                     goal=goal,
-                    final_answer=str(answer),
-                    steps=steps,
+                    final_answer=answer,
+                    steps=state.steps,
                     stop_reason=StopReason.FINISHED,
                     usage=usage,
                     parsed_output=parsed,
                 )
 
-            # ── Filter calls; intercept request_more_steps ───────────────
-            tool_calls, step_cap = self._filter_calls(calls, step_cap, steps, step_num, thought)
+            tool_calls = self._filter_calls(calls, state, thought)
             if not tool_calls:
                 continue
+            results = yield execute(tool_calls)
+            usage.tools_called += len(results)
+            broken = self._apply_results(tool_calls, results, state, thought, goal)
+            if broken is not None:
+                return broken
 
-            # ── Execute tools (parallel via asyncio.gather) ───────────────
-            exec_results = await self._exec_async(tool_calls)
-            usage.tools_called += len(exec_results)
-
-            # ── Record results; check circuit breaker ─────────────────────
-            consecutive_errors, cb_result = self._apply_results(
-                tool_calls,
-                exec_results,
-                steps,
-                seen_calls,
-                step_num,
-                thought,
-                consecutive_errors,
-                goal,
-                usage,
-            )
-            if cb_result is not None:
-                return cb_result
-
-        # ── Max steps reached ────────────────────────────────────────────
         return AgentResult(
             goal=goal,
             final_answer=None,
-            steps=steps,
+            steps=state.steps,
             stop_reason=StopReason.MAX_STEPS,
             usage=usage,
         )

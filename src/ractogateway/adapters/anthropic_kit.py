@@ -3,23 +3,17 @@
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, ClassVar
 
 from ractogateway._model_caps import (
     anthropic_caps,
     anthropic_effort,
     anthropic_thinking_param,
 )
+from ractogateway.adapters._request import RequestAdapter, history_messages, token_usage
 from ractogateway.adapters._sdk_compat import fit_to_signature
 from ractogateway.adapters._tool_messages import anthropic_tool_messages, pop_tool_kwargs
-from ractogateway.adapters.base import (
-    BaseLLMAdapter,
-    ChatTurn,
-    FinishReason,
-    LLMResponse,
-    ToolCallResult,
-)
-from ractogateway.exceptions import provider_errors
+from ractogateway.adapters.base import ChatTurn, FinishReason, LLMResponse, ToolCallResult
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.tools.registry import ToolRegistry
 
@@ -119,7 +113,25 @@ def _int_attr(obj: Any, name: str) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-class AnthropicLLMKit(BaseLLMAdapter):
+def anthropic_usage(raw: Any) -> dict[str, int]:
+    """Token usage of a message.
+
+    Anthropic's ``input_tokens`` excludes cached tokens; ``prompt_tokens`` is
+    ALL input, so it means the same for every provider.
+    """
+    if not raw:
+        return {}
+    read = _int_attr(raw, "cache_read_input_tokens")
+    write = _int_attr(raw, "cache_creation_input_tokens")
+    return token_usage(
+        _int_attr(raw, "input_tokens") + read + write,
+        _int_attr(raw, "output_tokens"),
+        cache_read_tokens=read,
+        cache_write_tokens=write,
+    )
+
+
+class AnthropicLLMKit(RequestAdapter):
     """Adapter for the Anthropic Messages API.
 
     Parameters
@@ -137,8 +149,14 @@ class AnthropicLLMKit(BaseLLMAdapter):
     """
 
     provider: str = "anthropic"
-    #: Receives ``tool_exchanges=`` and sends tool results as native messages.
-    supports_native_tool_messages: bool = True
+
+    _FINISH_REASONS: ClassVar[dict[str, FinishReason]] = {
+        "tool_use": FinishReason.TOOL_CALL,
+        "max_tokens": FinishReason.LENGTH,
+        "model_context_window_exceeded": FinishReason.LENGTH,
+        # Safety classifiers declined the request (HTTP 200).
+        "refusal": FinishReason.CONTENT_FILTER,
+    }
 
     def __init__(
         self,
@@ -191,19 +209,9 @@ class AnthropicLLMKit(BaseLLMAdapter):
     # Response normalisation
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _map_finish_reason(stop_reason: str | None) -> FinishReason:
-        mapping: dict[str | None, FinishReason] = {
-            "end_turn": FinishReason.STOP,
-            "tool_use": FinishReason.TOOL_CALL,
-            "max_tokens": FinishReason.LENGTH,
-            "model_context_window_exceeded": FinishReason.LENGTH,
-            "stop_sequence": FinishReason.STOP,
-            "pause_turn": FinishReason.STOP,
-            # Safety classifiers declined the request (HTTP 200).
-            "refusal": FinishReason.CONTENT_FILTER,
-        }
-        return mapping.get(stop_reason, FinishReason.STOP)
+    def _send(self, client: Any, request: dict[str, Any]) -> Any:
+        create = client.messages.create
+        return create(**fit_to_signature(create, request))
 
     def _normalise(self, response: Any) -> LLMResponse:
         text_parts: list[str] = []
@@ -224,91 +232,14 @@ class AnthropicLLMKit(BaseLLMAdapter):
                     )
                 )
 
-        content = "\n".join(text_parts) if text_parts else None
-        thinking = "\n".join(thinking_parts) if thinking_parts else None
-
-        # Usage
-        usage: dict[str, int] = {}
-        if response.usage:
-            # Anthropic's input_tokens excludes cached tokens; prompt_tokens is
-            # normalised to ALL input so it means the same for every provider.
-            cache_read = _int_attr(response.usage, "cache_read_input_tokens")
-            cache_write = _int_attr(response.usage, "cache_creation_input_tokens")
-            prompt_tokens = response.usage.input_tokens + cache_read + cache_write
-            usage = {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": response.usage.output_tokens,
-                "total_tokens": prompt_tokens + response.usage.output_tokens,
-            }
-            if cache_read:
-                usage["cache_read_tokens"] = cache_read
-            if cache_write:
-                usage["cache_write_tokens"] = cache_write
-
         return self._build_response(
-            content=content,
-            thinking=thinking,
+            content="\n".join(text_parts) if text_parts else None,
+            thinking="\n".join(thinking_parts) if thinking_parts else None,
             tool_calls=tool_calls,
             finish_reason=self._map_finish_reason(response.stop_reason),
-            usage=usage,
+            usage=anthropic_usage(response.usage),
             raw=response,
         )
-
-    # ------------------------------------------------------------------
-    # Execution
-    # ------------------------------------------------------------------
-
-    def run(
-        self,
-        prompt: RactoPrompt,
-        user_message: str,
-        *,
-        history: list[ChatTurn] | None = None,
-        tools: ToolRegistry | None = None,
-        temperature: float = 0.0,
-        max_tokens: int = 4096,
-        **kwargs: Any,
-    ) -> LLMResponse:
-        client = self._shared_client()
-        request = self._build_request(
-            prompt,
-            user_message,
-            history=history,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        with provider_errors("anthropic"):
-            create = client.messages.create
-            response = create(**fit_to_signature(create, request))
-        return self._normalise(response)
-
-    async def arun(
-        self,
-        prompt: RactoPrompt,
-        user_message: str,
-        *,
-        history: list[ChatTurn] | None = None,
-        tools: ToolRegistry | None = None,
-        temperature: float = 0.0,
-        max_tokens: int = 4096,
-        **kwargs: Any,
-    ) -> LLMResponse:
-        client = self._shared_client(async_=True)
-        request = self._build_request(
-            prompt,
-            user_message,
-            history=history,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        with provider_errors("anthropic"):
-            create = client.messages.create
-            response = await create(**fit_to_signature(create, request))
-        return self._normalise(response)
 
     # ------------------------------------------------------------------
     # Request building
@@ -335,15 +266,12 @@ class AnthropicLLMKit(BaseLLMAdapter):
         _atts = list(kwargs.pop("attachments", None) or [])
         _tmp = prompt.to_messages(user_message, attachments=_atts, provider="anthropic")
         user_content: Any = _tmp[1]["content"]
-        history_msgs = (
-            [{"role": t["role"], "content": t["content"]} for t in history] if history else []
-        )
         request: dict[str, Any] = {
             "model": self.model,
             "system": system_prompt,
             "messages": _append_followup(
                 [
-                    *history_msgs,
+                    *history_messages(history),
                     {"role": "user", "content": user_content},
                     *anthropic_tool_messages(exchanges),
                 ],

@@ -23,6 +23,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from ractogateway._steps import Steps, adrive, drive
+
 # The tool name that signals the agent is done
 FINISH_TOOL = "finish"
 
@@ -98,6 +100,22 @@ class ToolExecutor:
 
     # ── Sync execution ───────────────────────────────────────────────────────
 
+    def _attempts(self, tool_name: str, call: Callable[[], Any]) -> Steps[tuple[str, float]]:
+        """Call the tool, again after a failure, up to *max_retries* more times."""
+        if tool_name not in self._tools:
+            return f"ERROR: Unknown tool '{tool_name}'. Available: {', '.join(self.names)}", 0.0
+        t0 = time.perf_counter()
+        for attempt in range(self._max_retries + 1):
+            try:
+                result = yield call()
+                obs = _truncate(str(result) if result is not None else "OK (no output)")
+                break
+            except Exception as exc:  # noqa: BLE001 - user tool code: failure is retried, then reported to the agent
+                obs = f"ERROR executing '{tool_name}': {type(exc).__name__}: {exc}"
+                if attempt == self._max_retries:
+                    break
+        return obs, (time.perf_counter() - t0) * 1000.0
+
     def execute(self, tool_name: str, tool_input: dict[str, Any]) -> tuple[str, float]:
         """Execute *tool_name* synchronously, retrying up to *max_retries* times on exception.
 
@@ -106,24 +124,7 @@ class ToolExecutor:
         tuple[str, float]
             ``(observation, duration_ms)``
         """
-        if tool_name not in self._tools:
-            return (
-                f"ERROR: Unknown tool '{tool_name}'. Available: {', '.join(self.names)}",
-                0.0,
-            )
-        t0 = time.perf_counter()
-        last_exc: BaseException = RuntimeError("no attempts")
-        for attempt in range(self._max_retries + 1):
-            try:
-                result = self._tools[tool_name](**tool_input)
-                obs = _truncate(str(result) if result is not None else "OK (no output)")
-                return obs, (time.perf_counter() - t0) * 1000.0
-            except Exception as exc:  # noqa: BLE001 - user tool code: failure is retried, then reported to the agent
-                last_exc = exc
-                if attempt < self._max_retries:
-                    continue
-        obs = f"ERROR executing '{tool_name}': {type(last_exc).__name__}: {last_exc}"
-        return obs, (time.perf_counter() - t0) * 1000.0
+        return drive(self._attempts(tool_name, lambda: self._tools[tool_name](**tool_input)))
 
     # ── Async execution ───────────────────────────────────────────────────────
 
@@ -138,29 +139,15 @@ class ToolExecutor:
         tuple[str, float]
             ``(observation, duration_ms)``
         """
-        if tool_name not in self._tools:
-            return (
-                f"ERROR: Unknown tool '{tool_name}'. Available: {', '.join(self.names)}",
-                0.0,
-            )
-        fn = self._tools[tool_name]
-        t0 = time.perf_counter()
-        last_exc: BaseException = RuntimeError("no attempts")
-        for attempt in range(self._max_retries + 1):
-            try:
-                if asyncio.iscoroutinefunction(fn):
-                    result = await fn(**tool_input)
-                else:
-                    loop = asyncio.get_running_loop()
-                    result = await loop.run_in_executor(None, functools.partial(fn, **tool_input))
-                obs = _truncate(str(result) if result is not None else "OK (no output)")
-                return obs, (time.perf_counter() - t0) * 1000.0
-            except Exception as exc:  # noqa: BLE001 - user tool code: failure is retried, then reported to the agent
-                last_exc = exc
-                if attempt < self._max_retries:
-                    continue
-        obs = f"ERROR executing '{tool_name}': {type(last_exc).__name__}: {last_exc}"
-        return obs, (time.perf_counter() - t0) * 1000.0
+
+        async def call() -> Any:
+            fn = self._tools[tool_name]
+            if asyncio.iscoroutinefunction(fn):
+                return await fn(**tool_input)
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(None, functools.partial(fn, **tool_input))
+
+        return await adrive(self._attempts(tool_name, call))
 
     async def aexecute_parallel(
         self,
@@ -201,23 +188,26 @@ def make_finish_tool() -> tuple[str, Callable]:  # type: ignore[type-arg]
     return FINISH_TOOL, finish
 
 
+def _search_observation(result: Any) -> str:
+    """Text of the best five search results."""
+    # Support RetrievalResult.chunks or plain list
+    chunks = getattr(result, "chunks", None) or getattr(result, "results", None) or []
+    if chunks:
+        parts = []
+        for i, chunk in enumerate(chunks[:5], 1):
+            text = getattr(chunk, "text", None) or getattr(chunk, "content", None) or str(chunk)
+            parts.append(f"[Result {i}] {text}")
+        return "\n\n".join(parts)
+    return str(result)
+
+
 def make_rag_tool(rag_pipeline: Any) -> tuple[str, Callable]:  # type: ignore[type-arg]
     """Return a ``rag_search`` tool backed by a ``RactoRAG`` pipeline."""
 
     def rag_search(query: str) -> str:
         """Search the knowledge base for information relevant to the query."""
         result = rag_pipeline.search(query)
-        # Support RetrievalResult.chunks or plain list
-        chunks = getattr(result, "chunks", None) or getattr(result, "results", None) or []
-        if chunks:
-            parts = []
-            for i, chunk in enumerate(chunks[:5], 1):
-                text = (
-                    getattr(chunk, "text", None) or getattr(chunk, "content", None) or str(chunk)
-                )
-                parts.append(f"[Result {i}] {text}")
-            return "\n\n".join(parts)
-        return str(result)
+        return _search_observation(result)
 
     return "rag_search", rag_search
 
@@ -228,16 +218,7 @@ def make_rag_tool_async(rag_pipeline: Any) -> tuple[str, Callable]:  # type: ign
     async def rag_search(query: str) -> str:
         """Search the knowledge base for information relevant to the query."""
         result = await rag_pipeline.asearch(query)
-        chunks = getattr(result, "chunks", None) or getattr(result, "results", None) or []
-        if chunks:
-            parts = []
-            for i, chunk in enumerate(chunks[:5], 1):
-                text = (
-                    getattr(chunk, "text", None) or getattr(chunk, "content", None) or str(chunk)
-                )
-                parts.append(f"[Result {i}] {text}")
-            return "\n\n".join(parts)
-        return str(result)
+        return _search_observation(result)
 
     return "rag_search", rag_search
 

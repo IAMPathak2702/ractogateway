@@ -24,11 +24,14 @@ Example::
 from __future__ import annotations
 
 import asyncio
+import warnings
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from ractogateway._models.chat import ChatConfig
 from ractogateway._security import iter_files_within
+from ractogateway._steps import Steps, adrive, drive
 from ractogateway.adapters.base import LLMResponse
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.rag._models.document import Chunk, Document
@@ -186,8 +189,6 @@ class RactoRAG:
                 all_chunks.extend(chunks)
             except Exception as exc:  # noqa: BLE001 - per-file isolation in batch ingest: failure logged, file skipped
                 # Log and continue rather than aborting the entire batch
-                import warnings
-
                 warnings.warn(f"Failed to ingest {file_path}: {exc}", stacklevel=2)
         return all_chunks
 
@@ -226,18 +227,22 @@ class RactoRAG:
     ) -> list[Chunk]:
         """Async variant of :meth:`ingest_dir`."""
         root = Path(directory)
-        tasks = []
+        files = []
         for file_path in iter_files_within(root, pattern):
             if not file_path.is_file():
                 continue
             if file_path.suffix.lower() not in self._reader_registry.supported_extensions:
                 continue
-            tasks.append(self.aingest(file_path, **metadata))
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+            files.append(file_path)
+        results = await asyncio.gather(
+            *(self.aingest(file_path, **metadata) for file_path in files), return_exceptions=True
+        )
         all_chunks: list[Chunk] = []
-        for r in results:
+        for file_path, r in zip(files, results, strict=True):
             if isinstance(r, list):
                 all_chunks.extend(r)
+            else:
+                warnings.warn(f"Failed to ingest {file_path}: {r}", stacklevel=2)
         return all_chunks
 
     async def aingest_text(
@@ -293,6 +298,34 @@ class RactoRAG:
     # RAG Query (retrieve + generate)
     # ==================================================================
 
+    def _query_steps(
+        self,
+        question: str,
+        retrieve: Callable[..., Any],
+        chat: Callable[[ChatConfig], Any],
+        *,
+        top_k: int,
+        filters: dict[str, Any] | None,
+        prompt: RactoPrompt | None,
+        **options: Any,
+    ) -> Steps[RAGResponse]:
+        """Retrieve, build the context and ask the model."""
+        sources = yield retrieve(question, top_k=top_k, filters=filters)
+        context = self._build_context(sources)
+        user_message = self._context_template.format(context=context, question=question)
+        config = ChatConfig(
+            user_message=user_message,
+            prompt=prompt or self._default_prompt,
+            **options,
+        )
+        answer: LLMResponse = yield chat(config)
+        return RAGResponse(
+            answer=answer,
+            sources=sources,
+            query=question,
+            context_used=context,
+        )
+
     def query(
         self,
         question: str,
@@ -329,24 +362,17 @@ class RactoRAG:
         RuntimeError
             If no ``llm_kit`` was provided.
         """
-        self._require_llm_kit()
-        sources = self.retrieve(question, top_k=top_k, filters=filters)
-        context = self._build_context(sources)
-        user_message = self._context_template.format(context=context, question=question)
-        config = ChatConfig(
-            user_message=user_message,
-            prompt=prompt or self._default_prompt,
+        steps = self._query_steps(
+            question,
+            self.retrieve,
+            self._require_llm_kit().chat,
+            top_k=top_k,
+            filters=filters,
+            prompt=prompt,
             temperature=temperature,
             max_tokens=max_tokens,
         )
-        llm_kit = self._require_llm_kit()
-        answer: LLMResponse = llm_kit.chat(config)
-        return RAGResponse(
-            answer=answer,
-            sources=sources,
-            query=question,
-            context_used=context,
-        )
+        return drive(steps)
 
     async def aquery(
         self,
@@ -358,24 +384,17 @@ class RactoRAG:
         max_tokens: int = 2048,
     ) -> RAGResponse:
         """Async variant of :meth:`query`."""
-        self._require_llm_kit()
-        sources = await self.aretrieve(question, top_k=top_k, filters=filters)
-        context = self._build_context(sources)
-        user_message = self._context_template.format(context=context, question=question)
-        config = ChatConfig(
-            user_message=user_message,
-            prompt=prompt or self._default_prompt,
+        steps = self._query_steps(
+            question,
+            self.aretrieve,
+            self._require_llm_kit().achat,
+            top_k=top_k,
+            filters=filters,
+            prompt=prompt,
             temperature=temperature,
             max_tokens=max_tokens,
         )
-        llm_kit = self._require_llm_kit()
-        answer: LLMResponse = await llm_kit.achat(config)
-        return RAGResponse(
-            answer=answer,
-            sources=sources,
-            query=question,
-            context_used=context,
-        )
+        return await adrive(steps)
 
     # ==================================================================
     # Convenience properties

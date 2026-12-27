@@ -130,6 +130,12 @@ def _ollama_is_reachable(base_url: str = _OLLAMA_DEFAULT_URL) -> bool:
         return False
 
 
+def _ollama_options(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Ollama ``options`` for the generation settings present in *kwargs*."""
+    names = {"temperature": "temperature", "max_tokens": "num_predict", "num_ctx": "num_ctx"}
+    return {option: kwargs[key] for key, option in names.items() if key in kwargs}
+
+
 class OllamaBackend(BaseLocalBackend):
     """Backend that delegates inference to a running Ollama server.
 
@@ -239,11 +245,7 @@ class OllamaBackend(BaseLocalBackend):
     ) -> str:
         ollama = _require_ollama_sdk()
         client = ollama.Client(host=self._base_url)
-        options: dict[str, Any] = {}
-        if "temperature" in kwargs:
-            options["temperature"] = kwargs["temperature"]
-        if "max_tokens" in kwargs:
-            options["num_predict"] = kwargs["max_tokens"]
+        options = _ollama_options(kwargs)
         response = client.chat(
             model=model.ollama_tag,
             messages=messages,
@@ -259,11 +261,7 @@ class OllamaBackend(BaseLocalBackend):
     ) -> Iterator[str]:
         ollama = _require_ollama_sdk()
         client = ollama.Client(host=self._base_url)
-        options: dict[str, Any] = {}
-        if "temperature" in kwargs:
-            options["temperature"] = kwargs["temperature"]
-        if "max_tokens" in kwargs:
-            options["num_predict"] = kwargs["max_tokens"]
+        options = _ollama_options(kwargs)
         for chunk in client.chat(
             model=model.ollama_tag,
             messages=messages,

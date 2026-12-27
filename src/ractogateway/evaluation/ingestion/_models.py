@@ -267,8 +267,10 @@ class IngestionReport(BaseModel):
             lines.append(f"**Inputs:** {stats}")
         counts = self.issue_counts()
         lines += [
-            f"**Issues:** {counts.get('error', 0)} error(s), "
-            f"{counts.get('warning', 0)} warning(s), {counts.get('info', 0)} info",
+            (
+                f"**Issues:** {counts.get('error', 0)} error(s), "
+                f"{counts.get('warning', 0)} warning(s), {counts.get('info', 0)} info"
+            ),
             "",
             "| check | score | threshold | passed | issues | note |",
             "|---|---|---|---|---|---|",

@@ -44,50 +44,28 @@ class PdfReader(BaseReader):
     def supported_extensions(self) -> frozenset[str]:
         return frozenset({".pdf"})
 
-    def _read_path(self, path: Path) -> Document:
-        pypdf = _require_pypdf()
-        pages_text: list[str] = []
-        page_map: list[tuple[int, str]] = []
-
-        with pypdf.PdfReader(str(path)) as reader:
-            total_pages = len(reader.pages)
-            for i, page in enumerate(reader.pages):
-                text = page.extract_text() or ""
-                pages_text.append(text)
-                page_map.append((i + 1, text))
-
-        full_text = "\n\n".join(t for t in pages_text if t.strip())
+    @staticmethod
+    def _document(stream: Any, source: str, metadata: dict[str, Any]) -> Document:
+        """Extract the text of every page of *stream* (a path or a binary file)."""
+        with _require_pypdf().PdfReader(stream) as reader:
+            pages = [page.extract_text() or "" for page in reader.pages]
         return Document(
-            content=full_text,
-            source=str(path.resolve()),
+            content="\n\n".join(text for text in pages if text.strip()),
+            source=source,
             metadata={
-                "extension": ".pdf",
-                "filename": path.name,
-                "size_bytes": path.stat().st_size,
-                "total_pages": total_pages,
-                "page_map": page_map,
+                **metadata,
+                "total_pages": len(pages),
+                "page_map": list(enumerate(pages, 1)),
             },
         )
+
+    def _read_path(self, path: Path) -> Document:
+        metadata = {
+            "extension": ".pdf",
+            "filename": path.name,
+            "size_bytes": path.stat().st_size,
+        }
+        return self._document(str(path), str(path.resolve()), metadata)
 
     def _read_bytes(self, data: bytes, *, source_label: str = "<bytes>") -> Document:
-        pypdf = _require_pypdf()
-        pages_text: list[str] = []
-        page_map: list[tuple[int, str]] = []
-
-        with pypdf.PdfReader(io.BytesIO(data)) as reader:
-            total_pages = len(reader.pages)
-            for i, page in enumerate(reader.pages):
-                text = page.extract_text() or ""
-                pages_text.append(text)
-                page_map.append((i + 1, text))
-
-        full_text = "\n\n".join(t for t in pages_text if t.strip())
-        return Document(
-            content=full_text,
-            source=source_label,
-            metadata={
-                "size_bytes": len(data),
-                "total_pages": total_pages,
-                "page_map": page_map,
-            },
-        )
+        return self._document(io.BytesIO(data), source_label, {"size_bytes": len(data)})

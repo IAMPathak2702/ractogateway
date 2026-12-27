@@ -8,14 +8,12 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from ractogateway.rag.embedders._api import ApiEmbedder
 from ractogateway.rag.embedders._utils import (
-    batched,
     get_field,
-    postprocess,
     require_module,
     to_matrix,
 )
-from ractogateway.rag.embedders.base import BaseEmbedder
 
 
 def _require_cohere() -> Any:
@@ -47,7 +45,7 @@ def _extract_float_embeddings(response: Any) -> list[list[float]]:
     raise ValueError("Cohere response did not contain float embeddings.")
 
 
-class CohereEmbedder(BaseEmbedder):
+class CohereEmbedder(ApiEmbedder):
     """Embed texts using the Cohere Embed API (100+ languages).
 
     Documents are sent with ``input_type="search_document"`` and queries
@@ -77,6 +75,8 @@ class CohereEmbedder(BaseEmbedder):
         Custom API base URL (e.g. a private deployment).
     """
 
+    _DIMS = _KNOWN_DIMS
+
     def __init__(
         self,
         model: str = "embed-multilingual-v3.0",
@@ -96,22 +96,11 @@ class CohereEmbedder(BaseEmbedder):
         self._batch_size = max(1, min(batch_size, _MAX_BATCH))
         self._normalize = normalize
         self._dimensions = dimensions
-        self._document_input_type = document_input_type
-        self._query_input_type = query_input_type
+        self._document_mode = document_input_type
+        self._query_mode = query_input_type
         self._truncate = truncate
         self._timeout = timeout
         self._base_url = base_url
-
-    @property
-    def model(self) -> str:
-        """The model id this embedder was configured with."""
-        return self._model
-
-    @property
-    def dimension(self) -> int:
-        if self._dimensions is not None:
-            return self._dimensions
-        return _KNOWN_DIMS.get(self._model, -1)
 
     def _client_kwargs(self) -> dict[str, Any]:
         kw: dict[str, Any] = {}
@@ -136,35 +125,13 @@ class CohereEmbedder(BaseEmbedder):
             kw["output_dimension"] = self._dimensions
         return kw
 
-    def _finish(self, vectors: list[list[float]]) -> list[list[float]]:
-        return postprocess(vectors, dimensions=self._dimensions, normalize=self._normalize)
-
-    def _run(self, texts: list[str], input_type: str) -> list[list[float]]:
+    def _connect(self, *, async_: bool) -> Any:
         cohere = _require_cohere()
-        client = cohere.ClientV2(**self._client_kwargs())
-        out: list[list[float]] = []
-        for batch in batched(texts, self._batch_size):
-            response = client.embed(**self._call_kwargs(batch, input_type))
-            out.extend(_extract_float_embeddings(response))
-        return self._finish(out)
+        cls = cohere.AsyncClientV2 if async_ else cohere.ClientV2
+        return cls(**self._client_kwargs())
 
-    async def _arun(self, texts: list[str], input_type: str) -> list[list[float]]:
-        cohere = _require_cohere()
-        client = cohere.AsyncClientV2(**self._client_kwargs())
-        out: list[list[float]] = []
-        for batch in batched(texts, self._batch_size):
-            response = await client.embed(**self._call_kwargs(batch, input_type))
-            out.extend(_extract_float_embeddings(response))
-        return self._finish(out)
+    def _request(self, client: Any, batch: list[str], mode: Any) -> Any:
+        return client.embed(**self._call_kwargs(batch, mode))
 
-    def embed(self, texts: list[str]) -> list[list[float]]:
-        return self._run(texts, self._document_input_type)
-
-    async def aembed(self, texts: list[str]) -> list[list[float]]:
-        return await self._arun(texts, self._document_input_type)
-
-    def embed_query(self, text: str) -> list[float]:
-        return self._run([text], self._query_input_type)[0]
-
-    async def aembed_query(self, text: str) -> list[float]:
-        return (await self._arun([text], self._query_input_type))[0]
+    def _vectors(self, response: Any, count: int) -> list[list[float]]:
+        return _extract_float_embeddings(response)

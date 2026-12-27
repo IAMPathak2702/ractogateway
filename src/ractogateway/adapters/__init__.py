@@ -5,12 +5,30 @@ LLM providers. Each adapter translates tool schemas, handles request
 formatting, and standardizes response parsing.
 """
 
-from ractogateway.adapters.base import (
-    BaseLLMAdapter,
-    FinishReason,
-    LLMResponse,
-    ToolCallResult,
-)
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.adapters.base import (
+        BaseLLMAdapter,
+        FinishReason,
+        LLMResponse,
+        ToolCallResult,
+    )
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.adapters.base": (
+                "BaseLLMAdapter",
+                "FinishReason",
+                "LLMResponse",
+                "ToolCallResult",
+            )
+        },
+    )
+
 
 __all__ = [
     "BaseLLMAdapter",

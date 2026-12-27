@@ -301,6 +301,46 @@ class RactoTrainingExample:
 # ---------------------------------------------------------------------------
 
 
+def _plain_messages(record: dict[str, Any]) -> list[RactoTrainingMessage]:
+    """Role / content messages of a JSONL record."""
+    return [
+        RactoTrainingMessage(
+            role=m["role"],
+            content=m["content"] if isinstance(m["content"], str) else str(m["content"]),
+        )
+        for m in record.get("messages", [])
+    ]
+
+
+def _chat_errors(example: Any, turns: list[Any]) -> list[str]:
+    """Problems for providers that take user / assistant messages."""
+    roles = [m.role for m in turns]
+    errors = [f"Missing '{role}' message." for role in ("user", "assistant") if role not in roles]
+    if roles[-1] != "assistant":
+        errors.append(f"Last message must be 'assistant', got '{roles[-1]}'.")
+    errors += [
+        f"Empty content in '{m.role}' message."
+        for m in example.messages
+        if not m.content.strip() and not m.attachments
+    ]
+    return errors
+
+
+def _gemini_errors(_example: Any, turns: list[Any]) -> list[str]:
+    """Problems for Gemini, which needs matching user / assistant pairs."""
+    errors: list[str] = []
+    if len(turns) < _SINGLE_TURN_MESSAGE_COUNT:
+        errors.append("Gemini needs at least one user+assistant pair.")
+    users = sum(1 for m in turns if m.role == "user")
+    assistants = sum(1 for m in turns if m.role == "assistant")
+    if users != assistants:
+        errors.append(
+            f"Gemini requires equal user/assistant turns, got {users} user / "
+            f"{assistants} assistant."
+        )
+    return errors
+
+
 class RactoDataset:
     """An ordered collection of :class:`RactoTrainingExample` objects.
 
@@ -415,29 +455,13 @@ class RactoDataset:
             record = json.loads(line)
 
             if provider in ("openai", "generic"):
-                msgs = [
-                    RactoTrainingMessage(
-                        role=m["role"],
-                        content=m["content"]
-                        if isinstance(m["content"], str)
-                        else str(m["content"]),
-                    )
-                    for m in record.get("messages", [])
-                ]
+                msgs = _plain_messages(record)
 
             elif provider == "anthropic":
                 msgs = []
                 if "system" in record:
                     msgs.append(RactoTrainingMessage(role="system", content=record["system"]))
-                msgs += [
-                    RactoTrainingMessage(
-                        role=m["role"],
-                        content=m["content"]
-                        if isinstance(m["content"], str)
-                        else str(m["content"]),
-                    )
-                    for m in record.get("messages", [])
-                ]
+                msgs += _plain_messages(record)
 
             elif provider == "gemini":
                 if "text_input" in record:
@@ -528,44 +552,18 @@ class RactoDataset:
             A list of human-readable error strings.  An empty list means
             the dataset is ready to use.
         """
-        errors: list[str] = []
-
         if len(self) == 0:
-            errors.append("Dataset is empty.")
-            return errors
-
+            return ["Dataset is empty."]
+        check = _gemini_errors if provider == "gemini" else _chat_errors
+        known = provider in ("openai", "generic", "anthropic", "gemini")
+        errors: list[str] = []
         for i, ex in enumerate(self._examples):
-            non_system = [m for m in ex.messages if m.role != "system"]
-
-            if not non_system:
-                errors.append(f"[example {i}] No user/assistant messages found.")
-                continue
-
-            if provider in ("openai", "generic", "anthropic"):
-                if not any(m.role == "user" for m in non_system):
-                    errors.append(f"[example {i}] Missing 'user' message.")
-                if not any(m.role == "assistant" for m in non_system):
-                    errors.append(f"[example {i}] Missing 'assistant' message.")
-                if non_system[-1].role != "assistant":
-                    errors.append(
-                        f"[example {i}] Last message must be 'assistant', "
-                        f"got '{non_system[-1].role}'."
-                    )
-                for m in ex.messages:
-                    if not m.content.strip() and not m.attachments:
-                        errors.append(f"[example {i}] Empty content in '{m.role}' message.")
-
-            elif provider == "gemini":
-                if len(non_system) < _SINGLE_TURN_MESSAGE_COUNT:
-                    errors.append(f"[example {i}] Gemini needs at least one user+assistant pair.")
-                user_count = sum(1 for m in non_system if m.role == "user")
-                asst_count = sum(1 for m in non_system if m.role == "assistant")
-                if user_count != asst_count:
-                    errors.append(
-                        f"[example {i}] Gemini requires equal user/assistant turns, "
-                        f"got {user_count} user / {asst_count} assistant."
-                    )
-
+            turns = [m for m in ex.messages if m.role != "system"]
+            if not turns:
+                found = ["No user/assistant messages found."]
+            else:
+                found = check(ex, turns) if known else []
+            errors += [f"[example {i}] {error}" for error in found]
         return errors
 
     # ------------------------------------------------------------------

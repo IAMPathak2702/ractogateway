@@ -63,18 +63,38 @@ Install extras::
     pip install ractogateway[local]            # ollama + llamacpp (all)
 """
 
-from ._backends import LlamaCppBackend, OllamaBackend
-from ._registry import MODEL_REGISTRY, LocalModelInfo, resolve_model
-from .kit import BackendType, DownloadStatus, LocalLLMKit, LocalResponse
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ._backends import LlamaCppBackend, OllamaBackend
+    from ._registry import MODEL_REGISTRY, LocalModelInfo, resolve_model
+    from .kit import BackendType, DownloadStatus, LocalLLMKit, LocalResponse
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.local._backends": ("LlamaCppBackend", "OllamaBackend"),
+            "ractogateway.local._registry": ("MODEL_REGISTRY", "LocalModelInfo", "resolve_model"),
+            "ractogateway.local.kit": (
+                "BackendType",
+                "DownloadStatus",
+                "LocalLLMKit",
+                "LocalResponse",
+            ),
+        },
+    )
+
 
 __all__ = [
+    "MODEL_REGISTRY",
     "BackendType",
     "DownloadStatus",
     "LlamaCppBackend",
     "LocalLLMKit",
     "LocalModelInfo",
     "LocalResponse",
-    "MODEL_REGISTRY",
     "OllamaBackend",
     "resolve_model",
 ]

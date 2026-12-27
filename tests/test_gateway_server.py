@@ -15,6 +15,7 @@ from ractogateway._models.embedding import EmbeddingConfig, EmbeddingResponse, E
 from ractogateway._models.stream import StreamChunk, StreamDelta
 from ractogateway.adapters.base import FinishReason, LLMResponse
 from ractogateway.exceptions import RactoGatewayRateLimitError
+from ractogateway.pricing import ModelPricing
 from ractogateway.server._config import GatewayServerConfig
 from ractogateway.server._convert import RequestError, to_chat_config, to_completion
 
@@ -77,6 +78,15 @@ class EchoKit:
 def _client(kit: Any = None, **cfg: Any) -> TestClient:
     config = GatewayServerConfig(**{"allow_any_model": False, **cfg})
     return TestClient(create_app(config, kits={"echo": kit or EchoKit()}))
+
+
+def _priced_kit() -> EchoKit:
+    """A kit with a known price, so a call is not estimated at the dearest model's rate."""
+    kit = EchoKit()
+    kit.price_table = {  # type: ignore[attr-defined]
+        "echo-1": ModelPricing(input_per_million=0.1, output_per_million=0.1)
+    }
+    return kit
 
 
 def _chat_body(**extra: Any) -> dict[str, Any]:
@@ -262,9 +272,9 @@ class TestServer:
         assert response.json()["error"]["code"] == "rate_limit_exceeded"
 
     def test_guardrails_and_budget_applied(self) -> None:
-        kit = EchoKit()
+        kit = _priced_kit()
         client = _client(
-            kit, pii_redaction=True, block_prompt_injection=True, budget_usd_per_day=0.0015
+            kit, pii_redaction=True, block_prompt_injection=True, budget_usd_per_day=0.0025
         )
         ok = client.post(
             "/v1/chat/completions",
@@ -279,7 +289,7 @@ class TestServer:
         )
         assert injected.status_code == 400
         assert injected.json()["error"]["code"] == "guardrail_violation"
-        # Two calls at $0.001 exceed the $0.0015 budget for the same client.
+        # A third call at $0.001 would exceed the $0.0025 budget for the same client.
         client.post("/v1/chat/completions", json=_chat_body(user="u1"))
         client.post("/v1/chat/completions", json=_chat_body(user="u1"))
         over = client.post("/v1/chat/completions", json=_chat_body(user="u1"))
@@ -425,9 +435,9 @@ class TestServerHardening:
         assert response.status_code == 404
 
     def test_f09_identity_comes_from_key_not_body(self) -> None:
-        # $0.001 per call, $0.0015 budget: the 3rd call by the same key must be refused
+        # $0.001 per call, $0.0025 budget: the 3rd call by the same key must be refused
         # even though the body claims a different 'user' each time.
-        client = _client(api_keys=["k1"], budget_usd_per_day=0.0015)
+        client = _client(_priced_kit(), api_keys=["k1"], budget_usd_per_day=0.0025)
         headers = {"Authorization": "Bearer k1"}
         codes = [
             client.post(

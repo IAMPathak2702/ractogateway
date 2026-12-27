@@ -282,42 +282,42 @@ class HtmlTableExtractor:
         tables: list[HtmlTableData] = []
         for table_match in self._TABLE_RE.finditer(html):
             table_html = table_match.group(1)
-            rows: list[list[str]] = []
-            for row_match in self._ROW_RE.finditer(table_html):
-                cells = [
-                    self._TAG_RE.sub("", cell_match.group(1)).strip()
-                    for cell_match in self._CELL_RE.finditer(row_match.group(1))
-                ]
-                if cells:
-                    rows.append(cells)
+            rows = [row for m in self._ROW_RE.finditer(table_html) if (row := self._cells(m[1]))]
             if not rows:
                 continue
-            has_th = bool(re.search(r"<th", table_html, re.IGNORECASE))
-            headers = rows[0] if has_th else []
-            data_rows = rows[1:] if has_th else rows
-            numeric_cols: list[int] = []
-            if data_rows:
-                for col_idx in range(len(data_rows[0])):
-                    col_vals = [row[col_idx] for row in data_rows if col_idx < len(row)]
-                    if (
-                        col_vals
-                        and sum(1 for v in col_vals if re.match(r"^[\d,.\s]+$", v.strip()))
-                        > len(col_vals) * 0.5
-                    ):
-                        numeric_cols.append(col_idx)
-            all_text = " ".join(headers + [c for row in data_rows[:3] for c in row]).casefold()
-            if any(w in all_text for w in ["invoice", "bill", "gst", "tax"]):
-                inferred = "invoice"
-            elif any(w in all_text for w in ["balance", "debit", "credit", "account"]):
-                inferred = "bank_statement"
-            else:
-                inferred = "generic"
+            n_headers = 1 if re.search(r"<th", table_html, re.IGNORECASE) else 0
+            headers, data_rows = [c for row in rows[:n_headers] for c in row], rows[n_headers:]
             tables.append(
                 HtmlTableData(
                     headers=headers,
                     rows=data_rows,
-                    numeric_columns=numeric_cols,
-                    inferred_type=inferred,
+                    numeric_columns=self._numeric_columns(data_rows),
+                    inferred_type=self._infer_type(headers, data_rows),
                 )
             )
         return tables
+
+    def _cells(self, row_html: str) -> list[str]:
+        return [
+            self._TAG_RE.sub("", cell.group(1)).strip()
+            for cell in self._CELL_RE.finditer(row_html)
+        ]
+
+    @staticmethod
+    def _numeric_columns(rows: list[list[str]]) -> list[int]:
+        """Columns in which more than half of the values are numbers."""
+        numeric: list[int] = []
+        for col in range(len(rows[0]) if rows else 0):
+            values = [row[col] for row in rows if col < len(row)]
+            if sum(1 for v in values if re.match(r"^[\d,.\s]+$", v)) > len(values) * 0.5:
+                numeric.append(col)
+        return numeric
+
+    @staticmethod
+    def _infer_type(headers: list[str], rows: list[list[str]]) -> str:
+        text = " ".join(headers + [c for row in rows[:3] for c in row]).casefold()
+        if any(w in text for w in ("invoice", "bill", "gst", "tax")):
+            return "invoice"
+        if any(w in text for w in ("balance", "debit", "credit", "account")):
+            return "bank_statement"
+        return "generic"

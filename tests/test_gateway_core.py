@@ -811,7 +811,7 @@ class TestSpendBudget:
             def chat(self, config: ChatConfig) -> LLMResponse:
                 return LLMResponse(content="x", cost_usd=0.6)
 
-        kit = GuardedKit(Kit(), budget=SpendBudget(1.0))
+        kit = GuardedKit(Kit(), budget=SpendBudget(1.5))
         kit.chat(ChatConfig(user_message="1"), user_id="u")
         kit.chat(ChatConfig(user_message="2"), user_id="u")
         with pytest.raises(BudgetExceededError):

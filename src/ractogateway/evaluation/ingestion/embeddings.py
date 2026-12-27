@@ -8,10 +8,11 @@ import inspect
 import math
 import random
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ractogateway._steps import Steps, adrive, drive
 from ractogateway.evaluation._stats import mean, median, stdev
 from ractogateway.evaluation.ingestion._common import (
     CheckOutcome,
@@ -214,58 +215,75 @@ def check_norms(es: EmbeddingSet, cfg: EvalConfig, dim: int | None) -> CheckOutc
     )
 
 
-def check_vector_duplicates(es: EmbeddingSet, cfg: EvalConfig, dim: int | None) -> CheckOutcome:
-    col = IssueCollector("embedding_duplicates", cfg.max_issues_per_code)
-    th = cfg.thresholds
-    valid = _valid_vectors(es, dim)
-    if len(valid) < 2:
-        return skipped("embedding_duplicates", "fewer than two valid vectors")
-    pairs: list[tuple[int, int, float]] = []
+VectorPair = tuple[int, int, float]  # (first index, second index, cosine)
+
+
+def _identical_pairs(valid: Sequence[tuple[int, list[float]]]) -> list[VectorPair]:
+    pairs: list[VectorPair] = []
     seen: dict[tuple[float, ...], int] = {}
     for i, v in valid:
-        key = tuple(round(x, 6) for x in v)
-        if key in seen:
-            pairs.append((seen[key], i, 1.0))
-        else:
-            seen[key] = i
-    np = _numpy()
-    near_checked = False
-    if np is not None and len(valid) <= 20000:
-        near_checked = True
-        idx = [i for i, _ in valid]
-        mat = np.asarray([v for _, v in valid], dtype=float)
-        norms = np.linalg.norm(mat, axis=1, keepdims=True)
-        norms[norms == 0] = 1.0
-        mat = mat / norms
-        exact = {(a, b) for a, b, _ in pairs}
-        block = 1024
-        for s in range(0, len(idx), block):
-            sims = mat[s : s + block] @ mat.T
-            rows, cols = np.nonzero(sims > th.duplicate_vector_cosine)
-            for r, c in zip(rows.tolist(), cols.tolist(), strict=True):
-                a, b = idx[s + r], idx[c]
-                if a < b and (a, b) not in exact:
-                    pairs.append((a, b, float(sims[r, c])))
-    dup = 0
+        first = seen.setdefault(tuple(round(x, 6) for x in v), i)
+        if first != i:
+            pairs.append((first, i, 1.0))
+    return pairs
+
+
+def _similar_pairs(
+    np: Any, valid: Sequence[tuple[int, list[float]]], min_cosine: float
+) -> Iterator[VectorPair]:
+    """Every pair above *min_cosine*, compared in blocks to bound memory."""
+    idx = [i for i, _ in valid]
+    mat = np.asarray([v for _, v in valid], dtype=float)
+    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    mat = mat / norms
+    block = 1024
+    for s in range(0, len(idx), block):
+        sims = mat[s : s + block] @ mat.T
+        rows, cols = np.nonzero(sims > min_cosine)
+        for r, c in zip(rows.tolist(), cols.tolist(), strict=True):
+            if idx[s + r] < idx[c]:
+                yield idx[s + r], idx[c], float(sims[r, c])
+
+
+def _add_duplicate_vectors(
+    col: IssueCollector, es: EmbeddingSet, pairs: Sequence[VectorPair]
+) -> int:
+    """Report each vector that repeats another one although the texts differ."""
     flagged: set[int] = set()
     for a, b, sim in pairs:
         ta, tb = es.texts[a], es.texts[b]
+        known = ta is not None and tb is not None
         same_text = ta is not None and tb is not None and ta.strip() == tb.strip()
         if same_text or b in flagged:
             continue
         flagged.add(b)
-        dup += 1
         col.add(
             "duplicate_vector",
-            "error" if ta is not None and tb is not None else "warning",
+            "error" if known else "warning",
             f"vector is identical (cosine {sim:.5f}) to {es.ids[a]!r}"
-            + (" although the texts differ" if ta is not None and tb is not None else ""),
+            + (" although the texts differ" if known else ""),
             chunk_id=es.ids[b],
             suggestion="A cache / keying bug or a batch offset error assigned one vector to "
             "several texts; re-embed.",
             duplicate_of=es.ids[a],
         )
-    if not near_checked:
+    return len(flagged)
+
+
+def check_vector_duplicates(es: EmbeddingSet, cfg: EvalConfig, dim: int | None) -> CheckOutcome:
+    col = IssueCollector("embedding_duplicates", cfg.max_issues_per_code)
+    valid = _valid_vectors(es, dim)
+    if len(valid) < 2:
+        return skipped("embedding_duplicates", "fewer than two valid vectors")
+    pairs = _identical_pairs(valid)
+    np = _numpy() if len(valid) <= 20000 else None
+    if np is not None:
+        exact = {(a, b) for a, b, _ in pairs}
+        similar = _similar_pairs(np, valid, cfg.thresholds.duplicate_vector_cosine)
+        pairs.extend(p for p in similar if p[:2] not in exact)
+    dup = _add_duplicate_vectors(col, es, pairs)
+    if np is None:
         col.add(
             "near_duplicate_scan_skipped",
             "info",
@@ -392,6 +410,36 @@ def _sample_size(n: int, fraction: float, minimum: int, maximum: int) -> int:
     return max(min(n, minimum), min(maximum, math.ceil(n * fraction)))
 
 
+def _consistency_steps(
+    es: EmbeddingSet,
+    embedder: Any,
+    cfg: EvalConfig,
+    call: Callable[[Any, list[str]], Any],
+    sample: tuple[float, int, int],
+) -> Steps[CheckOutcome]:
+    if embedder is None:
+        return skipped("embedding_consistency", "no embedder given (embedder=...)")
+    idx = _sample_indices(es, cfg, _sample_size(len(es.vectors), *sample))
+    if not idx:
+        return skipped("embedding_consistency", "no (text, vector) pairs to re-embed")
+    fresh = yield call(embedder, [es.texts[i] or "" for i in idx])
+    return _consistency(es, idx, list(fresh), cfg)
+
+
+def _embed(embedder: Any, texts: list[str]) -> Any:
+    fresh = (embedder.embed if hasattr(embedder, "embed") else embedder)(texts)
+    if inspect.isawaitable(fresh):
+        raise TypeError("async embedder used from a sync check; call the async variant")
+    return fresh
+
+
+async def _aembed(embedder: Any, texts: list[str]) -> Any:
+    if hasattr(embedder, "aembed"):
+        return await embedder.aembed(texts)
+    fresh = (embedder.embed if hasattr(embedder, "embed") else embedder)(texts)
+    return await fresh if inspect.isawaitable(fresh) else fresh
+
+
 def check_consistency(
     es: EmbeddingSet,
     embedder: Any,
@@ -401,17 +449,7 @@ def check_consistency(
     minimum: int = 5,
     maximum: int = 100,
 ) -> CheckOutcome:
-    if embedder is None:
-        return skipped("embedding_consistency", "no embedder given (embedder=...)")
-    idx = _sample_indices(es, cfg, _sample_size(len(es.vectors), fraction, minimum, maximum))
-    if not idx:
-        return skipped("embedding_consistency", "no (text, vector) pairs to re-embed")
-    texts = [es.texts[i] or "" for i in idx]
-    fn = embedder.embed if hasattr(embedder, "embed") else embedder
-    fresh = fn(texts)
-    if inspect.isawaitable(fresh):
-        raise TypeError("async embedder used from a sync check; call the async variant")
-    return _consistency(es, idx, list(fresh), cfg)
+    return drive(_consistency_steps(es, embedder, cfg, _embed, (fraction, minimum, maximum)))
 
 
 async def acheck_consistency(
@@ -423,16 +461,5 @@ async def acheck_consistency(
     minimum: int = 5,
     maximum: int = 100,
 ) -> CheckOutcome:
-    if embedder is None:
-        return skipped("embedding_consistency", "no embedder given (embedder=...)")
-    idx = _sample_indices(es, cfg, _sample_size(len(es.vectors), fraction, minimum, maximum))
-    if not idx:
-        return skipped("embedding_consistency", "no (text, vector) pairs to re-embed")
-    texts = [es.texts[i] or "" for i in idx]
-    if hasattr(embedder, "aembed"):
-        fresh = await embedder.aembed(texts)
-    else:
-        fn = embedder.embed if hasattr(embedder, "embed") else embedder
-        out = fn(texts)
-        fresh = await out if inspect.isawaitable(out) else out
-    return _consistency(es, idx, list(fresh), cfg)
+    sample = (fraction, minimum, maximum)
+    return await adrive(_consistency_steps(es, embedder, cfg, _aembed, sample))
