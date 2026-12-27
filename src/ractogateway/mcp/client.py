@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import sys
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from datetime import timedelta
@@ -272,6 +273,18 @@ async def _one_shot_registry(config: MCPClientConfig) -> ToolRegistry:
 # ---------------------------------------------------------------------------
 
 
+def _pending_cancellations() -> int:
+    """Cancellations requested on the current task and not taken back; 0 before Python 3.11.
+
+    Backports add ``Task.cancelling()`` to 3.10, but anyio does not take back its own
+    internal cancellations there, so a refused connection would look like a cancelled one.
+    """
+    task = asyncio.current_task()
+    if task is None or sys.version_info[:2] < (3, 11):
+        return 0
+    return int(getattr(task, "cancelling", int)())
+
+
 class RactoMCPClient:
     """Connect to an MCP server and consume its tools as
     :class:`~ractogateway.tools.registry.ToolSchema` objects.
@@ -364,6 +377,7 @@ class RactoMCPClient:
         if timeout is not None and not sdk_is_v2():
             timeout = timedelta(seconds=timeout)
 
+        cancelled_before = _pending_cancellations()
         try:
             # The stack unwinds itself if any step fails, so a failed connection
             # leaves no server process or cancel scope behind.
@@ -378,8 +392,7 @@ class RactoMCPClient:
         except ImportError:
             raise
         except Exception as exc:  # boundary: SDK exception groups become one clear error
-            task = asyncio.current_task()
-            if task is not None and getattr(task, "cancelling", int)():  # Python 3.11+
+            if _pending_cancellations() > cancelled_before:
                 # Transport clean-up errors must not hide a cancellation / wait_for timeout.
                 raise asyncio.CancelledError from exc
             leaf = _leaf_error(exc)
