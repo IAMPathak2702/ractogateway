@@ -261,7 +261,7 @@ redis = ["redis>=5.0,<9.0"]
 # ── Celery task queue (optional) ──────────────────────────────────────────────
 # Background document ingestion, never-fail LLM retries, parallel batch inference.
 celery = ["celery>=5.3,<6.0"]
-kafka = ["kafka-python>=2.0,<3.0"]
+kafka = ["kafka-python>=2.0,<4.0"]
 
 # ── Observability (optional) ───────────────────────────────────────────────────
 # OpenTelemetry tracing — spans per LLM call, OTLP gRPC/HTTP export (Jaeger, Tempo, etc.)
