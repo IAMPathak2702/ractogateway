@@ -17,3 +17,7 @@ PYSEC-2026-4404   # CVE-2026-111186 dumps() buffer overrun (lists with strings)
 PYSEC-2026-4405   # CVE-2026-111189 loads() on a released memoryview
 PYSEC-2026-4403   # CVE-2026-111182 loads() key-hash collision
 PYSEC-2026-4406   # CVE-2026-120506 dumps() nested-array buffer overrun
+#
+# pillow 13.0.0 (OCR / image extras), no fixed release as of 2026-12-27.
+# Only ImageMath divide / modulo is affected; RactoGateway never uses ImageMath.
+CVE-2026-137940   # crash on INT32_MIN / -1 from a crafted TIFF

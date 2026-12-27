@@ -576,6 +576,12 @@ module = [
     "PIL.*",
     "nltk.*",
     # Pipelines optional deps
+    "cv2",
+    "cv2.*",
+    "imagehash",
+    "skimage.*",
+    "sqlglot",
+    "sqlglot.*",
     "sqlalchemy.*",
     "pandas.*",
     "polars.*",
