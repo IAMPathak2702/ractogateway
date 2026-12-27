@@ -182,7 +182,7 @@ rag-faiss    = ["faiss-cpu>=1.7,<2.0", "numpy>=1.24,<3.0"]
 rag-pinecone = ["pinecone>=6.0,<12.0"]
 rag-qdrant   = ["qdrant-client>=1.10,<2.0"]  # 1.10: query_points
 rag-weaviate = ["weaviate-client>=4.6,<5.0"]
-rag-milvus   = ["pymilvus>=2.4,<3.0"]
+rag-milvus   = ["pymilvus>=2.4,<4.0"]
 rag-pgvector = ["psycopg2-binary>=2.9,<3.0", "pgvector>=0.3,<1.0"]
 
 # ── RAG embedding providers ───────────────────────────────────────────────────
