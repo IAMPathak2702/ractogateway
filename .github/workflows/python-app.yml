@@ -71,9 +71,11 @@ jobs:
         run: bandit -r src -ll -q
 
       # The core install must have zero known vulnerabilities, no exceptions.
+      # The venv's bundled pip is audited too, so upgrade it first.
       - name: pip-audit (core install, no ignores)
         run: |
           python -m venv /tmp/core
+          /tmp/core/bin/pip install -q --upgrade pip
           /tmp/core/bin/pip install -q .
           PIPAPI_PYTHON_LOCATION=/tmp/core/bin/python pip-audit --progress-spinner off
 
@@ -82,6 +84,7 @@ jobs:
       - name: pip-audit (all extras, reviewed ignore list)
         run: |
           python -m venv /tmp/full
+          /tmp/full/bin/pip install -q --upgrade pip
           /tmp/full/bin/pip install -q ".[dev]"
           IGNORES=$(sed -e 's/#.*//' -e '/^\s*$/d' .github/pip-audit-ignore.txt \
                     | awk '{printf "--ignore-vuln %s ", $1}')
