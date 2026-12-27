@@ -28,6 +28,8 @@ import subprocess
 import time
 from typing import Any
 
+from typing_extensions import Self
+
 
 class OllamaServerManager:
     """Manage the lifecycle of an Ollama server subprocess.
@@ -206,7 +208,7 @@ class OllamaServerManager:
     # Context-manager protocol
     # ------------------------------------------------------------------
 
-    def __enter__(self) -> OllamaServerManager:
+    def __enter__(self) -> Self:
         self.start()
         return self
 

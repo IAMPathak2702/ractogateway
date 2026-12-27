@@ -1,7 +1,7 @@
 # RactoGateway
 > Unified Python SDK for OpenAI, Claude, Gemini, Amazon Bedrock, Ollama and Hugging Face:
 > chat, structured outputs, tools, streaming, embeddings, RAG, AI agents and production
-> caching, routing and observability. Current version: 0.5.0.
+> caching, routing and observability. Current version: 0.5.1.
 >
 > Every page below is also available as Markdown at the same path with `.md`.
 
@@ -13,6 +13,7 @@
 - https://ractogateway.readthedocs.io/en/latest/index.md : Docs homepage and architecture overview.
 - https://ractogateway.readthedocs.io/en/latest/installation.md : Installation and extras.
 - https://ractogateway.readthedocs.io/en/latest/quickstart.md : Fastest end-to-end start.
+- https://ractogateway.readthedocs.io/en/latest/guide/whats_new_0_5_1.md : What changed in 0.5.1 and how to upgrade.
 - https://ractogateway.readthedocs.io/en/latest/guide/whats_new_0_5_0.md : What changed in 0.5.0 and how to upgrade.
 
 ## Core Guides

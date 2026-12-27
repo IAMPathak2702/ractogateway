@@ -30,14 +30,34 @@ Quick start (Anthropic)::
     results = processor.submit_and_wait(items)
 """
 
-from ractogateway.batch._models import (
-    BatchItem,
-    BatchJobInfo,
-    BatchResult,
-    BatchStatus,
-)
-from ractogateway.batch.anthropic_batch import AnthropicBatchProcessor
-from ractogateway.batch.openai_batch import OpenAIBatchProcessor
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.batch._models import (
+        BatchItem,
+        BatchJobInfo,
+        BatchResult,
+        BatchStatus,
+    )
+    from ractogateway.batch.anthropic_batch import AnthropicBatchProcessor
+    from ractogateway.batch.openai_batch import OpenAIBatchProcessor
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.batch._models": (
+                "BatchItem",
+                "BatchJobInfo",
+                "BatchResult",
+                "BatchStatus",
+            ),
+            "ractogateway.batch.anthropic_batch": ("AnthropicBatchProcessor",),
+            "ractogateway.batch.openai_batch": ("OpenAIBatchProcessor",),
+        },
+    )
+
 
 __all__ = [
     "AnthropicBatchProcessor",

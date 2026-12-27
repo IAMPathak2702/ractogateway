@@ -11,7 +11,13 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ractogateway.evaluation._base import BaseMetric, MetricResult
+from ractogateway._steps import Steps, adrive, drive
+from ractogateway.evaluation._base import (
+    BaseMetric,
+    MetricResult,
+    asafe_scores,
+    safe_score,
+)
 from ractogateway.evaluation._dataset import (
     GoldenDataset,
     GoldenSample,
@@ -46,11 +52,23 @@ def _latency_stats(values: Sequence[float]) -> dict[str, float | None]:
 
 
 # ── retriever adapter ─────────────────────────────────────────────────────
+def _chunk_id(chunk: Any, id_field: str) -> Any:
+    if id_field == "source":
+        return getattr(getattr(chunk, "metadata", None), "source", None)
+    return getattr(chunk, id_field, None) or getattr(chunk, "chunk_id", None)
+
+
+def _object_hit(item: Any) -> tuple[str, Any]:
+    """Unknown object: its ``text`` / ``content`` / ``id`` when present, else ``str()``."""
+    raw = getattr(item, "text", None) or getattr(item, "content", None)
+    return str(raw if raw is not None else item), getattr(item, "id", None)
+
+
 def normalise_hit(item: Any, id_field: IdField = "chunk_id") -> tuple[str, str | None]:
     """``(text, id)`` from a str / dict / ``RetrievalResult`` / ``Chunk`` / ``SearchHit``."""
-    ident: Any
     if isinstance(item, str):
         return item, None
+    ident: Any
     if callable(id_field):
         ident = id_field(item)
         text, _ = normalise_hit(item, "chunk_id")
@@ -59,25 +77,19 @@ def normalise_hit(item: Any, id_field: IdField = "chunk_id") -> tuple[str, str |
     if chunk is not None and hasattr(chunk, "content"):  # RetrievalResult
         item = chunk
     if hasattr(item, "content") and (hasattr(item, "chunk_id") or hasattr(item, "doc_id")):
-        if id_field == "source":
-            meta = getattr(item, "metadata", None)
-            ident = getattr(meta, "source", None)
-        else:
-            ident = getattr(item, id_field, None) or getattr(item, "chunk_id", None)
-        return str(item.content), None if ident is None else str(ident)
-    if hasattr(item, "document") and hasattr(item, "id"):  # ractosearch SearchHit
+        text, ident = str(item.content), _chunk_id(item, id_field)
+    elif hasattr(item, "document") and hasattr(item, "id"):  # ractosearch SearchHit
         doc = item.document
         text = _context_text(doc) if isinstance(doc, Mapping) else str(doc)
-        return text, str(item.id)
-    if isinstance(item, Mapping):
-        ident = item.get(id_field) if isinstance(id_field, str) else None
-        ident = ident if ident is not None else _context_id(item)
-        return _context_text(item), None if ident is None else str(ident)
-    if isinstance(item, (tuple, list)) and item and isinstance(item[0], str):
-        return item[0], None
-    raw = getattr(item, "text", None) or getattr(item, "content", None)
-    ident = getattr(item, "id", None)
-    return str(raw if raw is not None else item), None if ident is None else str(ident)
+        ident = str(item.id)
+    elif isinstance(item, Mapping):
+        ident = item.get(id_field)
+        text, ident = _context_text(item), ident if ident is not None else _context_id(item)
+    elif isinstance(item, (tuple, list)) and item and isinstance(item[0], str):
+        text, ident = item[0], None
+    else:
+        text, ident = _object_hit(item)
+    return text, None if ident is None else str(ident)
 
 
 def _items(out: Any) -> list[Any]:
@@ -206,70 +218,50 @@ class RetrieverEvaluator:
         return {m.name: MetricResult(name=m.name, score=None, error=msg) for m in metrics}
 
     def _score_all(self, sample: GoldenSample) -> dict[str, MetricResult]:
-        out: dict[str, MetricResult] = {}
-        for m in self.metrics:
-            try:
-                out[m.name] = m.score(sample)
-            except Exception as exc:  # noqa: BLE001 - metric isolation: one failing metric is recorded, not fatal
-                out[m.name] = MetricResult(
-                    name=m.name, score=None, error=f"{type(exc).__name__}: {exc}"
-                )
-        return out
+        return {m.name: safe_score(m, sample) for m in self.metrics}
 
     async def _ascore_all(self, sample: GoldenSample) -> dict[str, MetricResult]:
-        async def one(m: BaseMetric) -> MetricResult:
-            try:
-                return await m.ascore(sample)
-            except Exception as exc:  # noqa: BLE001 - metric isolation: one failing metric is recorded, not fatal
-                return MetricResult(name=m.name, score=None, error=f"{type(exc).__name__}: {exc}")
+        return await asafe_scores(self.metrics, sample)
 
-        values = await asyncio.gather(*(one(m) for m in self.metrics))
-        return {m.name: v for m, v in zip(self.metrics, values, strict=True)}
-
-    def _run_sample(self, sample: GoldenSample) -> tuple[SampleEvaluation, GoldenSample | None]:
+    def _sample_steps(
+        self,
+        sample: GoldenSample,
+        call: Callable[[Any, int], Any],
+        score: Callable[[GoldenSample], Any],
+    ) -> Steps[tuple[SampleEvaluation, GoldenSample | None]]:
+        """Retrieve for one sample (``call`` returns output and latency), then score it."""
+        sample_id = sample.id or ""
         if not sample.user_input:
             err = self._errors(self.metrics, ValueError("sample has no user_input"))
-            return SampleEvaluation(sample_id=sample.id or "", results=err), None
-        t0 = time.perf_counter()
+            return SampleEvaluation(sample_id=sample_id, results=err), None
         try:
-            out = self.adapter.call(sample.user_input, max(self.ks))
+            out, latency = yield call(sample.user_input, max(self.ks))
         except Exception as exc:  # noqa: BLE001 - user retriever: failure recorded for this sample
             return SampleEvaluation(
-                sample_id=sample.id or "", results=self._errors(self.metrics, exc)
+                sample_id=sample_id, results=self._errors(self.metrics, exc)
             ), None
-        latency = (time.perf_counter() - t0) * 1000
         filled = self._fill(sample, out)
-        return (
-            SampleEvaluation(
-                sample_id=sample.id or "", results=self._score_all(filled), latency_ms=latency
-            ),
-            filled,
-        )
+        results = yield score(filled)
+        return SampleEvaluation(sample_id=sample_id, results=results, latency_ms=latency), filled
+
+    def _run_sample(self, sample: GoldenSample) -> tuple[SampleEvaluation, GoldenSample | None]:
+        def call(query: Any, k: int) -> tuple[Any, float]:
+            t0 = time.perf_counter()
+            out = self.adapter.call(query, k)
+            return out, (time.perf_counter() - t0) * 1000
+
+        return drive(self._sample_steps(sample, call, self._score_all))
 
     async def _arun_sample(
         self, sample: GoldenSample, sem: asyncio.Semaphore
     ) -> tuple[SampleEvaluation, GoldenSample | None]:
-        if not sample.user_input:
-            err = self._errors(self.metrics, ValueError("sample has no user_input"))
-            return SampleEvaluation(sample_id=sample.id or "", results=err), None
-        async with sem:
-            t0 = time.perf_counter()
-            try:
-                out = await self.adapter.acall(sample.user_input, max(self.ks))
-            except Exception as exc:  # noqa: BLE001 - user retriever: failure recorded for this sample
-                return SampleEvaluation(
-                    sample_id=sample.id or "", results=self._errors(self.metrics, exc)
-                ), None
-            latency = (time.perf_counter() - t0) * 1000
-        filled = self._fill(sample, out)
-        return (
-            SampleEvaluation(
-                sample_id=sample.id or "",
-                results=await self._ascore_all(filled),
-                latency_ms=latency,
-            ),
-            filled,
-        )
+        async def call(query: Any, k: int) -> tuple[Any, float]:
+            async with sem:
+                t0 = time.perf_counter()
+                out = await self.adapter.acall(query, k)
+                return out, (time.perf_counter() - t0) * 1000
+
+        return await adrive(self._sample_steps(sample, call, self._ascore_all))
 
     def _report(
         self,

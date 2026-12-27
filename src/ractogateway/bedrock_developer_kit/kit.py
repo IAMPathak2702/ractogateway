@@ -64,6 +64,34 @@ _MAX_IMAGE_BYTES = 50 * 1024 * 1024
 _COHERE_BATCH = 96
 
 
+def _tool_start(payload: dict[str, Any], state: BedrockStreamState) -> StreamDelta | None:
+    tool = (payload.get("start") or {}).get("toolUse")
+    if not tool:
+        return None
+    call = {"id": str(tool.get("toolUseId", "")), "name": str(tool.get("name", "")), "args": ""}
+    state.tool_calls[int(payload.get("contentBlockIndex", len(state.tool_calls)))] = call
+    return StreamDelta(tool_call_id=call["id"], tool_call_name=call["name"])
+
+
+def _block_delta(payload: dict[str, Any], state: BedrockStreamState) -> StreamDelta | None:
+    delta = payload.get("delta") or {}
+    if "text" in delta:
+        text = delta["text"] or ""
+        state.text += text
+        return StreamDelta(text=text)
+    if "toolUse" in delta:
+        fragment = (delta["toolUse"] or {}).get("input", "") or ""
+        call = state.tool_calls.get(int(payload.get("contentBlockIndex", -1)))
+        if call is not None:
+            call["args"] += fragment
+        return StreamDelta(tool_call_args_fragment=fragment)
+    thinking = (delta.get("reasoningContent") or {}).get("text", "") or ""
+    if not thinking:
+        return None  # signature / redacted fragments
+    state.thinking += thinking
+    return StreamDelta(thinking=thinking)
+
+
 class BedrockDeveloperKit(ChatPipelineMixin):
     """Amazon Bedrock developer kit — chat, streaming, embeddings and the
     full RactoGateway middleware stack.
@@ -243,75 +271,27 @@ class BedrockDeveloperKit(ChatPipelineMixin):
         """Translate one Converse stream event into a :class:`StreamChunk`."""
         if state.final_emitted:
             return None
-
+        delta: StreamDelta | None = None
         if "contentBlockStart" in event:
-            payload = event["contentBlockStart"]
-            tool = (payload.get("start") or {}).get("toolUse")
-            if not tool:
-                return None
-            idx = int(payload.get("contentBlockIndex", len(state.tool_calls)))
-            state.tool_calls[idx] = {
-                "id": str(tool.get("toolUseId", "")),
-                "name": str(tool.get("name", "")),
-                "args": "",
-            }
-            return StreamChunk(
-                delta=StreamDelta(
-                    tool_call_id=state.tool_calls[idx]["id"],
-                    tool_call_name=state.tool_calls[idx]["name"],
-                ),
-                accumulated_text=state.text,
-                accumulated_thinking=state.thinking,
-                raw=event,
-            )
-
-        if "contentBlockDelta" in event:
-            payload = event["contentBlockDelta"]
-            delta = payload.get("delta") or {}
-            if "text" in delta:
-                text = delta["text"] or ""
-                state.text += text
-                return StreamChunk(
-                    delta=StreamDelta(text=text),
-                    accumulated_text=state.text,
-                    accumulated_thinking=state.thinking,
-                    raw=event,
-                )
-            if "toolUse" in delta:
-                fragment = (delta["toolUse"] or {}).get("input", "") or ""
-                idx = int(payload.get("contentBlockIndex", -1))
-                if idx in state.tool_calls:
-                    state.tool_calls[idx]["args"] += fragment
-                return StreamChunk(
-                    delta=StreamDelta(tool_call_args_fragment=fragment),
-                    accumulated_text=state.text,
-                    accumulated_thinking=state.thinking,
-                    raw=event,
-                )
-            if "reasoningContent" in delta:
-                thinking = (delta["reasoningContent"] or {}).get("text", "") or ""
-                if not thinking:
-                    return None  # signature / redacted fragments
-                state.thinking += thinking
-                return StreamChunk(
-                    delta=StreamDelta(thinking=thinking),
-                    accumulated_text=state.text,
-                    accumulated_thinking=state.thinking,
-                    is_thinking=True,
-                    raw=event,
-                )
-            return None
-
-        if "messageStop" in event:
+            delta = _tool_start(event["contentBlockStart"], state)
+        elif "contentBlockDelta" in event:
+            delta = _block_delta(event["contentBlockDelta"], state)
+        elif "messageStop" in event:
             reason = (event["messageStop"] or {}).get("stopReason")
             state.finish_reason = BedrockLLMKit._map_finish_reason(reason)
-            return None
-
-        if "metadata" in event:
+        elif "metadata" in event:
             state.usage = BedrockLLMKit._map_usage((event["metadata"] or {}).get("usage"))
             return BedrockDeveloperKit._final_chunk(state, raw=event)
-
-        return None  # messageStart, contentBlockStop, unknown future events
+        # messageStart, contentBlockStop and unknown future events carry nothing to report.
+        if delta is None:
+            return None
+        return StreamChunk(
+            delta=delta,
+            accumulated_text=state.text,
+            accumulated_thinking=state.thinking,
+            is_thinking=bool(delta.thinking),
+            raw=event,
+        )
 
     # ------------------------------------------------------------------
     # Embeddings

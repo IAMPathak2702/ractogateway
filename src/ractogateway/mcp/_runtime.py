@@ -12,11 +12,13 @@ one worker (sticky sessions) or keep durable state in your own store.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import hashlib
 import inspect
 import json
 import logging
+import threading
 import time
 import uuid
 from collections import OrderedDict, deque
@@ -48,20 +50,22 @@ class MCPServerSettings(BaseModel):
     tool_timeout: float | None = Field(
         default=None,
         gt=0,
-        description="Seconds one call may take. A sync tool keeps its thread until it returns.",
+        description="Seconds one call may take (and wait for a free slot). A sync tool keeps its "
+        "thread, and its max_concurrency slot, until it returns.",
     )
     max_concurrency: int | None = Field(
         default=None, ge=1, description="Calls running at the same time; others wait."
     )
     max_output_chars: int | None = Field(
-        default=None, ge=1, description="Longer tool results are truncated."
+        default=None, ge=1, description="Longer tool results are cut to this length."
     )
     rate_limit_per_minute: int | None = Field(
         default=None, ge=1, description="Calls per minute for each user (or session)."
     )
-    mask_errors: bool = Field(
-        default=False,
-        description="Send a generic message instead of exception text; details are only logged.",
+    mask_errors: bool | None = Field(
+        default=None,
+        description="Send a generic message instead of exception text. Default: on for HTTP "
+        "transports, off for stdio. The text itself is only logged at DEBUG level.",
     )
     dedupe_ttl: float = Field(
         default=300.0,
@@ -132,6 +136,9 @@ class MCPContext:
         self._session = session
         self._user_memory = user_memory
         self._raw = raw
+        #: Memory whose rate limit this call uses, and the caller's network address.
+        self._limited = user_memory
+        self._address = ""
 
     @property
     def state(self) -> dict[str, Any]:
@@ -216,6 +223,44 @@ def bind_context(fn: Callable[..., Any]) -> Callable[..., Any]:
     return result
 
 
+class _Slot:
+    """A concurrency slot held by a request and by the worker thread it may leave behind.
+
+    The slot is free again when both are done.  Once the request has given up,
+    a call still waiting for a thread is dropped instead of run.
+    """
+
+    def __init__(self, limit: asyncio.Semaphore | None) -> None:
+        self._limit = limit
+        self._loop = asyncio.get_running_loop()
+        self._holders = 1
+        self._lock = threading.Lock()
+
+    def enter(self) -> bool:
+        with self._lock:
+            if not self._holders:
+                return False
+            self._holders += 1
+            return True
+
+    def leave(self) -> None:
+        with self._lock:
+            self._holders -= 1
+            free = not self._holders
+        if free and self._limit is not None:
+            with contextlib.suppress(RuntimeError):  # the server stopped meanwhile
+                self._loop.call_soon_threadsafe(self._limit.release)
+
+    def run(self, fn: Callable[..., Any], kwargs: dict[str, Any]) -> Any:
+        """Call *fn* in the current worker thread while holding the slot."""
+        if not self.enter():
+            return None
+        try:
+            return fn(**kwargs)
+        finally:
+            self.leave()
+
+
 class HandlerError(Exception):
     """User code failed, timed out or was refused; the message is safe to send."""
 
@@ -240,6 +285,8 @@ class ServerRuntime:
     """Per-server memory shared by every connection of one running server."""
 
     def __init__(self, settings: MCPServerSettings, transport: str) -> None:
+        if settings.mask_errors is None:
+            settings = settings.model_copy(update={"mask_errors": transport != "stdio"})
         self.settings = settings
         self._transport = transport
         self._process_session = f"stdio-{uuid.uuid4().hex}"
@@ -288,7 +335,7 @@ class ServerRuntime:
         return header
 
     def context(self, raw: Any) -> MCPContext:
-        """Build the context for one request and apply ownership and rate limits."""
+        """Build the context for one request and check who owns the session."""
         request = getattr(raw, "request", None)
         user: str | None = request.scope.get(USER_SCOPE_KEY) if request is not None else None
         session_id = self._session_id(raw)
@@ -299,16 +346,11 @@ class ServerRuntime:
             raise HandlerError("This session belongs to another user")
         user_memory = self._remember(f"user:{user}", user) if user is not None else session
 
-        limited = user_memory
-        if user is None and session_id is None:  # stateless and anonymous: limit by address
-            client = getattr(request, "client", None)
-            limited = self._remember(f"address:{getattr(client, 'host', '')}", None)
-        self._check_rate(limited)
-
+        address = str(getattr(getattr(request, "client", None), "host", ""))
         params = getattr(raw.session, "client_params", None)
         info = sdk_attr(params, "clientInfo", "client_info") if params is not None else None
         key = _meta_value(raw.meta, IDEMPOTENCY_META_KEY)
-        return MCPContext(
+        ctx = MCPContext(
             transport=self._transport,
             session=session,
             user_memory=user_memory,
@@ -319,8 +361,14 @@ class ServerRuntime:
             idempotency_key=key if isinstance(key, str) and key else None,
             raw=raw,
         )
+        ctx._address = address
+        if user is None and session_id is None:  # stateless and anonymous: limit by address
+            ctx._limited = self._remember(f"address:{address}", None)
+        return ctx
 
-    def _check_rate(self, memory: _Memory) -> None:
+    def check_rate(self, ctx: MCPContext) -> None:
+        """Count one call against the caller's limit; raise when it is used up."""
+        memory = ctx._limited
         limit = self.settings.rate_limit_per_minute
         if limit is None:
             return
@@ -339,10 +387,16 @@ class ServerRuntime:
     ) -> Any:
         """Run a registered callable with *ctx* bound; raise :class:`HandlerError` on failure."""
         _current.set(ctx)
-        if self._slots is None:
-            return await invoke(registry, name, args, self.settings)
-        async with self._slots:
-            return await invoke(registry, name, args, self.settings)
+        if self._slots is not None:
+            try:
+                await asyncio.wait_for(self._slots.acquire(), self.settings.tool_timeout)
+            except asyncio.TimeoutError:
+                raise HandlerError("The server is busy; retry later") from None
+        slot = _Slot(self._slots)
+        try:
+            return await invoke(registry, name, args, self.settings, slot)
+        finally:
+            slot.leave()
 
     async def call_tool(
         self, raw: Any, registry: ToolRegistry, name: str, args: dict[str, Any]
@@ -385,9 +439,10 @@ class ServerRuntime:
         if not self.settings.dedupe_ttl:
             return None
         if ctx.idempotency_key is not None:
-            return (f"user:{ctx.user}" if ctx.user is not None else "anonymous"), (
-                f"key:{ctx.idempotency_key}"
-            )
+            # Without a user, the address: a session id would not survive the
+            # reconnect that an idempotency key exists for.
+            owner = f"user:{ctx.user}" if ctx.user is not None else f"address:{ctx._address}"
+            return owner, f"key:{ctx.idempotency_key}"
         if ctx.session_id is not None and ctx.request_id is not None:
             # JSON-RPC ids are unique within a session, so a repeat is a resend.
             return f"session:{ctx.session_id}", f"id:{ctx.request_id!r}"
@@ -417,6 +472,10 @@ class ServerRuntime:
     async def _execute(
         self, ctx: MCPContext, registry: ToolRegistry, name: str, args: dict[str, Any]
     ) -> MCPToolResult:
+        try:
+            self.check_rate(ctx)
+        except HandlerError as exc:
+            return MCPToolResult(content=str(exc), is_error=True)
         ctx._session.calls += 1
         if ctx._user_memory is not ctx._session:
             ctx._user_memory.calls += 1
@@ -434,7 +493,11 @@ class ServerRuntime:
 
 
 async def invoke(
-    registry: ToolRegistry, name: str, arguments: dict[str, Any], settings: MCPServerSettings
+    registry: ToolRegistry,
+    name: str,
+    arguments: dict[str, Any],
+    settings: MCPServerSettings,
+    slot: _Slot | None = None,
 ) -> Any:
     """Validate *arguments* and run the callable; failures raise :class:`HandlerError`."""
     fn = registry.get_callable(name)
@@ -448,7 +511,7 @@ async def invoke(
     async def _run() -> Any:
         if inspect.iscoroutinefunction(fn):
             return await fn(**args)
-        value = await asyncio.to_thread(fn, **args)
+        value = await asyncio.to_thread((slot or _Slot(None)).run, fn, args)
         if inspect.isawaitable(value):  # async __call__, partial of a coroutine, ...
             value = await value
         return value
@@ -463,7 +526,8 @@ async def invoke(
     except HandlerError:
         raise
     except Exception as exc:  # boundary: user code; logged and converted to a client-safe error
-        logger.warning("MCP handler %r raised %s: %s", name, type(exc).__name__, exc)
+        logger.warning("MCP handler %r raised %s", name, type(exc).__name__)
+        logger.debug("MCP handler %r failed", name, exc_info=exc)
         text = f"{name!r} failed" if settings.mask_errors else f"{type(exc).__name__}: {exc}"
         raise HandlerError(text) from exc
     finally:
@@ -482,6 +546,14 @@ def result_text(value: Any) -> str:
         return str(value)
 
 
+def _cut(text: str, limit: int) -> str:
+    """*text* cut to *limit* characters, ending in a marker when there is room for one."""
+    marker = f"... [truncated from {len(text)} characters]"
+    if len(marker) >= limit:
+        return text[:limit]
+    return text[: limit - len(marker)] + marker
+
+
 async def as_tool_result(pending: Awaitable[Any], settings: MCPServerSettings) -> MCPToolResult:
     """Await a handler and turn its value or failure into a tool result."""
     try:
@@ -493,6 +565,5 @@ async def as_tool_result(pending: Awaitable[Any], settings: MCPServerSettings) -
     )
     limit = settings.max_output_chars
     if limit is not None and len(result.content) > limit:
-        cut = f"{result.content[:limit]}... [truncated {len(result.content) - limit} characters]"
-        result = result.model_copy(update={"content": cut})
+        result = result.model_copy(update={"content": _cut(result.content, limit)})
     return result

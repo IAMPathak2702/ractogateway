@@ -6,7 +6,9 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from ractogateway.kafka._models import KafkaConsumerConfig, KafkaMessage
+from typing_extensions import Self
+
+from ractogateway.kafka._models import KafkaConsumerConfig, KafkaMessage, sasl_kwargs
 
 Deserializer = Callable[[Any], Any]
 HEADER_TUPLE_SIZE = 2
@@ -121,12 +123,7 @@ class KafkaConsumerClient:
             "key_deserializer": self._key_deserializer,
             "value_deserializer": self._value_deserializer,
         }
-        if self._config.sasl_mechanism is not None:
-            kwargs["sasl_mechanism"] = self._config.sasl_mechanism
-        if self._config.sasl_plain_username is not None:
-            kwargs["sasl_plain_username"] = self._config.sasl_plain_username
-        if self._config.sasl_plain_password is not None:
-            kwargs["sasl_plain_password"] = self._config.sasl_plain_password
+        kwargs.update(sasl_kwargs(self._config))
         kwargs.update(self._config.extra)
 
         self._consumer = kafka_lib.KafkaConsumer(*self._config.topics, **kwargs)
@@ -167,8 +164,8 @@ class KafkaConsumerClient:
         """Close underlying consumer and release resources."""
         self._client().close()
 
-    def __enter__(self) -> KafkaConsumerClient:
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, *_exc: Any) -> None:
+    def __exit__(self, *_exc: object) -> None:
         self.close()

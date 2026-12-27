@@ -252,7 +252,8 @@
       "kw:hold_ttl_seconds",
       "kw:price_table",
       "kw:unknown_cost_usd",
-      "kw:strict_unknown_price"
+      "kw:strict_unknown_price",
+      "kw:allow_overshoot"
     ],
     "ractogateway.SpendBudget.reserve": [
       "arg:estimate_usd",

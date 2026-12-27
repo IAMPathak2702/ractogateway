@@ -92,20 +92,10 @@ def raw_system_prompt(system_text: str, *, json_mode: bool, schema: Any = None) 
     )
 
 
-def to_chat_config(body: dict[str, Any], *, prompt_caching: bool = False) -> ChatConfig:
-    """Build a :class:`ChatConfig` from an OpenAI ``/v1/chat/completions`` body."""
-    messages = body.get("messages")
-    if not isinstance(messages, list) or not messages:
-        raise RequestError("'messages' must be a non-empty list", param="messages")
-    if body.get("tools") or body.get("functions"):
-        raise RequestError(
-            "tool calling is not supported through the gateway proxy yet; "
-            "call the Python kits directly for tools",
-            param="tools",
-        )
-    if body.get("n", 1) not in (1, None):
-        raise RequestError("only n=1 is supported", param="n")
-
+def _split_messages(
+    messages: list[Any],
+) -> tuple[list[str], list[tuple[MessageRole, str, list[RactoFile]]]]:
+    """System texts, and the user / assistant turns."""
     system_parts: list[str] = []
     turns: list[tuple[MessageRole, str, list[RactoFile]]] = []
     for i, msg in enumerate(messages):
@@ -121,7 +111,36 @@ def to_chat_config(body: dict[str, Any], *, prompt_caching: bool = False) -> Cha
             turns.append((MessageRole.ASSISTANT, text, []))
         else:
             raise RequestError(f"unsupported message role {role!r}", param=f"messages[{i}]")
+    return system_parts, turns
 
+
+def _system_prompt(system_parts: list[str], fmt: Any) -> RactoPrompt:
+    """System prompt for *system_parts* and the request's ``response_format``."""
+    fmt = fmt if isinstance(fmt, dict) else {}
+    fmt_type = fmt.get("type")
+    schema = (fmt.get("json_schema") or {}).get("schema") if fmt_type == "json_schema" else None
+    return raw_system_prompt(
+        "\n\n".join(p for p in system_parts if p),
+        json_mode=fmt_type in ("json_object", "json_schema"),
+        schema=schema,
+    )
+
+
+def to_chat_config(body: dict[str, Any], *, prompt_caching: bool = False) -> ChatConfig:
+    """Build a :class:`ChatConfig` from an OpenAI ``/v1/chat/completions`` body."""
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages:
+        raise RequestError("'messages' must be a non-empty list", param="messages")
+    if body.get("tools") or body.get("functions"):
+        raise RequestError(
+            "tool calling is not supported through the gateway proxy yet; "
+            "call the Python kits directly for tools",
+            param="tools",
+        )
+    if body.get("n", 1) not in (1, None):
+        raise RequestError("only n=1 is supported", param="n")
+
+    system_parts, turns = _split_messages(messages)
     if not turns or turns[-1][0] is not MessageRole.USER:
         raise RequestError("the last message must come from the user", param="messages")
     _, user_text, attachments = turns[-1]
@@ -129,20 +148,11 @@ def to_chat_config(body: dict[str, Any], *, prompt_caching: bool = False) -> Cha
         raise RequestError("the last user message is empty", param="messages")
     history = [Message(role=role, content=text) for role, text, _ in turns[:-1] if text]
 
-    fmt = body.get("response_format") or {}
-    fmt_type = fmt.get("type") if isinstance(fmt, dict) else None
-    schema = (fmt.get("json_schema") or {}).get("schema") if fmt_type == "json_schema" else None
-    prompt = raw_system_prompt(
-        "\n\n".join(p for p in system_parts if p),
-        json_mode=fmt_type in ("json_object", "json_schema"),
-        schema=schema,
-    )
-
     max_tokens = body.get("max_completion_tokens") or body.get("max_tokens") or 4096
     temperature = body.get("temperature")
     fields: dict[str, Any] = {
         "user_message": user_text or "(see attached files)",
-        "prompt": prompt,
+        "prompt": _system_prompt(system_parts, body.get("response_format")),
         "history": history,
         "max_tokens": int(max_tokens),
         "attachments": attachments or None,

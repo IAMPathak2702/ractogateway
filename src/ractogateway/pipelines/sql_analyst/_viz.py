@@ -269,10 +269,7 @@ def infer_spec(df: Any, pd_module: Any) -> ChartSpec | None:
     """
     if df is None:
         return None
-    try:
-        if not hasattr(df, "dtypes") or df.empty or len(df.columns) == 0:
-            return None
-    except Exception:  # noqa: BLE001
+    if not hasattr(df, "dtypes") or df.empty or len(df.columns) == 0:
         return None
 
     cols: list[str] = list(df.columns)
@@ -300,7 +297,7 @@ def infer_spec(df: Any, pd_module: Any) -> ChartSpec | None:
     if cat_cols and numeric_cols:
         try:
             n_unique = int(df[cat_cols[0]].nunique())
-        except Exception:  # noqa: BLE001
+        except (AttributeError, TypeError):  # unhashable values, e.g. lists
             n_unique = 999
         if n_unique <= 6:
             return ChartSpec(

@@ -33,9 +33,9 @@ from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
 from ractogateway._model_caps import anthropic_caps, anthropic_thinking_param, parse_claude_version
+from ractogateway.adapters._request import RequestAdapter
 from ractogateway.adapters._tool_messages import bedrock_tool_messages, pop_tool_kwargs
 from ractogateway.adapters.base import (
-    BaseLLMAdapter,
     ChatTurn,
     FinishReason,
     LLMResponse,
@@ -303,7 +303,7 @@ _STREAM_ERROR_KEYS = (
 # ---------------------------------------------------------------------------
 
 
-class BedrockLLMKit(BaseLLMAdapter):
+class BedrockLLMKit(RequestAdapter):
     """Adapter for the Amazon Bedrock Converse API.
 
     Parameters
@@ -329,8 +329,6 @@ class BedrockLLMKit(BaseLLMAdapter):
     """
 
     provider: str = "bedrock"
-    #: Receives ``tool_exchanges=`` and sends tool results as native messages.
-    supports_native_tool_messages: bool = True
 
     def __init__(
         self,
@@ -426,6 +424,74 @@ class BedrockLLMKit(BaseLLMAdapter):
     # Request building
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _messages(
+        history: list[ChatTurn] | None,
+        user_content: list[dict[str, Any]],
+        exchanges: Any,
+        followup: str | None,
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Conversation messages, and system texts found in the history."""
+        messages, extra_system = build_bedrock_messages(history, user_content)
+        messages = [*messages, *bedrock_tool_messages(exchanges)]
+        if followup:
+            last = messages[-1]
+            if last.get("role") == "user":
+                messages[-1] = {**last, "content": [*last["content"], {"text": followup}]}
+            else:
+                messages.append({"role": "user", "content": [{"text": followup}]})
+        return messages, extra_system
+
+    def _inference(
+        self,
+        extra_fields: dict[str, Any],
+        *,
+        temperature: float,
+        max_tokens: int,
+        top_p: float | None,
+        top_k: int | None,
+        stop: Any,
+        native_thinking: bool,
+        thinking_budget: int,
+    ) -> dict[str, Any]:
+        """The ``inferenceConfig``; model-specific settings are added to *extra_fields*."""
+        inference: dict[str, Any] = {"maxTokens": max_tokens}
+        sampling_ok = True
+        if self.is_claude:
+            caps = anthropic_caps(self.model)
+            sampling_ok = caps.sampling_params
+            thinking = anthropic_thinking_param(
+                caps,
+                native_thinking=native_thinking,
+                thinking_budget=thinking_budget,
+                max_tokens=max_tokens,
+            )
+            if thinking is not None:
+                extra_fields.setdefault("thinking", thinking)
+                if thinking.get("type") == "enabled":
+                    temperature = 1.0  # budget thinking requires temperature=1
+                    top_p = None
+        if top_k is not None and sampling_ok:
+            extra_fields.setdefault("top_k", top_k)
+        if sampling_ok:
+            inference["temperature"] = temperature
+            if top_p is not None:
+                inference["topP"] = top_p
+        if stop:
+            inference["stopSequences"] = [stop] if isinstance(stop, str) else list(stop)
+        return inference
+
+    def _tool_config(
+        self, tools: ToolRegistry, tool_choice: Any, prompt_caching: bool
+    ) -> dict[str, Any]:
+        specs: list[dict[str, Any]] = self.translate_tools(tools)
+        if prompt_caching:
+            specs.append({"cachePoint": {"type": "default"}})
+        config: dict[str, Any] = {"tools": specs}
+        if tool_choice is not None:
+            config["toolChoice"] = tool_choice
+        return config
+
     def _build_request(
         self,
         prompt: RactoPrompt,
@@ -450,48 +516,24 @@ class BedrockLLMKit(BaseLLMAdapter):
         extra_fields.update(kwargs.pop("additionalModelRequestFields", None) or {})
 
         exchanges, followup = pop_tool_kwargs(kwargs)
-        user_content = build_bedrock_content(user_message, attachments)
-        messages, extra_system = build_bedrock_messages(history, user_content)
-        messages = [*messages, *bedrock_tool_messages(exchanges)]
-        if followup:
-            last = messages[-1]
-            if last.get("role") == "user":
-                messages[-1] = {**last, "content": [*last["content"], {"text": followup}]}
-            else:
-                messages.append({"role": "user", "content": [{"text": followup}]})
-
+        messages, extra_system = self._messages(
+            history, build_bedrock_content(user_message, attachments), exchanges, followup
+        )
         system: list[dict[str, Any]] = [{"text": prompt.compile()}]
         system.extend({"text": t} for t in extra_system)
         if prompt_caching:
             system.append({"cachePoint": {"type": "default"}})
 
-        inference: dict[str, Any] = {"maxTokens": max_tokens}
-        sampling_ok = True
-        if self.is_claude:
-            caps = anthropic_caps(self.model)
-            sampling_ok = caps.sampling_params
-            thinking = anthropic_thinking_param(
-                caps,
-                native_thinking=native_thinking,
-                thinking_budget=thinking_budget,
-                max_tokens=max_tokens,
-            )
-            if thinking is not None:
-                extra_fields.setdefault("thinking", thinking)
-                if thinking.get("type") == "enabled":
-                    temperature = 1.0  # budget thinking requires temperature=1
-                    top_p = None
-            if top_k is not None and sampling_ok:
-                extra_fields.setdefault("top_k", top_k)
-        elif top_k is not None:
-            extra_fields.setdefault("top_k", top_k)
-        if sampling_ok:
-            inference["temperature"] = temperature
-            if top_p is not None:
-                inference["topP"] = top_p
-        if stop:
-            inference["stopSequences"] = [stop] if isinstance(stop, str) else list(stop)
-
+        inference = self._inference(
+            extra_fields,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            top_p=top_p,
+            top_k=top_k,
+            stop=stop,
+            native_thinking=native_thinking,
+            thinking_budget=thinking_budget,
+        )
         request: dict[str, Any] = {
             "modelId": self.model,
             "messages": messages,
@@ -501,14 +543,9 @@ class BedrockLLMKit(BaseLLMAdapter):
         if not supports_system_prompt(self.model):
             request = fold_system_into_messages(request)
         if tools and len(tools) > 0:
-            tool_specs: list[dict[str, Any]] = self.translate_tools(tools)
-            if prompt_caching:
-                tool_specs.append({"cachePoint": {"type": "default"}})
-            tool_config: dict[str, Any] = {"tools": tool_specs}
-            tool_choice = kwargs.pop("tool_choice", None)
-            if tool_choice is not None:
-                tool_config["toolChoice"] = tool_choice
-            request["toolConfig"] = tool_config
+            request["toolConfig"] = self._tool_config(
+                tools, kwargs.pop("tool_choice", None), prompt_caching
+            )
         if extra_fields:
             request["additionalModelRequestFields"] = extra_fields
         if guardrail:
@@ -592,27 +629,15 @@ class BedrockLLMKit(BaseLLMAdapter):
     # Execution
     # ------------------------------------------------------------------
 
-    def run(
-        self,
-        prompt: RactoPrompt,
-        user_message: str,
-        *,
-        history: list[ChatTurn] | None = None,
-        tools: ToolRegistry | None = None,
-        temperature: float = 0.0,
-        max_tokens: int = 4096,
-        **kwargs: Any,
-    ) -> LLMResponse:
-        request = self._build_request(
-            prompt,
-            user_message,
-            history=history,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        return self._normalise(self.converse_with_fallback(request))
+    def _shared_client(self, *, async_: bool = False) -> Any:
+        return None  # built on first use, in the worker thread for async calls
+
+    def _send(self, client: Any, request: dict[str, Any]) -> Any:
+        return self.converse_with_fallback(request)
+
+    async def _asend(self, client: Any, request: dict[str, Any]) -> Any:
+        # boto3 is synchronous: a worker thread keeps the event loop free.
+        return await asyncio.to_thread(self.converse_with_fallback, request)
 
     def converse_with_fallback(self, request: dict[str, Any]) -> dict[str, Any]:
         """Call ``converse``; if the model rejects system prompts, retry folded."""
@@ -625,30 +650,6 @@ class BedrockLLMKit(BaseLLMAdapter):
                 raise
         with bedrock_errors():
             return dict(client.converse(**fold_system_into_messages(request)))
-
-    async def arun(
-        self,
-        prompt: RactoPrompt,
-        user_message: str,
-        *,
-        history: list[ChatTurn] | None = None,
-        tools: ToolRegistry | None = None,
-        temperature: float = 0.0,
-        max_tokens: int = 4096,
-        **kwargs: Any,
-    ) -> LLMResponse:
-        # boto3 is synchronous: run in a worker thread so the event loop
-        # stays responsive. The client is thread-safe.
-        return await asyncio.to_thread(
-            self.run,
-            prompt,
-            user_message,
-            history=history,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
 
     # ------------------------------------------------------------------
     # Streaming

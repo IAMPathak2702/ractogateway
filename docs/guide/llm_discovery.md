@@ -56,10 +56,10 @@ the generator, so they always match the current docs and code.
 2. Add new guide pages to `llms.txt`. Add new public classes to `_API_SUMMARY` in
    `docs/conf.py`. When the API changes, update `src/ractogateway/AGENTS.md` and the
    `rules` in `context7.json`.
-3. Validate with strict Sphinx:
+3. Validate with strict Sphinx, as CI does. Use Python 3.13 or later and `pip install -e ".[docs]"`:
 
 ```bash
-python -m sphinx -b html docs docs/_build/validate -W --keep-going -n
+python -m sphinx -W --keep-going -b html docs docs/_build/html
 ```
 
 1. Deploy docs and verify these URLs return HTTP 200:

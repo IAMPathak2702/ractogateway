@@ -16,8 +16,10 @@ import math
 from abc import abstractmethod
 from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
+from ractogateway import _steps
 from ractogateway.evaluation._base import BaseMetric, MetricResult
 from ractogateway.evaluation._dataset import GoldenSample
 from ractogateway.evaluation._errors import DatasetError, JudgeError
@@ -172,39 +174,24 @@ class FlowMetric(BaseMetric):
         return self.embedder
 
     # ── drivers ──────────────────────────────────────────────────────────
-    def _run_one(self, req: Request) -> Any:
+    def _request_steps(self, req: Request, embed: str, ask: str) -> _steps.Steps[Any]:
+        """Send *req* through the named embedder / judge method; optional ones may yield None."""
         if isinstance(req, Embed):
-            embedder = self._require_embedder()
-            try:
-                return embedder.embed(req.texts)
-            except Exception:  # boundary: cleaned up / converted, then re-raised
-                if req.optional:
-                    return None
-                raise
-        judge = self._require_judge()
+            call = partial(getattr(self._require_embedder(), embed), req.texts)
+        else:
+            call = partial(getattr(self._require_judge(), ask), req.prompt, req.validate)
         try:
-            return judge.ask_json(req.prompt, req.validate)
-        except JudgeError:
-            if req.optional:
+            return (yield call())
+        except Exception as exc:  # boundary: re-raised unless the request is optional
+            if req.optional and (isinstance(req, Embed) or isinstance(exc, JudgeError)):
                 return None
             raise
 
+    def _run_one(self, req: Request) -> Any:
+        return _steps.drive(self._request_steps(req, "embed", "ask_json"))
+
     async def _arun_one(self, req: Request) -> Any:
-        if isinstance(req, Embed):
-            embedder = self._require_embedder()
-            try:
-                return await embedder.aembed(req.texts)
-            except Exception:  # boundary: cleaned up / converted, then re-raised
-                if req.optional:
-                    return None
-                raise
-        judge = self._require_judge()
-        try:
-            return await judge.aask_json(req.prompt, req.validate)
-        except JudgeError:
-            if req.optional:
-                return None
-            raise
+        return await _steps.adrive(self._request_steps(req, "aembed", "aask_json"))
 
     def _score(self, sample: GoldenSample) -> MetricResult:
         return drive(self._flow(sample), self._run_one)

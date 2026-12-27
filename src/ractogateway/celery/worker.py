@@ -59,6 +59,8 @@ Example
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
 
 from ractogateway.celery._models import RetryConfig, TaskResult, TaskStatus
@@ -83,6 +85,21 @@ def _require_celery() -> Any:
 def _backoff_delay(cfg: RetryConfig, attempt: int) -> float:
     """Return the countdown (seconds) for retry attempt *attempt* (0-based)."""
     return min(cfg.initial_delay_s * (cfg.backoff_factor**attempt), cfg.max_delay_s)
+
+
+@contextmanager
+def _retry_transient(task: Any, cfg: Any) -> Iterator[None]:
+    """Ask Celery to run *task* again after a transient error; others propagate."""
+    try:
+        yield
+    except Exception as exc:  # boundary: handed to Celery's retry, otherwise re-raised
+        if not _transient(exc):
+            raise  # auth, bad request, validation: retrying cannot help
+        raise task.retry(
+            exc=exc,
+            countdown=_backoff_delay(cfg, task.request.retries),
+            max_retries=cfg.max_retries,
+        ) from exc
 
 
 def _transient(exc: BaseException) -> bool:
@@ -195,20 +212,10 @@ class RactoCeleryWorker:
                 history=[Message.model_validate(m) for m in history],
                 extra=extra,
             )
-            try:
+            with _retry_transient(task_self, cfg):
                 response = kit.chat(config)
-                # ``raw`` is the provider SDK object: not JSON-serialisable for the broker.
-                return cast("dict[str, Any]", response.model_dump(mode="json", exclude={"raw"}))
-            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-                if not _transient(exc):
-                    raise  # auth, bad request, validation: retrying cannot help
-                delay = _backoff_delay(cfg, task_self.request.retries)
-                raise task_self.retry(
-                    exc=exc,
-                    countdown=delay,
-                    max_retries=cfg.max_retries,
-                ) from exc
-            # Auth errors, validation errors, etc. → let them propagate; no retry.
+            # ``raw`` is the provider SDK object: not JSON-serialisable for the broker.
+            return cast("dict[str, Any]", response.model_dump(mode="json", exclude={"raw"}))
 
         self._generate_task = _generate
 
@@ -229,18 +236,9 @@ class RactoCeleryWorker:
                     "RactoRAG is required for ingest_document. "
                     "Pass rag=<RactoRAG instance> to RactoCeleryWorker."
                 )
-            try:
+            with _retry_transient(task_self, cfg):
                 chunks = rag.ingest(path, **metadata)
-                return [c.model_dump(mode="json") for c in chunks]
-            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-                if not _transient(exc):
-                    raise
-                delay = _backoff_delay(cfg, task_self.request.retries)
-                raise task_self.retry(
-                    exc=exc,
-                    countdown=delay,
-                    max_retries=cfg.max_retries,
-                ) from exc
+            return [c.model_dump(mode="json") for c in chunks]
 
         self._ingest_task = _ingest
 

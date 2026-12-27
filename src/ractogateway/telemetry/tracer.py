@@ -29,9 +29,8 @@ import threading
 import time
 from typing import Any
 
-from ractogateway._model_caps import lookup_model
 from ractogateway.pricing import active_cost_table
-from ractogateway.telemetry._models import ModelPricing, SpanRecord
+from ractogateway.telemetry._models import ModelPricing, SpanRecord, call_cost
 
 
 def _require_otel_sdk() -> Any:
@@ -226,14 +225,7 @@ class RactoTracer:
     # ------------------------------------------------------------------
 
     def _compute_cost(self, model: str, input_tokens: int, output_tokens: int) -> float | None:
-        """Cost of the call, ``None`` when the model has no price (never reported as 0)."""
-        pricing = lookup_model(self._price_table, model)
-        if pricing is None:
-            return None
-        return (
-            input_tokens * pricing.input_per_million / 1_000_000
-            + output_tokens * pricing.output_per_million / 1_000_000
-        )
+        return call_cost(self._price_table, model, input_tokens, output_tokens)
 
     def _emit_otel_span(
         self,

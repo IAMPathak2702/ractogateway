@@ -88,18 +88,42 @@ Installation
 
 from __future__ import annotations
 
-from ractogateway.mcp._models import (
-    MCPClientConfig,
-    MCPServerConfig,
-    MCPToolError,
-    MCPToolResult,
-)
-from ractogateway.mcp._runtime import MCPContext, MCPServerSettings
-from ractogateway.mcp.agent import MCPAgent
-from ractogateway.mcp.client import RactoMCPClient
-from ractogateway.mcp.multi_client import MCPMultiClient
-from ractogateway.mcp.server import RactoMCPServer
-from ractogateway.mcp.session import MCPSession
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.mcp._models import (
+        MCPClientConfig,
+        MCPServerConfig,
+        MCPToolError,
+        MCPToolResult,
+    )
+    from ractogateway.mcp._runtime import MCPContext, MCPServerSettings
+    from ractogateway.mcp.agent import MCPAgent
+    from ractogateway.mcp.client import RactoMCPClient
+    from ractogateway.mcp.multi_client import MCPMultiClient
+    from ractogateway.mcp.server import RactoMCPServer
+    from ractogateway.mcp.session import MCPSession
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.mcp._models": (
+                "MCPClientConfig",
+                "MCPServerConfig",
+                "MCPToolError",
+                "MCPToolResult",
+            ),
+            "ractogateway.mcp._runtime": ("MCPContext", "MCPServerSettings"),
+            "ractogateway.mcp.agent": ("MCPAgent",),
+            "ractogateway.mcp.client": ("RactoMCPClient",),
+            "ractogateway.mcp.multi_client": ("MCPMultiClient",),
+            "ractogateway.mcp.server": ("RactoMCPServer",),
+            "ractogateway.mcp.session": ("MCPSession",),
+        },
+    )
+
 
 __all__ = [
     # Config / result models

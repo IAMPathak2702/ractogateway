@@ -53,6 +53,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -242,7 +243,8 @@ def compute_cost(
     Parameters
     ----------
     model:
-        Model identifier (e.g. ``"gpt-4o"``).  Unknown models cost ``0.0``.
+        Model identifier (e.g. ``"gpt-4o"``).  Unknown models cost ``0.0``;
+        budgets never use this value (see :func:`enforced_cost`).
     input_tokens:
         Total prompt tokens, **including** any cache-read / cache-write tokens.
     output_tokens:
@@ -383,11 +385,16 @@ class UnknownPricePolicy:
         if self.mode == "fixed":
             return self.fixed_usd
         table = active_cost_table(extra_table)
-        if not table:
-            return 0.0
         in_rate = max(p.input_per_million for p in table.values())
         out_rate = max(p.output_per_million for p in table.values())
         return (max(input_tokens, 0) * in_rate + max(output_tokens, 0) * out_rate) / 1_000_000
+
+
+#: Tokens assumed for a call that reported neither a cost nor any usage: a
+#: prompt of 1,000 tokens and the default ``max_tokens`` of output.
+ASSUMED_USAGE: Mapping[str, int] = MappingProxyType(
+    {"prompt_tokens": 1_000, "completion_tokens": 4_096}
+)
 
 
 def usage_tokens(usage: Mapping[str, Any] | None) -> tuple[int, int] | None:
@@ -422,6 +429,7 @@ def enforced_cost(
 
 
 __all__ = [
+    "ASSUMED_USAGE",
     "DEFAULT_COST_TABLE",
     "PRICE_TABLE_ENV",
     "PRICING_AS_OF",

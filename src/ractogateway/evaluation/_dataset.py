@@ -21,6 +21,7 @@ import csv
 import importlib
 import io
 import json
+import math
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -127,7 +128,7 @@ class GoldenSample(BaseModel):
 def _coerce_list(value: Any) -> list[Any] | None:
     if value is None:
         return None
-    if isinstance(value, float) and value != value:  # NaN from pandas
+    if isinstance(value, float) and math.isnan(value):  # NaN from pandas
         return None
     if isinstance(value, str):
         text = value.strip()
@@ -150,7 +151,7 @@ def _coerce_list(value: Any) -> list[Any] | None:
 
 
 def _coerce_text(value: Any) -> str | None:
-    if value is None or (isinstance(value, float) and value != value):
+    if value is None or (isinstance(value, float) and math.isnan(value)):
         return None
     if isinstance(value, (list, tuple)):
         if not value:
@@ -185,6 +186,35 @@ def _context_id(item: Any) -> str | None:
     return None
 
 
+def _list_field(name: str, value: Any) -> dict[str, Any]:
+    """A list field, plus the context ids found in its items."""
+    items = _coerce_list(value)
+    if items is None:
+        return {}
+    if name in ("retrieved_contexts", "reference_contexts"):
+        out: dict[str, Any] = {name: [_context_text(x) for x in items]}
+        ids = [i for i in (_context_id(x) for x in items) if i is not None]
+        if ids and len(ids) == len(items):
+            out[name.replace("contexts", "context_ids")] = ids
+        return out
+    if name in ("retrieved_context_ids", "reference_context_ids"):
+        return {name: [str(_context_id(x) or x) for x in items]}
+    return {name: [x if isinstance(x, Mapping) else {"name": str(x)} for x in items]}
+
+
+def _scalar_field(name: str, value: Any) -> dict[str, Any]:
+    if name == "relevance":
+        grades = json.loads(value) if isinstance(value, str) else value
+        if not isinstance(grades, Mapping):
+            return {}
+        return {name: {str(k): float(v) for k, v in grades.items()}}
+    if name == "rubric":
+        return {name: value}
+    if name == "id":
+        return {name: None if value is None else str(value)}
+    return {name: _coerce_text(value)}
+
+
 def normalise_record(
     record: Mapping[str, Any], *, field_map: Mapping[str, str] | None = None, index: int = 0
 ) -> GoldenSample:
@@ -205,31 +235,9 @@ def normalise_record(
 
     out: dict[str, Any] = {}
     for name, value in data.items():
-        if name in _LIST_FIELDS:
-            items = _coerce_list(value)
-            if items is None:
-                continue
-            if name in ("retrieved_contexts", "reference_contexts"):
-                ids = [i for i in (_context_id(x) for x in items) if i is not None]
-                id_field = name.replace("contexts", "context_ids")
-                if ids and len(ids) == len(items) and id_field not in data:
-                    out[id_field] = ids
-                out[name] = [_context_text(x) for x in items]
-            elif name in ("retrieved_context_ids", "reference_context_ids"):
-                out[name] = [str(_context_id(x) or x) for x in items]
-            else:
-                out[name] = [x if isinstance(x, Mapping) else {"name": str(x)} for x in items]
-        elif name == "relevance":
-            if isinstance(value, str):
-                value = json.loads(value)
-            if isinstance(value, Mapping):
-                out[name] = {str(k): float(v) for k, v in value.items()}
-        elif name == "rubric":
-            out[name] = value
-        elif name == "id":
-            out[name] = None if value is None else str(value)
-        else:
-            out[name] = _coerce_text(value)
+        fields = _list_field(name, value) if name in _LIST_FIELDS else _scalar_field(name, value)
+        # Ids given in their own field win over ids found inside the contexts.
+        out.update({k: v for k, v in fields.items() if k == name or k not in data})
     if out.get("reference_context_ids") and not out.get("relevance"):
         out["relevance"] = dict.fromkeys(out["reference_context_ids"], 1.0)
     out.setdefault("id", str(index))
@@ -456,6 +464,33 @@ def load_records_from_text(text: str, fmt: str | None = None) -> list[dict[str, 
     return _parse_plain_text(stripped)
 
 
+def _read_records(source: Any, fmt: str | None) -> list[Any]:
+    """Records from anything that is not a path: text, bytes, a DataFrame or objects."""
+    if isinstance(source, (bytes, bytearray)):
+        return load_records_from_text(source.decode("utf-8-sig"), fmt)
+    if isinstance(source, str):
+        return load_records_from_text(source, fmt)
+    if hasattr(source, "to_dict") and hasattr(source, "columns"):  # pandas
+        return list(source.to_dict(orient="records"))
+    if hasattr(source, "to_dicts"):  # polars
+        return list(source.to_dicts())
+    if hasattr(source, "column_names") and hasattr(source, "to_list"):  # HF datasets
+        return list(source.to_list())
+    if isinstance(source, GoldenSample):
+        return [source]
+    if isinstance(source, (Mapping, Sequence)):
+        return _records_from_obj(source)
+    raise DatasetError(f"Cannot load a golden dataset from {type(source).__name__}")
+
+
+def _make_ids_unique(samples: list[GoldenSample]) -> None:
+    seen: set[str | None] = set()
+    for i, s in enumerate(samples):
+        if s.id in seen:
+            s.id = f"{s.id}#{i}"
+        seen.add(s.id)
+
+
 class GoldenDataset(BaseModel):
     """An ordered collection of :class:`GoldenSample`."""
 
@@ -483,41 +518,20 @@ class GoldenDataset(BaseModel):
         """Load a golden dataset from a path, raw string, records or a DataFrame."""
         if isinstance(source, GoldenDataset):
             return source
-        records: list[Any]
-        label = name or "golden"
         if isinstance(source, Path) or (isinstance(source, str) and _looks_like_path(source)):
             path = Path(source)
             records = _load_path(path, format)
             label = name or path.stem
-        elif isinstance(source, (bytes, bytearray)):
-            records = load_records_from_text(source.decode("utf-8-sig"), format)
-        elif isinstance(source, str):
-            records = load_records_from_text(source, format)
-        elif hasattr(source, "to_dict") and hasattr(source, "columns"):  # pandas
-            records = list(source.to_dict(orient="records"))
-        elif hasattr(source, "to_dicts"):  # polars
-            records = list(source.to_dicts())
-        elif hasattr(source, "column_names") and hasattr(source, "to_list"):  # HF datasets
-            records = list(source.to_list())
-        elif isinstance(source, GoldenSample):
-            return cls(name=label, samples=[source])
-        elif isinstance(source, (Mapping, Sequence)):
-            records = _records_from_obj(source)
         else:
-            raise DatasetError(f"Cannot load a golden dataset from {type(source).__name__}")
+            records = _read_records(source, format)
+            label = name or "golden"
         samples = [
             r if isinstance(r, GoldenSample) else normalise_record(r, field_map=field_map, index=i)
             for i, r in enumerate(records)
         ]
         if not samples:
             raise DatasetError("Golden dataset is empty")
-        ids = [s.id for s in samples]
-        if len(set(ids)) != len(ids):
-            seen: set[str | None] = set()
-            for i, s in enumerate(samples):
-                if s.id in seen:
-                    s.id = f"{s.id}#{i}"
-                seen.add(s.id)
+        _make_ids_unique(samples)
         return cls(name=label, samples=samples)
 
     def filter(self, *fields: str) -> GoldenDataset:

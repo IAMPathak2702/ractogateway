@@ -35,10 +35,11 @@ from __future__ import annotations
 import io
 import json
 import os
-import time
 from typing import Any
 
-from ractogateway.adapters.base import LLMResponse
+from ractogateway._steps import Steps, adrive, drive
+from ractogateway.adapters.openai_kit import OpenAILLMKit
+from ractogateway.batch._base import BatchProcessorBase, batch_response
 from ractogateway.batch._models import BatchItem, BatchJobInfo, BatchResult, BatchStatus
 from ractogateway.exceptions import provider_errors
 from ractogateway.prompts.engine import RactoPrompt
@@ -145,29 +146,29 @@ def _parse_result(line_data: dict[str, Any]) -> BatchResult:
         "total_tokens": usage_raw.get("total_tokens", 0),
     }
 
-    from ractogateway.adapters.base import FinishReason, strip_markdown_fences, try_parse_json
+    finish = OpenAILLMKit._map_finish_reason(choice.get("finish_reason"))
+    return batch_response(custom_id, content, finish, usage, line_data)
 
-    finish_map = {
-        "stop": FinishReason.STOP,
-        "tool_calls": FinishReason.TOOL_CALL,
-        "length": FinishReason.LENGTH,
-    }
-    finish = finish_map.get(choice.get("finish_reason", "stop"), FinishReason.STOP)
 
-    cleaned = strip_markdown_fences(content) if content else None
-    parsed = try_parse_json(cleaned) if cleaned else None
+def _parse_line(line: str) -> BatchResult:
+    try:
+        return _parse_result(json.loads(line))
+    except json.JSONDecodeError as exc:
+        return BatchResult(custom_id="<parse_error>", error=f"JSON decode error: {exc}")
 
-    llm_response = LLMResponse(
-        content=cleaned,
-        parsed=parsed,
-        finish_reason=finish,
-        usage=usage,
-        raw=line_data,
+
+def _job_info(batch: Any, count: int) -> BatchJobInfo:
+    return BatchJobInfo(
+        job_id=batch.id,
+        provider="openai",
+        status=_map_batch_status(batch.status),
+        created_at=float(batch.created_at),
+        request_count=count,
+        raw=batch,
     )
-    return BatchResult(custom_id=custom_id, response=llm_response, raw=line_data)
 
 
-class OpenAIBatchProcessor:
+class OpenAIBatchProcessor(BatchProcessorBase):
     """Submit thousands of chat-completion requests to OpenAI's Batch API at
     ~50 % of standard API cost.
 
@@ -213,31 +214,56 @@ class OpenAIBatchProcessor:
     # Client factories
     # ------------------------------------------------------------------
 
-    def _sync_client(self) -> Any:
-        openai = _require_openai()
+    def _client_kwargs(self) -> dict[str, Any]:
         kw: dict[str, Any] = {}
         key = self._api_key or os.environ.get("OPENAI_API_KEY")
         if key:
             kw["api_key"] = key
         if self._base_url:
             kw["base_url"] = self._base_url
-        return openai.OpenAI(**kw)
+        return kw
+
+    def _sync_client(self) -> Any:
+        return _require_openai().OpenAI(**self._client_kwargs())
 
     def _async_client(self) -> Any:
-        openai = _require_openai()
-        kw: dict[str, Any] = {}
-        key = self._api_key or os.environ.get("OPENAI_API_KEY")
-        if key:
-            kw["api_key"] = key
-        if self._base_url:
-            kw["base_url"] = self._base_url
-        return openai.AsyncOpenAI(**kw)
+        return _require_openai().AsyncOpenAI(**self._client_kwargs())
 
-    def _resolve_prompt(self, prompt: RactoPrompt | None) -> RactoPrompt:
-        p = prompt or self._default_prompt
-        if p is None:
-            raise ValueError("No prompt provided and no default_prompt on the processor.")
-        return p
+    # ------------------------------------------------------------------
+    # Provider calls (shared by sync and async)
+    # ------------------------------------------------------------------
+
+    def _payload(self, items: list[BatchItem], prompt: RactoPrompt) -> bytes:
+        return _build_jsonl(items, prompt, self._model)
+
+    def _submit_steps(
+        self, client: Any, payload: bytes, count: int, **options: Any
+    ) -> Steps[BatchJobInfo]:
+        file_obj = yield client.files.create(
+            file=("batch_input.jsonl", io.BytesIO(payload), "application/jsonl"),
+            purpose="batch",
+        )
+        batch = yield client.batches.create(
+            input_file_id=file_obj.id, endpoint="/v1/chat/completions", **options
+        )
+        return _job_info(batch, count)
+
+    def _poll_steps(self, client: Any, job_id: str) -> Steps[BatchJobInfo]:
+        batch = yield client.batches.retrieve(job_id)
+        return _job_info(batch, batch.request_counts.total if batch.request_counts else 0)
+
+    @staticmethod
+    def _result_steps(client: Any, job_id: str) -> Steps[list[BatchResult]]:
+        batch = yield client.batches.retrieve(job_id)
+        if batch.status != "completed":
+            raise RuntimeError(
+                f"Batch {job_id!r} is not completed yet (status={batch.status!r}). "
+                "Call poll_status() first."
+            )
+        if not batch.output_file_id:
+            raise RuntimeError(f"Batch {job_id!r} has no output file.")
+        content = yield client.files.content(batch.output_file_id)
+        return [_parse_line(line) for line in content.text.splitlines() if line.strip()]
 
     # ------------------------------------------------------------------
     # Sync API
@@ -254,44 +280,7 @@ class OpenAIBatchProcessor:
 
         Returns immediately with a :class:`BatchJobInfo` (status = IN_PROGRESS).
         """
-        resolved_prompt = self._resolve_prompt(prompt)
-        jsonl_bytes = _build_jsonl(items, resolved_prompt, self._model)
-        client = self._sync_client()
-
-        with provider_errors("openai"):
-            file_obj = client.files.create(
-                file=("batch_input.jsonl", io.BytesIO(jsonl_bytes), "application/jsonl"),
-                purpose="batch",
-            )
-            batch = client.batches.create(
-                input_file_id=file_obj.id,
-                endpoint="/v1/chat/completions",
-                completion_window=completion_window,
-            )
-
-        return BatchJobInfo(
-            job_id=batch.id,
-            provider="openai",
-            status=_map_batch_status(batch.status),
-            created_at=float(batch.created_at),
-            request_count=len(items),
-            raw=batch,
-        )
-
-    def poll_status(self, job_id: str) -> BatchJobInfo:
-        """Fetch the current status of batch job *job_id*."""
-        client = self._sync_client()
-        with provider_errors("openai"):
-            batch = client.batches.retrieve(job_id)
-
-        return BatchJobInfo(
-            job_id=batch.id,
-            provider="openai",
-            status=_map_batch_status(batch.status),
-            created_at=float(batch.created_at),
-            request_count=batch.request_counts.total if batch.request_counts else 0,
-            raw=batch,
-        )
+        return self._submit(items, prompt, completion_window=completion_window)
 
     def get_results(self, job_id: str) -> list[BatchResult]:
         """Download and parse results for a completed batch job.
@@ -303,33 +292,7 @@ class OpenAIBatchProcessor:
         """
         client = self._sync_client()
         with provider_errors("openai"):
-            batch = client.batches.retrieve(job_id)
-
-        if batch.status != "completed":
-            raise RuntimeError(
-                f"Batch {job_id!r} is not completed yet (status={batch.status!r}). "
-                "Call poll_status() first."
-            )
-
-        if not batch.output_file_id:
-            raise RuntimeError(f"Batch {job_id!r} has no output file.")
-
-        with provider_errors("openai"):
-            content = client.files.content(batch.output_file_id)
-            raw_text = content.text
-
-        results: list[BatchResult] = []
-        for line in raw_text.strip().splitlines():
-            if not line.strip():
-                continue
-            try:
-                data = json.loads(line)
-                results.append(_parse_result(data))
-            except json.JSONDecodeError as exc:
-                results.append(
-                    BatchResult(custom_id="<parse_error>", error=f"JSON decode error: {exc}")
-                )
-        return results
+            return drive(self._result_steps(client, job_id))
 
     def submit_and_wait(
         self,
@@ -357,21 +320,7 @@ class OpenAIBatchProcessor:
             If the batch job fails or is cancelled.
         """
         info = self.submit_batch(items, prompt=prompt, completion_window=completion_window)
-        deadline = time.monotonic() + max_wait_s
-
-        while True:
-            info = self.poll_status(info.job_id)
-            if info.status in (BatchStatus.COMPLETED,):
-                return self.get_results(info.job_id)
-            if info.status in (BatchStatus.FAILED, BatchStatus.CANCELLED, BatchStatus.EXPIRED):
-                raise RuntimeError(
-                    f"Batch {info.job_id!r} ended with status {info.status.value!r}."
-                )
-            if time.monotonic() > deadline:
-                raise TimeoutError(
-                    f"Batch {info.job_id!r} did not complete within {max_wait_s:.0f} s."
-                )
-            time.sleep(poll_interval_s)
+        return self._wait(info, poll_interval_s, max_wait_s)
 
     # ------------------------------------------------------------------
     # Async API
@@ -385,73 +334,13 @@ class OpenAIBatchProcessor:
         completion_window: str = "24h",
     ) -> BatchJobInfo:
         """Async variant of :meth:`submit_batch`."""
-
-        resolved_prompt = self._resolve_prompt(prompt)
-        jsonl_bytes = _build_jsonl(items, resolved_prompt, self._model)
-        client = self._async_client()
-
-        with provider_errors("openai"):
-            file_obj = await client.files.create(
-                file=("batch_input.jsonl", io.BytesIO(jsonl_bytes), "application/jsonl"),
-                purpose="batch",
-            )
-            batch = await client.batches.create(
-                input_file_id=file_obj.id,
-                endpoint="/v1/chat/completions",
-                completion_window=completion_window,
-            )
-
-        return BatchJobInfo(
-            job_id=batch.id,
-            provider="openai",
-            status=_map_batch_status(batch.status),
-            created_at=float(batch.created_at),
-            request_count=len(items),
-            raw=batch,
-        )
-
-    async def apoll_status(self, job_id: str) -> BatchJobInfo:
-        """Async variant of :meth:`poll_status`."""
-        client = self._async_client()
-        with provider_errors("openai"):
-            batch = await client.batches.retrieve(job_id)
-
-        return BatchJobInfo(
-            job_id=batch.id,
-            provider="openai",
-            status=_map_batch_status(batch.status),
-            created_at=float(batch.created_at),
-            request_count=batch.request_counts.total if batch.request_counts else 0,
-            raw=batch,
-        )
+        return await self._asubmit(items, prompt, completion_window=completion_window)
 
     async def aget_results(self, job_id: str) -> list[BatchResult]:
         """Async variant of :meth:`get_results`."""
         client = self._async_client()
         with provider_errors("openai"):
-            batch = await client.batches.retrieve(job_id)
-
-        if batch.status != "completed":
-            raise RuntimeError(f"Batch {job_id!r} is not completed yet (status={batch.status!r}).")
-        if not batch.output_file_id:
-            raise RuntimeError(f"Batch {job_id!r} has no output file.")
-
-        with provider_errors("openai"):
-            content = await client.files.content(batch.output_file_id)
-            raw_text = content.text
-
-        results: list[BatchResult] = []
-        for line in raw_text.strip().splitlines():
-            if not line.strip():
-                continue
-            try:
-                data = json.loads(line)
-                results.append(_parse_result(data))
-            except json.JSONDecodeError as exc:
-                results.append(
-                    BatchResult(custom_id="<parse_error>", error=f"JSON decode error: {exc}")
-                )
-        return results
+            return await adrive(self._result_steps(client, job_id))
 
     async def asubmit_and_wait(
         self,
@@ -463,21 +352,5 @@ class OpenAIBatchProcessor:
         max_wait_s: float = 86_400.0,
     ) -> list[BatchResult]:
         """Async variant of :meth:`submit_and_wait`."""
-        import asyncio
-
         info = await self.asubmit_batch(items, prompt=prompt, completion_window=completion_window)
-        deadline = time.monotonic() + max_wait_s
-
-        while True:
-            info = await self.apoll_status(info.job_id)
-            if info.status in (BatchStatus.COMPLETED,):
-                return await self.aget_results(info.job_id)
-            if info.status in (BatchStatus.FAILED, BatchStatus.CANCELLED, BatchStatus.EXPIRED):
-                raise RuntimeError(
-                    f"Batch {info.job_id!r} ended with status {info.status.value!r}."
-                )
-            if time.monotonic() > deadline:
-                raise TimeoutError(
-                    f"Batch {info.job_id!r} did not complete within {max_wait_s:.0f} s."
-                )
-            await asyncio.sleep(poll_interval_s)
+        return await self._await(info, poll_interval_s, max_wait_s)

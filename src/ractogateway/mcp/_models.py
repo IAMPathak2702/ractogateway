@@ -61,7 +61,7 @@ class MCPClientConfig(BaseModel):
         e.g. ``{"Authorization": "Bearer <token>"}``.
     timeout:
         Seconds to wait for each server response, including the connection
-        handshake.  ``None`` waits indefinitely.
+        handshake (default 60).  ``None`` waits indefinitely.
     """
 
     transport: Literal["stdio", "sse", "streamable-http"] = Field(
@@ -91,7 +91,7 @@ class MCPClientConfig(BaseModel):
         repr=False,
     )
     timeout: float | None = Field(
-        default=None,
+        default=60.0,
         gt=0,
         description="Seconds to wait for each server response (None = no limit).",
     )

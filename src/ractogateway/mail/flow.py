@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+from typing_extensions import Self
+
 TaskCallable = Callable[[dict[str, Any]], Any] | Callable[[dict[str, Any]], Awaitable[Any]]
 
 
@@ -107,7 +109,7 @@ class RactoDAG:
         self.run_store = run_store
         self._tasks: dict[str, BaseOperator] = {}
 
-    def __enter__(self) -> RactoDAG:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(

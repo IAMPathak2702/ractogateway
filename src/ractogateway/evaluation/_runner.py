@@ -8,27 +8,9 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from ractogateway.evaluation._base import BaseMetric, MetricResult
+from ractogateway.evaluation._base import BaseMetric, asafe_scores, safe_score
 from ractogateway.evaluation._dataset import GoldenDataset, GoldenSample
 from ractogateway.evaluation._report import EvaluationReport, SampleEvaluation
-
-
-def _safe(metric: BaseMetric, sample: GoldenSample, raise_exceptions: bool) -> MetricResult:
-    try:
-        return metric.score(sample)
-    except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-        if raise_exceptions:
-            raise
-        return MetricResult(name=metric.name, score=None, error=f"{type(exc).__name__}: {exc}")
-
-
-async def _asafe(metric: BaseMetric, sample: GoldenSample, raise_exceptions: bool) -> MetricResult:
-    try:
-        return await metric.ascore(sample)
-    except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-        if raise_exceptions:
-            raise
-        return MetricResult(name=metric.name, score=None, error=f"{type(exc).__name__}: {exc}")
 
 
 def evaluate(
@@ -52,7 +34,7 @@ def evaluate(
     def run(sample: GoldenSample) -> SampleEvaluation:
         nonlocal done
         t0 = time.perf_counter()
-        results = {m.name: _safe(m, sample, raise_exceptions) for m in metrics}
+        results = {m.name: safe_score(m, sample, raise_exceptions) for m in metrics}
         done += 1
         if on_progress is not None:
             on_progress(done, len(ds))
@@ -87,10 +69,10 @@ async def aevaluate(
     async def run(sample: GoldenSample) -> SampleEvaluation:
         async with sem:
             t0 = time.perf_counter()
-            values = await asyncio.gather(*(_asafe(m, sample, raise_exceptions) for m in metrics))
+            results = await asafe_scores(metrics, sample, raise_exceptions)
             return SampleEvaluation(
                 sample_id=sample.id or "",
-                results={m.name: v for m, v in zip(metrics, values, strict=True)},
+                results=results,
                 latency_ms=(time.perf_counter() - t0) * 1000,
             )
 

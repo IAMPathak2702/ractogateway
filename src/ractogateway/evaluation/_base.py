@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import math
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, Field
 
+from ractogateway._steps import Steps, adrive, drive
 from ractogateway.evaluation._dataset import GoldenSample
 
 
@@ -99,3 +101,40 @@ class BaseMetric(ABC):
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(threshold={self.threshold})"
+
+
+def _score_steps(
+    metric: BaseMetric,
+    score: Callable[[GoldenSample], Any],
+    sample: GoldenSample,
+    raise_exceptions: bool,
+) -> Steps[MetricResult]:
+    try:
+        result: MetricResult = yield score(sample)
+        return result
+    except Exception as exc:  # metric isolation: recorded on its result, or re-raised on request
+        if raise_exceptions:
+            raise
+        return MetricResult(name=metric.name, score=None, error=f"{type(exc).__name__}: {exc}")
+
+
+def safe_score(
+    metric: BaseMetric, sample: GoldenSample, raise_exceptions: bool = False
+) -> MetricResult:
+    """``metric.score``, with a failure recorded on the result instead of raised."""
+    return drive(_score_steps(metric, metric.score, sample, raise_exceptions))
+
+
+async def asafe_score(
+    metric: BaseMetric, sample: GoldenSample, raise_exceptions: bool = False
+) -> MetricResult:
+    """Async variant of :func:`safe_score`."""
+    return await adrive(_score_steps(metric, metric.ascore, sample, raise_exceptions))
+
+
+async def asafe_scores(
+    metrics: Sequence[BaseMetric], sample: GoldenSample, raise_exceptions: bool = False
+) -> dict[str, MetricResult]:
+    """Score *sample* with every metric concurrently."""
+    values = await asyncio.gather(*(asafe_score(m, sample, raise_exceptions) for m in metrics))
+    return {m.name: v for m, v in zip(metrics, values, strict=True)}

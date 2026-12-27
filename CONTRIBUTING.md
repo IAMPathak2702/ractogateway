@@ -22,7 +22,7 @@ bandit -r src -ll -q           # medium+ findings fail
 pip-audit                      # CI: core with no ignores, extras with .github/pip-audit-ignore.txt
 pytest tests/ -m "not integration" --cov --cov-report=json:coverage.json
 python scripts/check_core_coverage.py coverage.json            # core gate: 85%
-python -m sphinx -W --keep-going -b html docs docs/_build/html   # needs .[docs]
+python -m sphinx -W --keep-going -b html docs docs/_build/html   # needs .[docs], Python 3.13+
 ```
 
 The suite includes property-based tests (`tests/test_properties.py`,

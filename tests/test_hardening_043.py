@@ -157,7 +157,9 @@ class TestSpendBudget:
         budget.reserve(0.1, "u")
 
     def test_hold_is_capped_at_remaining(self) -> None:
-        budget = SpendBudget(1.0)
+        with pytest.raises(BudgetExceededError):
+            SpendBudget(1.0).reserve(50.0, "u")
+        budget = SpendBudget(1.0, allow_overshoot=True)
         res = budget.reserve(50.0, "u")
         assert res.amount_usd == 1.0
         assert res.estimate_usd == 50.0
@@ -207,7 +209,7 @@ class TestSpendBudget:
         for t in threads:
             t.join()
         assert sum(admitted) <= 1.0 + 1e-9
-        assert len(admitted) == 4  # 0.3, 0.3, 0.3, 0.1
+        assert len(admitted) == 3  # a fourth would not fit
 
 
 # ---------------------------------------------------------------------------

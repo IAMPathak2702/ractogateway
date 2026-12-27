@@ -222,12 +222,12 @@ def _build_grid(frames_bytes: list[bytes], grid_cols: int = 2) -> bytes:
 # ---------------------------------------------------------------------------
 
 
-def _analyze_single_frame_sync(frame: FrameEntry, kit: Any) -> tuple[str, dict[str, Any]]:
-    """Analyse one frame synchronously. Returns (analysis_text, usage_dict)."""
+def _frame_request(frame: FrameEntry) -> dict[str, Any] | None:
+    """Chat arguments to analyse one frame, ``None`` when it has no image."""
     from ractogateway.prompts.engine import RactoFile, RactoPrompt
 
     if not frame.image_data:
-        return "", {}
+        return None
 
     mime = "image/jpeg" if frame.image_format.upper() == "JPEG" else "image/png"
     rf = RactoFile.from_bytes(frame.image_data, mime)
@@ -240,15 +240,20 @@ def _analyze_single_frame_sync(frame: FrameEntry, kit: Any) -> tuple[str, dict[s
         output_format="Structured plain text with labelled sections",
     )
 
-    response = _chat_with_prompt_sync(
-        kit,
-        prompt=prompt,
-        user_message="Analyze the attached video frame.",
-        attachments=[rf],
-    )
-    text = response.content or ""
-    usage = response.usage or {}
-    return text, usage
+    return {
+        "prompt": prompt,
+        "user_message": "Analyze the attached video frame.",
+        "attachments": [rf],
+    }
+
+
+def _analyze_single_frame_sync(frame: FrameEntry, kit: Any) -> tuple[str, dict[str, Any]]:
+    """Analyse one frame synchronously. Returns (analysis_text, usage_dict)."""
+    request = _frame_request(frame)
+    if request is None:
+        return "", {}
+    response = _chat_with_prompt_sync(kit, **request)
+    return response.content or "", response.usage or {}
 
 
 # ---------------------------------------------------------------------------
@@ -299,28 +304,10 @@ def _analyze_grid_sync(
 
 async def _analyze_single_frame_async(frame: FrameEntry, kit: Any) -> tuple[str, dict[str, Any]]:
     """Async variant of single-frame analysis."""
-    from ractogateway.prompts.engine import RactoFile, RactoPrompt
-
-    if not frame.image_data:
+    request = _frame_request(frame)
+    if request is None:
         return "", {}
-
-    mime = "image/jpeg" if frame.image_format.upper() == "JPEG" else "image/png"
-    rf = RactoFile.from_bytes(frame.image_data, mime)
-
-    prompt = RactoPrompt(
-        role="vision analysis assistant",
-        aim=_FRAME_ANALYSIS_PROMPT,
-        constraints=["Be concise but complete", "Copy text verbatim -- do not paraphrase"],
-        tone="Professional and factual.",
-        output_format="Structured plain text with labelled sections",
-    )
-
-    response = await _chat_with_prompt_async(
-        kit,
-        prompt=prompt,
-        user_message="Analyze the attached video frame.",
-        attachments=[rf],
-    )
+    response = await _chat_with_prompt_async(kit, **request)
     return response.content or "", response.usage or {}
 
 

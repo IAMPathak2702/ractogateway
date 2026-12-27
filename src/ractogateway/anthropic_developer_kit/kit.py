@@ -30,7 +30,7 @@ from ractogateway._chat_pipeline import ChatPipelineMixin, flush_tool_calls
 from ractogateway._models.chat import ChatConfig
 from ractogateway._models.stream import StreamChunk, StreamDelta
 from ractogateway.adapters._sdk_compat import fit_to_signature
-from ractogateway.adapters.anthropic_kit import AnthropicLLMKit, make_anthropic_client
+from ractogateway.adapters.anthropic_kit import AnthropicLLMKit
 from ractogateway.adapters.base import FinishReason
 from ractogateway.prompts.engine import RactoPrompt
 
@@ -130,29 +130,6 @@ class AnthropicDeveloperKit(ChatPipelineMixin):
             platform=self._platform,
             client_kwargs=self._client_kwargs,
         )
-
-    # ------------------------------------------------------------------
-    # Client factories
-    # ------------------------------------------------------------------
-
-    def _new_sync_client(self) -> Any:
-        return make_anthropic_client(
-            platform=self._platform,
-            api_key=self._api_key,
-            client_kwargs={**self._adapter._sdk_retry_kwargs(), **(self._client_kwargs or {})},
-        )
-
-    def _new_async_client(self) -> Any:
-        return make_anthropic_client(
-            platform=self._platform,
-            api_key=self._api_key,
-            async_=True,
-            client_kwargs={**self._adapter._sdk_retry_kwargs(), **(self._client_kwargs or {})},
-        )
-
-    # ------------------------------------------------------------------
-    # Middleware helpers
-    # ------------------------------------------------------------------
 
     # ------------------------------------------------------------------
     # Chat  (sync / async)

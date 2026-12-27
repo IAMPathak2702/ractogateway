@@ -11,18 +11,16 @@ HuggingFace Inference API.  For local servers (TGI / vLLM) pass
 
 from __future__ import annotations
 
-import json as _json
 import os
-from typing import Any
+from typing import Any, ClassVar
 
-from ractogateway.adapters.base import (
-    BaseLLMAdapter,
-    ChatTurn,
-    FinishReason,
-    LLMResponse,
-    ToolCallResult,
+from ractogateway.adapters._request import (
+    OpenAIStyleAdapter,
+    drop_reasoning_kwargs,
+    parse_tool_calls,
+    token_usage,
 )
-from ractogateway.exceptions import provider_errors
+from ractogateway.adapters.base import ChatTurn, FinishReason, LLMResponse
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.tools.registry import ToolRegistry
 
@@ -39,7 +37,7 @@ def _require_huggingface_hub() -> Any:
     return huggingface_hub
 
 
-class HuggingFaceLLMKit(BaseLLMAdapter):
+class HuggingFaceLLMKit(OpenAIStyleAdapter):
     """Low-level adapter for HuggingFace Inference API and local TGI/vLLM servers.
 
     Uses ``InferenceClient.chat_completion()`` (OpenAI-compatible endpoint) so
@@ -62,8 +60,11 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
     """
 
     provider: str = "huggingface"
-    #: Receives ``tool_exchanges=`` and sends tool results as native messages.
-    supports_native_tool_messages: bool = True
+
+    _FINISH_REASONS: ClassVar[dict[str, FinishReason]] = {
+        "tool_calls": FinishReason.TOOL_CALL,
+        "length": FinishReason.LENGTH,
+    }
 
     def __init__(
         self,
@@ -100,84 +101,26 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
         return hf.InferenceClient(**params)
 
     # ------------------------------------------------------------------
-    # Tool translation  (OpenAI-compatible function-calling format)
-    # ------------------------------------------------------------------
-
-    def translate_tools(self, registry: ToolRegistry) -> list[dict[str, Any]]:
-        """Convert registry schemas to HuggingFace/OpenAI function-calling format."""
-        tools: list[dict[str, Any]] = []
-        for schema in registry.schemas:
-            tools.append(
-                {
-                    "type": "function",
-                    "function": {
-                        "name": schema.name,
-                        "description": schema.description,
-                        "parameters": schema.to_json_schema(),
-                    },
-                }
-            )
-        return tools
-
-    # ------------------------------------------------------------------
-    # Finish reason mapping
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _map_finish_reason(reason: str | None) -> FinishReason:
-        mapping: dict[str | None, FinishReason] = {
-            "stop": FinishReason.STOP,
-            "tool_calls": FinishReason.TOOL_CALL,
-            "length": FinishReason.LENGTH,
-            "eos_token": FinishReason.STOP,
-        }
-        return mapping.get(reason, FinishReason.STOP)
-
-    # ------------------------------------------------------------------
     # Response normalisation
     # ------------------------------------------------------------------
+
+    def _send(self, client: Any, request: dict[str, Any]) -> Any:
+        return client.chat_completion(**request)
 
     def _normalise(self, response: Any) -> LLMResponse:
         """Map a HuggingFace ChatCompletionOutput to a unified LLMResponse."""
         choice = response.choices[0]
-        msg = choice.message
-        content: str | None = getattr(msg, "content", None) or None
-
-        # Tool calls
-        tool_calls: list[ToolCallResult] = []
-        raw_tcs = getattr(msg, "tool_calls", None)
-        if raw_tcs:
-            for tc in raw_tcs:
-                func = tc.function
-                raw_args = getattr(func, "arguments", "{}")
-                if isinstance(raw_args, str):
-                    try:
-                        args: dict[str, Any] = _json.loads(raw_args)
-                    except _json.JSONDecodeError:
-                        args = {"_raw": raw_args}
-                else:
-                    args = dict(raw_args) if raw_args else {}
-                tool_calls.append(
-                    ToolCallResult(
-                        id=str(getattr(tc, "id", "") or ""),
-                        name=str(func.name),
-                        arguments=args,
-                    )
-                )
-
-        # Usage
+        raw = getattr(response, "usage", None)
         usage: dict[str, int] = {}
-        raw_usage = getattr(response, "usage", None)
-        if raw_usage is not None:
-            usage = {
-                "prompt_tokens": int(getattr(raw_usage, "prompt_tokens", 0) or 0),
-                "completion_tokens": int(getattr(raw_usage, "completion_tokens", 0) or 0),
-                "total_tokens": int(getattr(raw_usage, "total_tokens", 0) or 0),
-            }
-
+        if raw is not None:
+            usage = token_usage(
+                getattr(raw, "prompt_tokens", 0),
+                getattr(raw, "completion_tokens", 0),
+                getattr(raw, "total_tokens", 0) or 0,
+            )
         return self._build_response(
-            content=content,
-            tool_calls=tool_calls,
+            content=getattr(choice.message, "content", None) or None,
+            tool_calls=parse_tool_calls(choice.message),
             finish_reason=self._map_finish_reason(choice.finish_reason),
             usage=usage,
             raw=response,
@@ -199,25 +142,9 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Build the kwargs dict for ``client.chat_completion(**request)``."""
-        from ractogateway.adapters._tool_messages import openai_tool_messages, pop_tool_kwargs
-
-        exchanges, followup = pop_tool_kwargs(kwargs)
-        _atts = list(kwargs.pop("attachments", None) or [])
-        # No portable reasoning controls on this API: drop them instead of
-        # passing unknown keywords to the SDK (TypeError).
-        for key in ("native_thinking", "thinking_budget", "reasoning_effort"):
-            kwargs.pop(key, None)
-        messages = prompt.to_messages(user_message, attachments=_atts, provider="openai")
-        if history:
-            messages = [
-                messages[0],
-                *[{"role": t["role"], "content": t["content"]} for t in history],
-                messages[-1],
-            ]
-
-        messages = [*messages, *openai_tool_messages(exchanges)]
-        if followup:
-            messages.append({"role": "user", "content": followup})
+        # No portable reasoning controls on this API.
+        drop_reasoning_kwargs(kwargs)
+        messages = self._build_messages(prompt, user_message, history, kwargs)
         request: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -228,59 +155,3 @@ class HuggingFaceLLMKit(BaseLLMAdapter):
             request["tools"] = self.translate_tools(tools)
         request.update(kwargs)
         return request
-
-    # ------------------------------------------------------------------
-    # Execution — sync / async
-    # ------------------------------------------------------------------
-
-    def run(
-        self,
-        prompt: RactoPrompt,
-        user_message: str,
-        *,
-        history: list[ChatTurn] | None = None,
-        tools: ToolRegistry | None = None,
-        temperature: float = 0.0,
-        max_tokens: int = 4096,
-        **kwargs: Any,
-    ) -> LLMResponse:
-        """Execute a chat request synchronously."""
-        client = self._shared_client()
-        request = self._build_request(
-            prompt,
-            user_message,
-            history=history,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        with provider_errors("huggingface"):
-            response = client.chat_completion(**request)
-        return self._normalise(response)
-
-    async def arun(
-        self,
-        prompt: RactoPrompt,
-        user_message: str,
-        *,
-        history: list[ChatTurn] | None = None,
-        tools: ToolRegistry | None = None,
-        temperature: float = 0.0,
-        max_tokens: int = 4096,
-        **kwargs: Any,
-    ) -> LLMResponse:
-        """Execute a chat request asynchronously."""
-        client = self._shared_client(async_=True)
-        request = self._build_request(
-            prompt,
-            user_message,
-            history=history,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        with provider_errors("huggingface"):
-            response = await client.chat_completion(**request)
-        return self._normalise(response)

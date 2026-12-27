@@ -7,6 +7,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
+from ractogateway._steps import Steps, adrive, drive
 from ractogateway.evaluation.ingestion import chunking as ck
 from ractogateway.evaluation.ingestion import embeddings as em
 from ractogateway.evaluation.ingestion import parsing as ps
@@ -173,22 +174,20 @@ class IngestionEvaluator:
         self.raise_exceptions = raise_exceptions
 
     # ── plumbing ─────────────────────────────────────────────────────────
-    def _guard(self, name: str, fn: Callable[[], CheckOutcome]) -> CheckOutcome:
+    def _guard_steps(self, name: str, call: Callable[[], Any]) -> Steps[CheckOutcome]:
         try:
-            return fn()
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
+            outcome: CheckOutcome = yield call()
+            return outcome
+        except Exception as exc:  # check isolation: reported as an issue, or re-raised on request
             if self.raise_exceptions:
                 raise
             return self._failed(name, exc)
 
+    def _guard(self, name: str, fn: Callable[[], CheckOutcome]) -> CheckOutcome:
+        return drive(self._guard_steps(name, fn))
+
     async def _aguard(self, name: str, coro: Any) -> CheckOutcome:
-        try:
-            result: CheckOutcome = await coro
-            return result
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            if self.raise_exceptions:
-                raise
-            return self._failed(name, exc)
+        return await adrive(self._guard_steps(name, lambda: coro))
 
     def _failed(self, name: str, exc: Exception) -> CheckOutcome:
         col = IssueCollector(name, self.config.max_issues_per_code)
@@ -326,6 +325,14 @@ class IngestionEvaluator:
         out += [self._guard(n, fn) for n, fn in plan if self._on(n)]
         return out, dim
 
+    def _embedding_set(
+        self, embeddings: Any, chunks: Any, texts: Any, ids: Any, embedder: Any
+    ) -> em.EmbeddingSet:
+        if embedder is not None:
+            self.embedder = embedder
+        recs = coerce_chunks(chunks)
+        return em.coerce_embeddings(embeddings, chunks=recs, texts=texts, ids=ids)
+
     def evaluate_embeddings(
         self,
         embeddings: Any = None,
@@ -337,10 +344,7 @@ class IngestionEvaluator:
     ) -> IngestionReport:
         """Embedding sanity.  *embeddings*: list of vectors, 2-D array or ``{id: vector}``;
         omitted = the chunks' own ``embedding`` fields."""
-        if embedder is not None:
-            self.embedder = embedder
-        recs = coerce_chunks(chunks)
-        es = em.coerce_embeddings(embeddings, chunks=recs, texts=texts, ids=ids)
+        es = self._embedding_set(embeddings, chunks, texts, ids, embedder)
         outcomes, _ = self._embedding_outcomes(es, consistency=True)
         return self._report(outcomes, {"embeddings": len(es.vectors)})
 
@@ -353,10 +357,7 @@ class IngestionEvaluator:
         ids: Sequence[str] | None = None,
         embedder: Any = None,
     ) -> IngestionReport:
-        if embedder is not None:
-            self.embedder = embedder
-        recs = coerce_chunks(chunks)
-        es = em.coerce_embeddings(embeddings, chunks=recs, texts=texts, ids=ids)
+        es = self._embedding_set(embeddings, chunks, texts, ids, embedder)
         outcomes, _ = await asyncio.to_thread(self._embedding_outcomes, es, consistency=False)
         if self._on("embedding_consistency"):
             outcomes.append(
@@ -374,6 +375,23 @@ class IngestionEvaluator:
         except (ImportError, ValueError):  # optional near-dup backend missing / no shingles
             return []
 
+    def _retrieval_options(
+        self,
+        recs: list[ChunkRecord],
+        retriever: Any,
+        llm: Any,
+        k: int | None,
+        sample_size: int | None,
+    ) -> dict[str, Any]:
+        return {
+            "retriever": retriever if retriever is not None else self.retriever,
+            "llm": llm if llm is not None else self.llm,
+            "k": k or self.k,
+            "sample_size": sample_size or self.sample_size,
+            "questions_per_chunk": self.questions_per_chunk,
+            "dup_groups": self._dup_groups(recs),
+        }
+
     def evaluate_retrievability(
         self,
         chunks: Iterable[Any],
@@ -388,14 +406,7 @@ class IngestionEvaluator:
         outcome = self._guard(
             "self_retrieval",
             lambda: rt.check_self_retrieval(
-                recs,
-                self.config,
-                retriever=retriever if retriever is not None else self.retriever,
-                llm=llm if llm is not None else self.llm,
-                k=k or self.k,
-                sample_size=sample_size or self.sample_size,
-                questions_per_chunk=self.questions_per_chunk,
-                dup_groups=self._dup_groups(recs),
+                recs, self.config, **self._retrieval_options(recs, retriever, llm, k, sample_size)
             ),
         )
         return self._report([outcome], {"chunks": len(recs)})
@@ -413,14 +424,7 @@ class IngestionEvaluator:
         outcome = await self._aguard(
             "self_retrieval",
             rt.acheck_self_retrieval(
-                recs,
-                self.config,
-                retriever=retriever if retriever is not None else self.retriever,
-                llm=llm if llm is not None else self.llm,
-                k=k or self.k,
-                sample_size=sample_size or self.sample_size,
-                questions_per_chunk=self.questions_per_chunk,
-                dup_groups=self._dup_groups(recs),
+                recs, self.config, **self._retrieval_options(recs, retriever, llm, k, sample_size)
             ),
         )
         return self._report([outcome], {"chunks": len(recs)})

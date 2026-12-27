@@ -2,6 +2,10 @@
 
 **One Python package for production-grade AI development.**
 
+> **0.5.1 (repair release):** streaming and embeddings work on every kit, `SpendBudget`
+> holds its limit, Ollama gets `num_ctx`, and Gemini embeddings move to a new model that
+> needs stored data to be embedded again. See [What's new in 0.5.1](guide/whats_new_0_5_1.md).
+>
 > **0.5.0 (MCP release):** every MCP transport works on SDK 1.x and 2.x, servers remember
 > callers, resent requests run once, and `RactoMCPServer` gains decorators, resources,
 > prompts and production limits. See [What's new in 0.5.0](guide/whats_new_0_5_0.md).
@@ -325,6 +329,7 @@ Result: one codebase, provider flexibility, and predictable cost envelopes as us
 ## Documentation Paths
 
 - New to the library: start with [Installation](installation.md) and [Quick Start](quickstart.md).
+- Upgrading from 0.5.0: read [What's new in 0.5.1](guide/whats_new_0_5_1.md).
 - Upgrading from 0.4.3: read [What's new in 0.5.0](guide/whats_new_0_5_0.md).
 - Upgrading from 0.4.2: read [What's new in 0.4.3](guide/whats_new_0_4_3.md).
 - Upgrading from 0.4.0: read [What's new in 0.4.2](guide/whats_new_0_4_2.md) first.
@@ -342,6 +347,7 @@ Result: one codebase, provider flexibility, and predictable cost envelopes as us
 
 installation
 quickstart
+guide/whats_new_0_5_1
 guide/whats_new_0_5_0
 guide/whats_new_0_4_3
 guide/whats_new_0_4_2

@@ -212,3 +212,5 @@ tests/data/*
 !tests/data/sample.*
 !tests/data/public_api.json
 context7.json
+
+CLAUDE.md

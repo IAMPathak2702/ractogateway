@@ -13,7 +13,6 @@ Usage::
 
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -21,11 +20,12 @@ from ractogateway._chat_pipeline import (
     ChatPipelineMixin,
     EmbeddingPipelineMixin,
     flush_tool_calls,
+    openai_style_chunk,
 )
 from ractogateway._models.embedding import EmbeddingConfig, EmbeddingResponse, EmbeddingVector
-from ractogateway._models.stream import StreamChunk, StreamDelta
+from ractogateway._models.stream import StreamChunk
 from ractogateway.adapters.base import FinishReason
-from ractogateway.adapters.openai_kit import OpenAILLMKit
+from ractogateway.adapters.openai_kit import OpenAILLMKit, openai_usage
 from ractogateway.prompts.engine import RactoPrompt
 
 if TYPE_CHECKING:
@@ -36,17 +36,6 @@ if TYPE_CHECKING:
     from ractogateway.telemetry.metrics import GatewayMetricsMiddleware
     from ractogateway.telemetry.tracer import RactoTracer
     from ractogateway.truncation.truncator import TokenTruncator
-
-
-def _require_openai() -> Any:
-    try:
-        import openai
-    except ImportError as exc:
-        raise ImportError(
-            "The 'openai' package is required for OpenAIDeveloperKit. "
-            "Install it with:  pip install ractogateway[openai]"
-        ) from exc
-    return openai
 
 
 class OpenAIDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
@@ -133,42 +122,6 @@ class OpenAIDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
         return OpenAILLMKit(model=model, api_key=self._api_key, base_url=self._base_url)
 
     # ------------------------------------------------------------------
-    # Client factories
-    # ------------------------------------------------------------------
-
-    def _new_sync_client(self) -> Any:
-        openai = _require_openai()
-        kw: dict[str, Any] = self._adapter._sdk_retry_kwargs()
-        key = self._api_key or os.environ.get("OPENAI_API_KEY")
-        if key:
-            kw["api_key"] = key
-        if self._base_url:
-            kw["base_url"] = self._base_url
-        return openai.OpenAI(**kw)
-
-    def _new_async_client(self) -> Any:
-        openai = _require_openai()
-        kw: dict[str, Any] = self._adapter._sdk_retry_kwargs()
-        key = self._api_key or os.environ.get("OPENAI_API_KEY")
-        if key:
-            kw["api_key"] = key
-        if self._base_url:
-            kw["base_url"] = self._base_url
-        return openai.AsyncOpenAI(**kw)
-
-    # ------------------------------------------------------------------
-    # Prompt resolution
-    # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
-    # Middleware helpers
-    # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
-    # Chat  (sync / async)
-    # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
     # Stream  (sync / async)
     # ------------------------------------------------------------------
 
@@ -181,9 +134,8 @@ class OpenAIDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
         with client.chat.completions.create(**request) as stream_resp:
             for event in stream_resp:
                 chunk = self._process_openai_event(event, accumulated, tc_acc)
-                if chunk is not None:
-                    accumulated = chunk.accumulated_text
-                    yield chunk
+                accumulated = chunk.accumulated_text
+                yield chunk
 
     async def _astream_events(self, request: Any, model: str) -> AsyncIterator[StreamChunk]:
         """Async OpenAI Chat Completions stream."""
@@ -194,87 +146,27 @@ class OpenAIDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
         async with await client.chat.completions.create(**request) as stream_resp:
             async for event in stream_resp:
                 chunk = self._process_openai_event(event, accumulated, tc_acc)
-                if chunk is not None:
-                    accumulated = chunk.accumulated_text
-                    yield chunk
-
-    # ------------------------------------------------------------------
-    # Embeddings  (sync / async)
-    # ------------------------------------------------------------------
+                accumulated = chunk.accumulated_text
+                yield chunk
 
     # ------------------------------------------------------------------
     # Internal — OpenAI stream event processing
     # ------------------------------------------------------------------
 
+    @staticmethod
     def _process_openai_event(
-        self,
-        event: Any,
-        accumulated: str,
-        tc_acc: dict[int, dict[str, Any]],
-    ) -> StreamChunk | None:
+        event: Any, accumulated: str, tc_acc: dict[int, dict[str, Any]]
+    ) -> StreamChunk:
         """Process one OpenAI streaming event into a ``StreamChunk``."""
-        # Usage-only final event (no choices)
-        if not event.choices:
-            usage: dict[str, int] = {}
-            if event.usage:
-                usage = {
-                    "prompt_tokens": event.usage.prompt_tokens,
-                    "completion_tokens": event.usage.completion_tokens,
-                    "total_tokens": event.usage.total_tokens,
-                }
-                details = getattr(event.usage, "completion_tokens_details", None)
-                if details:
-                    rt = getattr(details, "reasoning_tokens", 0) or 0
-                    if rt:
-                        usage["reasoning_tokens"] = rt
-            return StreamChunk(
-                accumulated_text=accumulated,
-                finish_reason=FinishReason.STOP,
-                tool_calls=flush_tool_calls(tc_acc),
-                usage=usage,
-                is_final=True,
-                raw=event,
-            )
-
-        choice = event.choices[0]
-        delta = choice.delta
-        text = delta.content or ""
-        accumulated += text
-
-        sd = StreamDelta(text=text)
-
-        # Accumulate tool-call fragments
-        if delta.tool_calls:
-            for tc in delta.tool_calls:
-                idx = tc.index
-                if idx not in tc_acc:
-                    tc_acc[idx] = {"id": tc.id or "", "name": "", "args": ""}
-                if tc.function:
-                    if tc.function.name:
-                        tc_acc[idx]["name"] = tc.function.name
-                    if tc.function.arguments:
-                        tc_acc[idx]["args"] += tc.function.arguments
-                sd = StreamDelta(
-                    text=text,
-                    tool_call_id=tc_acc[idx]["id"],
-                    tool_call_name=tc_acc[idx]["name"],
-                    tool_call_args_fragment=(tc.function.arguments if tc.function else None),
-                )
-
-        if choice.finish_reason is not None:
-            finish = OpenAILLMKit._map_finish_reason(choice.finish_reason)
-            return StreamChunk(
-                delta=sd,
-                accumulated_text=accumulated,
-                finish_reason=finish,
-                tool_calls=flush_tool_calls(tc_acc),
-                is_final=True,
-                raw=event,
-            )
-
+        if event.choices:
+            return openai_style_chunk(event, accumulated, tc_acc, OpenAILLMKit._map_finish_reason)
+        # Usage-only final event
         return StreamChunk(
-            delta=sd,
             accumulated_text=accumulated,
+            finish_reason=FinishReason.STOP,
+            tool_calls=flush_tool_calls(tc_acc),
+            usage=openai_usage(event.usage),
+            is_final=True,
             raw=event,
         )
 
@@ -282,51 +174,31 @@ class OpenAIDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
     # Internal — embeddings
     # ------------------------------------------------------------------
 
-    def _do_embed(self, client: Any, config: EmbeddingConfig) -> EmbeddingResponse:
-        model = config.model or self._embedding_model
+    def _embed_call(self, client: Any, config: EmbeddingConfig, model: str) -> Any:
         kw: dict[str, Any] = {}
         if config.dimensions is not None:
             kw["dimensions"] = config.dimensions
         kw.update(config.extra)
-        raw = client.embeddings.create(input=config.texts, model=model, **kw)
-        return _normalise_openai_embedding(raw, config.texts, model)
+        return client.embeddings.create(input=config.texts, model=model, **kw)
 
-    async def _do_aembed(
+    def _embed_response(
         self,
-        client: Any,
-        config: EmbeddingConfig,
+        raw: Any,
+        texts: list[str],
+        model: str,
     ) -> EmbeddingResponse:
-        model = config.model or self._embedding_model
-        kw: dict[str, Any] = {}
-        if config.dimensions is not None:
-            kw["dimensions"] = config.dimensions
-        kw.update(config.extra)
-        raw = await client.embeddings.create(input=config.texts, model=model, **kw)
-        return _normalise_openai_embedding(raw, config.texts, model)
-
-
-# ======================================================================
-# Module-level helpers (shared, no state)
-# ======================================================================
-
-
-def _normalise_openai_embedding(
-    raw: Any,
-    texts: list[str],
-    model: str,
-) -> EmbeddingResponse:
-    vectors = [
-        EmbeddingVector(
-            index=item.index,
-            text=texts[item.index],
-            embedding=item.embedding,
-        )
-        for item in raw.data
-    ]
-    usage: dict[str, int] = {}
-    if raw.usage:
-        usage = {
-            "prompt_tokens": raw.usage.prompt_tokens,
-            "total_tokens": raw.usage.total_tokens,
-        }
-    return EmbeddingResponse(vectors=vectors, model=model, usage=usage, raw=raw)
+        vectors = [
+            EmbeddingVector(
+                index=item.index,
+                text=texts[item.index],
+                embedding=item.embedding,
+            )
+            for item in raw.data
+        ]
+        usage: dict[str, int] = {}
+        if raw.usage:
+            usage = {
+                "prompt_tokens": raw.usage.prompt_tokens,
+                "total_tokens": raw.usage.total_tokens,
+            }
+        return EmbeddingResponse(vectors=vectors, model=model, usage=usage, raw=raw)

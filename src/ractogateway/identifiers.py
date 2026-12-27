@@ -35,6 +35,7 @@ from typing import Annotated, Any
 
 from pydantic import GetCoreSchemaHandler, GetJsonSchemaHandler, SerializationInfo
 from pydantic_core import PydanticCustomError, core_schema
+from typing_extensions import Self
 
 _VERHOEFF_D = (
     (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
@@ -145,7 +146,7 @@ class Aadhaar(str):
 
     __slots__ = ()
 
-    def __new__(cls, value: str) -> Aadhaar:
+    def __new__(cls, value: str) -> Self:
         if not isinstance(value, str) or not is_valid_aadhaar(value):
             raise ValueError("not a valid Aadhaar number")
         return super().__new__(cls, digits_only(value))

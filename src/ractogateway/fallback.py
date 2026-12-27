@@ -39,15 +39,18 @@ factory returning a :class:`~ractogateway.resilience.RetryBudget`, or
 
 Circuit breaker
 ---------------
-After ``breaker_threshold`` consecutive provider failures a kit is skipped for
+After ``breaker_threshold`` consecutive failed attempts a kit is skipped for
 ``breaker_cooldown`` seconds, so requests stop paying a dead provider's
-latency (and retries).  After the cool-down one trial request is let through
+latency.  Every attempt counts, retries included, and an opened breaker ends
+the retries of the current call too: a dead provider is called at most
+``breaker_threshold`` times.  After the cool-down one trial request is let through
 (half-open); success closes the breaker, failure re-opens it.  Set
 ``breaker_threshold=0`` to disable.
 """
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import threading
 import time
@@ -72,6 +75,9 @@ from ractogateway.resilience import (
     retry_budget,
     retry_call,
 )
+
+#: Marks a stream that ended without a chunk.
+_END: Any = object()
 
 #: Called as ``on_fallback(failed_index, error, next_index)`` before moving on.
 FallbackHook = Callable[[int, BaseException, int], None]
@@ -134,6 +140,32 @@ class _Breaker:
             self._trial_in_flight = True  # half-open: one trial request
             return True
 
+    @property
+    def available(self) -> bool:
+        """Whether :meth:`allow` would admit a call (does not claim the trial)."""
+        with self._lock:
+            return self._opened_at is None or (
+                time.monotonic() - self._opened_at >= self.cooldown and not self._trial_in_flight
+            )
+
+    def release(self) -> None:
+        """Give an unused half-open trial back: the call says nothing about health."""
+        with self._lock:
+            self._trial_in_flight = False
+
+    @contextlib.contextmanager
+    def track(self, is_failure: Callable[[BaseException], bool]) -> Iterator[None]:
+        """Record the outcome of one attempt; exceptions propagate unchanged."""
+        try:
+            yield
+        except BaseException as exc:  # boundary: outcome recorded, then re-raised
+            if isinstance(exc, Exception) and is_failure(exc):
+                self.failure()
+            else:
+                self.release()
+            raise
+        self.success()
+
     def success(self) -> None:
         with self._lock:
             self._failures = 0
@@ -153,6 +185,30 @@ class _Breaker:
     def is_open(self) -> bool:
         with self._lock:
             return self._opened_at is not None
+
+
+class _MoveOn:
+    """``with`` block around one kit: swallows provider failures, re-raises the rest."""
+
+    def __init__(
+        self, chain: FallbackKit, method: str, index: int, errors: list[tuple[str, BaseException]]
+    ) -> None:
+        self._chain = chain
+        self._method = method
+        self._index = index
+        self._errors = errors
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: object
+    ) -> bool:
+        if not isinstance(exc, Exception) or not self._chain._should_fallback(exc):
+            return False
+        self._errors.append((_label(self._chain.kits[self._index]), exc))
+        self._chain._notify(self._method, self._index, exc)
+        return True
 
 
 def _label(kit: Any) -> str:
@@ -181,7 +237,7 @@ class FallbackKit:
     on_fallback:
         Optional hook called before moving to the next kit, e.g. for logging.
     breaker_threshold:
-        Consecutive provider failures that open a kit's circuit breaker
+        Consecutive failed attempts (retries included) that open a kit's circuit breaker
         (default 5; ``0`` disables the breaker).
     breaker_cooldown:
         Seconds an open breaker skips its kit before a half-open trial.
@@ -220,7 +276,7 @@ class FallbackKit:
             else:
                 resolved.append(item)
         self.kits: list[Any] = resolved
-        self._retry = retry
+        self._policy = retry or RetryPolicy(max_attempts=1)
         self._should_fallback = should_fallback or _default_should_fallback
         self._on_fallback = on_fallback
         self._breakers = [_Breaker(breaker_threshold, breaker_cooldown) for _ in resolved]
@@ -251,69 +307,66 @@ class FallbackKit:
         members = [(i, k) for i, k in enumerate(self.kits) if hasattr(k, method)]
         if not members:
             raise AttributeError(f"No kit in this FallbackKit supports {method}().")
-        healthy = [(i, k) for i, k in members if self._breakers[i].allow()]
-        # Every breaker open: still try the chain rather than fail without a call.
-        return healthy or members
+        return members
+
+    def _candidates(self, method: str) -> Iterator[tuple[int, Any]]:
+        """Kits to try, in order.  A breaker is asked only when its kit's turn comes."""
+        members = self._members(method)
+        tried = False
+        for index, kit in members:
+            if self._breakers[index].allow():
+                tried = True
+                yield index, kit
+        if not tried:
+            # Every breaker open: still try the chain rather than fail without a call.
+            yield from members
 
     def breaker_open(self, index: int) -> bool:
         """``True`` while the kit at *index* is skipped by its circuit breaker."""
         return self._breakers[index].is_open
 
-    def _handle(
-        self,
-        exc: BaseException,
-        index: int,
-        position: int,
-        members: list[tuple[int, Any]],
-        errors: list[tuple[str, BaseException]],
-        kit: Any,
-    ) -> None:
-        if not self._should_fallback(exc):
-            raise exc
-        self._breakers[index].failure()
-        errors.append((_label(kit), exc))
-        if self._on_fallback is not None and position + 1 < len(members):
-            self._on_fallback(index, exc, members[position + 1][0])
+    def _notify(self, method: str, index: int, exc: BaseException) -> None:
+        """Call ``on_fallback`` when another kit is left to try."""
+        if self._on_fallback is None:
+            return
+        later = [i for i, _ in self._members(method) if i > index and self._breakers[i].available]
+        if later:
+            self._on_fallback(index, exc, later[0])
+
+    def _stop_retrying(self, index: int) -> Callable[[], bool]:
+        return lambda: self._breakers[index].is_open
 
     def _call(self, method: str, arg: Any) -> Any:
         with retry_budget(self._new_budget()):
             return self._call_chain(method, arg)
 
     def _call_chain(self, method: str, arg: Any) -> Any:
-        members = self._members(method)
         errors: list[tuple[str, BaseException]] = []
-        for position, (index, kit) in enumerate(members):
-            fn = getattr(kit, method)
-            try:
-                if self._retry is not None:
-                    result = retry_call(functools.partial(fn, arg), self._retry)
-                else:
-                    result = fn(arg)
-                self._breakers[index].success()
-                return result
-            except Exception as exc:  # noqa: BLE001 - classified by should_fallback; non-provider errors re-raised
-                self._handle(exc, index, position, members, errors, kit)
+        for index, kit in self._candidates(method):
+            attempt = functools.partial(self._attempt, index, getattr(kit, method), arg)
+            with _MoveOn(self, method, index, errors):
+                return retry_call(attempt, self._policy, stop=self._stop_retrying(index))
         raise AllProvidersFailedError(errors) from errors[-1][1]
+
+    def _attempt(self, index: int, fn: Callable[[Any], Any], arg: Any) -> Any:
+        with self._breakers[index].track(self._should_fallback):
+            return fn(arg)
 
     async def _acall(self, method: str, arg: Any) -> Any:
         with retry_budget(self._new_budget()):
             return await self._acall_chain(method, arg)
 
     async def _acall_chain(self, method: str, arg: Any) -> Any:
-        members = self._members(method)
         errors: list[tuple[str, BaseException]] = []
-        for position, (index, kit) in enumerate(members):
-            fn = getattr(kit, method)
-            try:
-                if self._retry is not None:
-                    result = await aretry_call(functools.partial(fn, arg), self._retry)
-                else:
-                    result = await fn(arg)
-                self._breakers[index].success()
-                return result
-            except Exception as exc:  # noqa: BLE001 - classified by should_fallback; non-provider errors re-raised
-                self._handle(exc, index, position, members, errors, kit)
+        for index, kit in self._candidates(method):
+            attempt = functools.partial(self._aattempt, index, getattr(kit, method), arg)
+            with _MoveOn(self, method, index, errors):
+                return await aretry_call(attempt, self._policy, stop=self._stop_retrying(index))
         raise AllProvidersFailedError(errors) from errors[-1][1]
+
+    async def _aattempt(self, index: int, fn: Callable[[Any], Any], arg: Any) -> Any:
+        with self._breakers[index].track(self._should_fallback):
+            return await fn(arg)
 
     # ------------------------------------------------------------------
     # Chat
@@ -333,76 +386,66 @@ class FallbackKit:
     # Streaming — fall back only before the first chunk
     # ------------------------------------------------------------------
 
-    def _stream_retry_delay(
-        self, attempt: int, exc: BaseException, budget: RetryBudget | None
-    ) -> float | None:
-        """Backoff before restarting a stream that failed before its first chunk."""
-        if self._retry is None or not self._retry.should_retry(attempt, exc):
-            return None
-        delay = self._retry.delay_for(attempt, exc)
-        if budget is not None and not budget.try_acquire(delay):
-            return None
-        return delay
-
     def stream(self, config: ChatConfig) -> Iterator[StreamChunk]:
         """Stream from the first kit that starts successfully."""
-        members = self._members("stream")
         errors: list[tuple[str, BaseException]] = []
-        attempts = self._retry.max_attempts if self._retry is not None else 1
         budget = self._new_budget()
-        for position, (index, kit) in enumerate(members):
-            for attempt in range(1, attempts + 1):
-                started = False
-                try:
-                    for chunk in kit.stream(config):
-                        if not started:
-                            started = True
-                            self._breakers[index].success()
-                        yield chunk
-                    self._breakers[index].success()
-                    return
-                except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-                    if started:
-                        raise
-                    delay = self._stream_retry_delay(attempt, exc, budget)
-                    if delay is not None:
-                        from ractogateway import resilience
-
-                        resilience._sleep(delay)
-                        continue
-                    self._handle(exc, index, position, members, errors, kit)
-                    break
+        for index, kit in self._candidates("stream"):
+            chunks: Iterator[StreamChunk] | None = None
+            first: Any = _END
+            with _MoveOn(self, "stream", index, errors):
+                chunks, first = self._open_stream(index, kit, config, budget)
+            if chunks is None:
+                continue
+            if first is not _END:
+                yield first
+            yield from chunks
+            return
         raise AllProvidersFailedError(errors) from errors[-1][1]
+
+    def _open_stream(
+        self, index: int, kit: Any, config: ChatConfig, budget: RetryBudget | None
+    ) -> tuple[Iterator[StreamChunk], Any]:
+        """Start a stream and wait for its first chunk, restarting it under the retry policy."""
+
+        def start() -> tuple[Iterator[StreamChunk], Any]:
+            with self._breakers[index].track(self._should_fallback):
+                chunks = iter(kit.stream(config))
+                return chunks, next(chunks, _END)
+
+        with retry_budget(budget):
+            return retry_call(start, self._policy, stop=self._stop_retrying(index))
 
     async def astream(self, config: ChatConfig) -> AsyncIterator[StreamChunk]:
         """Async stream from the first kit that starts successfully."""
-        members = self._members("astream")
         errors: list[tuple[str, BaseException]] = []
-        attempts = self._retry.max_attempts if self._retry is not None else 1
         budget = self._new_budget()
-        for position, (index, kit) in enumerate(members):
-            for attempt in range(1, attempts + 1):
-                started = False
-                try:
-                    async for chunk in kit.astream(config):
-                        if not started:
-                            started = True
-                            self._breakers[index].success()
-                        yield chunk
-                    self._breakers[index].success()
-                    return
-                except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-                    if started:
-                        raise
-                    delay = self._stream_retry_delay(attempt, exc, budget)
-                    if delay is not None:
-                        from ractogateway import resilience
-
-                        await resilience._asleep(delay)
-                        continue
-                    self._handle(exc, index, position, members, errors, kit)
-                    break
+        for index, kit in self._candidates("astream"):
+            chunks: AsyncIterator[StreamChunk] | None = None
+            first: Any = _END
+            with _MoveOn(self, "astream", index, errors):
+                chunks, first = await self._aopen_stream(index, kit, config, budget)
+            if chunks is None:
+                continue
+            if first is not _END:
+                yield first
+            async for chunk in chunks:
+                yield chunk
+            return
         raise AllProvidersFailedError(errors) from errors[-1][1]
+
+    async def _aopen_stream(
+        self, index: int, kit: Any, config: ChatConfig, budget: RetryBudget | None
+    ) -> tuple[AsyncIterator[StreamChunk], Any]:
+        """Start a stream and wait for its first chunk, restarting it under the retry policy."""
+
+        async def start() -> tuple[AsyncIterator[StreamChunk], Any]:
+            with self._breakers[index].track(self._should_fallback):
+                chunks = aiter(kit.astream(config))
+                return chunks, await anext(chunks, _END)
+
+        with retry_budget(budget):
+            return await aretry_call(start, self._policy, stop=self._stop_retrying(index))
 
     # ------------------------------------------------------------------
     # Embeddings — only kits that have embed() take part

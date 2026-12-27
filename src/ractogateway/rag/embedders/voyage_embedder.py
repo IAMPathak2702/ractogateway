@@ -20,7 +20,7 @@ def _require_voyage() -> Any:
     return voyageai
 
 
-from ractogateway.rag.embedders.base import BaseEmbedder
+from ractogateway.rag.embedders._api import ApiEmbedder
 
 _KNOWN_DIMS: dict[str, int] = {
     "voyage-3": 1024,
@@ -35,7 +35,7 @@ _KNOWN_DIMS: dict[str, int] = {
 }
 
 
-class VoyageEmbedder(BaseEmbedder):
+class VoyageEmbedder(ApiEmbedder):
     """Embed texts using the Voyage AI API.
 
     Voyage AI embeddings are optimised for Anthropic Claude RAG pipelines
@@ -60,6 +60,8 @@ class VoyageEmbedder(BaseEmbedder):
         ``voyage-3.5``...: 256 / 512 / 1024 / 2048).
     """
 
+    _DIMS = _KNOWN_DIMS
+
     def __init__(
         self,
         model: str = "voyage-3",
@@ -72,16 +74,10 @@ class VoyageEmbedder(BaseEmbedder):
     ) -> None:
         self._model = model
         self._api_key = api_key or os.environ.get("VOYAGE_API_KEY")
-        self._input_type = input_type
+        self._document_mode = input_type
         self._batch_size = batch_size
-        self._query_input_type = query_input_type
+        self._query_mode = query_input_type
         self._dimensions = dimensions
-
-    @property
-    def dimension(self) -> int:
-        if self._dimensions is not None:
-            return self._dimensions
-        return _KNOWN_DIMS.get(self._model, -1)
 
     def _embed_kwargs(self, batch: list[str], input_type: str | None) -> dict[str, Any]:
         kw: dict[str, Any] = {"model": self._model, "input": batch}
@@ -91,42 +87,13 @@ class VoyageEmbedder(BaseEmbedder):
             kw["output_dimension"] = self._dimensions
         return kw
 
-    def _make_client(self) -> Any:
+    def _connect(self, *, async_: bool) -> Any:
         voyageai = _require_voyage()
-        if self._api_key:
-            return voyageai.Client(api_key=self._api_key)
-        return voyageai.Client()
+        cls = voyageai.AsyncClient if async_ else voyageai.Client
+        return cls(api_key=self._api_key) if self._api_key else cls()
 
-    def _run(self, texts: list[str], input_type: str | None) -> list[list[float]]:
-        client = self._make_client()
-        results: list[list[float]] = []
-        for i in range(0, len(texts), self._batch_size):
-            batch = texts[i : i + self._batch_size]
-            response = client.embed(**self._embed_kwargs(batch, input_type))
-            results.extend(response.embeddings)
-        return results
+    def _request(self, client: Any, batch: list[str], mode: Any) -> Any:
+        return client.embed(**self._embed_kwargs(batch, mode))
 
-    async def _arun(self, texts: list[str], input_type: str | None) -> list[list[float]]:
-        voyageai = _require_voyage()
-        if self._api_key:
-            client = voyageai.AsyncClient(api_key=self._api_key)
-        else:
-            client = voyageai.AsyncClient()
-        results: list[list[float]] = []
-        for i in range(0, len(texts), self._batch_size):
-            batch = texts[i : i + self._batch_size]
-            response = await client.embed(**self._embed_kwargs(batch, input_type))
-            results.extend(response.embeddings)
-        return results
-
-    def embed(self, texts: list[str]) -> list[list[float]]:
-        return self._run(texts, self._input_type)
-
-    async def aembed(self, texts: list[str]) -> list[list[float]]:
-        return await self._arun(texts, self._input_type)
-
-    def embed_query(self, text: str) -> list[float]:
-        return self._run([text], self._query_input_type)[0]
-
-    async def aembed_query(self, text: str) -> list[float]:
-        return (await self._arun([text], self._query_input_type))[0]
+    def _vectors(self, response: Any, count: int) -> list[list[float]]:
+        return list(response.embeddings)

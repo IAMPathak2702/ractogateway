@@ -1,6 +1,6 @@
 # Installation
 
-RactoGateway requires Python 3.10 or later. The current release is **0.5.0**.
+RactoGateway requires Python 3.10 or later. The current release is **0.5.1**.
 
 ## Core
 
@@ -91,6 +91,13 @@ pip install "ractogateway[observability]"  # telemetry + prometheus
 pip install "ractogateway[mail]"
 ```
 
+## Upgrading from 0.5.0
+
+Gemini embeddings use a new default model, so stored vectors must be created again.
+`SpendBudget` refuses calls whose estimated cost does not fit, MCP servers hide exception
+text over HTTP, and MCP clients wait 60 seconds by default. Details:
+{doc}`guide/whats_new_0_5_1`.
+
 ## Upgrading from 0.4.3
 
 Remote MCP tool errors raise `MCPToolError`, `MCPAgent.arun()` limits each tool
@@ -149,5 +156,5 @@ Check the installed version:
 
 ```python
 import ractogateway
-print(ractogateway.__version__)   # 0.5.0
+print(ractogateway.__version__)   # 0.5.1
 ```

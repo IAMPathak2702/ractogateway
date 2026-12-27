@@ -674,20 +674,19 @@ class CitationAccuracy(FlowMetric):
     def _resolve(self, label: str, contexts: list[str], ids: list[str]) -> int | None:
         if label in ids:
             return ids.index(label)
-        m = re.fullmatch(r"(?:doc|source|ref|passage|context)?\s*[-_ #]?\s*(\d+)", label, re.I)
+        m = re.fullmatch(
+            r"(?:doc|source|ref|passage|context)?\s*[-_ #]?\s*(\d+)", label, re.IGNORECASE
+        )
         if m:
             idx = int(m.group(1)) - self.index_base
             if 0 <= idx < len(contexts):
                 return idx
         return None
 
-    def _flow(self, sample: GoldenSample) -> Flow:
-        response: str = need(sample, "response")
-        contexts = self.contexts(need(sample, "retrieved_contexts"))
-        ids = list(sample.retrieved_context_ids or [])
-        sentences = [s for s in split_sentences(response) if not is_trivial(s)]
-        if not sentences:
-            return self.result(None, reason="No statements that need citations.")
+    def _cited(
+        self, sentences: list[str], contexts: list[str], ids: list[str]
+    ) -> tuple[list[list[int]], list[str], int]:
+        """Passage indexes cited per sentence, unknown labels, and the number of citations."""
         cited: list[list[int]] = []
         phantom: list[str] = []
         n_citations = 0
@@ -702,50 +701,60 @@ class CitationAccuracy(FlowMetric):
                 elif idx not in idxs:
                     idxs.append(idx)
             cited.append(idxs)
-        clean = [_CITATION.sub("", s).strip() for s in sentences]
+        return cited, phantom, n_citations
 
-        def concat(idxs: Sequence[int]) -> str:
-            return join_contexts([contexts[i] for i in idxs])
-
-        # joint entailment for every sentence that cites something
-        joint_pos = [i for i, c in enumerate(cited) if c]
-        joint_res: list[list[int]] = yield [
-            nli_ask(concat(cited[i]), [clean[i]]) for i in joint_pos
-        ]
-        joint = dict.fromkeys(range(len(sentences)), 0)
-        for i, v in zip(joint_pos, joint_res, strict=True):
-            joint[i] = v[0]
-        # leave-one-out checks for multi-citation sentences that are entailed
-        checks: list[tuple[int, int]] = [
-            (i, c) for i in joint_pos if joint[i] and len(cited[i]) > 1 for c in cited[i]
-        ]
-        asks: list[Any] = []
-        for i, c in checks:
-            asks.append(nli_ask(concat([c]), [clean[i]]))
-            asks.append(nli_ask(concat([x for x in cited[i] if x != c]), [clean[i]]))
-        replies: list[list[int]] = yield asks if asks else []
-        irrelevant: set[tuple[int, int]] = set()
-        for n, (i, c) in enumerate(checks):
-            alone, rest = replies[2 * n][0], replies[2 * n + 1][0]
-            if not alone and rest:
-                irrelevant.add((i, c))
-        relevant = sum(
-            1 for i in joint_pos if joint[i] for c in cited[i] if (i, c) not in irrelevant
-        )
-        recall = sum(joint.values()) / len(sentences)
-        precision = relevant / n_citations if n_citations else None
+    def _combine(self, precision: float | None, recall: float) -> float | None:
         if self.mode == "recall":
-            score: float | None = recall
-        elif self.mode == "precision":
-            score = precision
-        else:
-            score = (
-                0.0
-                if precision is None or precision + recall == 0
-                else 2 * precision * recall / (precision + recall)
-            )
+            return recall
+        if self.mode == "precision":
+            return precision
+        if not precision or not recall:
+            return 0.0
+        return 2 * precision * recall / (precision + recall)
+
+    @staticmethod
+    def _entailed(
+        contexts: list[str], claims: list[str], cited: list[list[int]]
+    ) -> Generator[Step, Any, dict[int, int]]:
+        """Is each citing sentence entailed by all its passages together?"""
+        citing = [i for i, passages in enumerate(cited) if passages]
+        replies: list[list[int]] = yield [
+            nli_ask(join_contexts([contexts[p] for p in cited[i]]), [claims[i]]) for i in citing
+        ]
+        return {i: reply[0] for i, reply in zip(citing, replies, strict=True)}
+
+    @staticmethod
+    def _count_irrelevant(
+        contexts: list[str], claims: list[str], cited: dict[int, list[int]]
+    ) -> Generator[Step, Any, int]:
+        """Leave-one-out: citations that support nothing alone and are not needed."""
+        checks = [(i, p) for i, passages in cited.items() if len(passages) > 1 for p in passages]
+        asks: list[Any] = []
+        for i, p in checks:
+            others = [contexts[x] for x in cited[i] if x != p]
+            asks.append(nli_ask(join_contexts([contexts[p]]), [claims[i]]))
+            asks.append(nli_ask(join_contexts(others), [claims[i]]))
+        replies: list[list[int]] = yield asks
+        pairs = zip(replies[::2], replies[1::2], strict=True)
+        return sum(1 for alone, rest in pairs if not alone[0] and rest[0])
+
+    def _flow(self, sample: GoldenSample) -> Flow:
+        response: str = need(sample, "response")
+        contexts = self.contexts(need(sample, "retrieved_contexts"))
+        ids = list(sample.retrieved_context_ids or [])
+        sentences = [s for s in split_sentences(response) if not is_trivial(s)]
+        if not sentences:
+            return self.result(None, reason="No statements that need citations.")
+        cited, phantom, n_citations = self._cited(sentences, contexts, ids)
+        claims = [_CITATION.sub("", s).strip() for s in sentences]
+        entailed = yield from self._entailed(contexts, claims, cited)
+        supported = {i: cited[i] for i, ok in entailed.items() if ok}
+        irrelevant = yield from self._count_irrelevant(contexts, claims, supported)
+        relevant = sum(len(passages) for passages in supported.values()) - irrelevant
+        recall = sum(entailed.values()) / len(sentences)
+        precision = relevant / n_citations if n_citations else None
         return self.result(
-            score,
+            self._combine(precision, recall),
             reason=f"citation recall={recall:.3f}, precision="
             + ("n/a" if precision is None else f"{precision:.3f}"),
             citation_recall=recall,

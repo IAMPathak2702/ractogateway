@@ -173,3 +173,10 @@ class KafkaAuditEvent(BaseModel):
     timestamp_utc: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(),
     )
+
+
+def sasl_kwargs(config: KafkaProducerConfig | KafkaConsumerConfig) -> dict[str, Any]:
+    """The SASL settings that are set, as ``kafka-python`` arguments."""
+    names = ("sasl_mechanism", "sasl_plain_username", "sasl_plain_password")
+    values = {name: getattr(config, name) for name in names}
+    return {name: value for name, value in values.items() if value is not None}

@@ -17,15 +17,17 @@ Endpoints: ``POST /v1/chat/completions`` (JSON or SSE stream),
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import hmac
 import json
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from starlette.requests import Request
     from starlette.responses import Response
 
 from ractogateway.budget import BudgetExceededError, SpendBudget
@@ -182,41 +184,243 @@ def _public_message(exc: BaseException, status: int) -> str:
     return generic.get(status, "internal error")
 
 
-def _map_exception(exc: BaseException) -> tuple[int, str, str]:  # noqa: PLR0912
-    """HTTP status, OpenAI error type and code for an exception."""
+ErrorInfo = tuple[int, str, str]  # (HTTP status, OpenAI error type, code)
+
+
+@functools.lru_cache(maxsize=1)
+def _error_table() -> tuple[tuple[type[BaseException], ErrorInfo], ...]:
+    """The first matching class decides, so subclasses come before their bases."""
     from ractogateway.fallback import AllProvidersFailedError
     from ractogateway.guardrails import GuardrailViolation
 
-    if isinstance(exc, _BodyTooLargeError):
-        return 413, "invalid_request_error", "request_too_large"
-    if isinstance(exc, asyncio.TimeoutError):
-        return 504, "api_error", "request_timeout"
-    if isinstance(exc, RequestError):
-        return 400, "invalid_request_error", "invalid_request"
-    if isinstance(exc, ModelNotFoundError):
-        return 404, "invalid_request_error", "model_not_found"
-    if isinstance(exc, GuardrailViolation):
-        return 400, "invalid_request_error", "guardrail_violation"
-    if isinstance(exc, BudgetExceededError):
-        return 429, "insufficient_quota", "budget_exceeded"
-    if isinstance(exc, RactoGatewayRateLimitError):
-        return 429, "rate_limit_error", "rate_limit_exceeded"
-    if isinstance(exc, RactoGatewayTimeoutError):
-        return 504, "api_error", "upstream_timeout"
-    if isinstance(exc, RactoGatewayAuthError):
-        return 502, "api_error", "upstream_auth_error"
-    if isinstance(exc, AllProvidersFailedError):
-        return 502, "api_error", "all_providers_failed"
-    if isinstance(exc, RactoGatewayAPIError):
+    return (
+        (_BodyTooLargeError, (413, "invalid_request_error", "request_too_large")),
+        (asyncio.TimeoutError, (504, "api_error", "request_timeout")),
+        (RequestError, (400, "invalid_request_error", "invalid_request")),
+        (ModelNotFoundError, (404, "invalid_request_error", "model_not_found")),
+        (GuardrailViolation, (400, "invalid_request_error", "guardrail_violation")),
+        (BudgetExceededError, (429, "insufficient_quota", "budget_exceeded")),
+        (RactoGatewayRateLimitError, (429, "rate_limit_error", "rate_limit_exceeded")),
+        (RactoGatewayTimeoutError, (504, "api_error", "upstream_timeout")),
+        (RactoGatewayAuthError, (502, "api_error", "upstream_auth_error")),
+        (AllProvidersFailedError, (502, "api_error", "all_providers_failed")),
+        (RactoGatewayAPIError, (502, "api_error", "upstream_error")),
+        (RactoGatewayError, (502, "api_error", "gateway_error")),
+        (ImportError, (501, "api_error", "provider_not_installed")),
+    )
+
+
+def _map_exception(exc: BaseException) -> ErrorInfo:
+    """HTTP status, OpenAI error type and code for an exception."""
+    unknown: ErrorInfo = (500, "server_error", "internal_error")
+    info = next((info for kind, info in _error_table() if isinstance(exc, kind)), unknown)
+    if info[2] == "upstream_error" and isinstance(exc, RactoGatewayAPIError):
         status = exc.status_code or 502
-        if 400 <= status < 500:  # noqa: PLR2004
+        if 400 <= status < _HTTP_SERVER_ERROR:  # noqa: PLR2004 - the provider says the request was wrong
             return status, "invalid_request_error", "upstream_rejected"
-        return 502, "api_error", "upstream_error"
-    if isinstance(exc, RactoGatewayError):
-        return 502, "api_error", "gateway_error"
-    if isinstance(exc, ImportError):
-        return 501, "api_error", "provider_not_installed"
-    return 500, "server_error", "internal_error"
+    return info
+
+
+async def _sse(
+    kit: Any, config: Any, model: str, include_usage: bool, extra: dict[str, Any]
+) -> AsyncIterator[str]:
+    """Server-sent events in the OpenAI chunk format; errors become an error event."""
+    cid, created = new_completion_id(), int(time.time())
+
+    def frame(payload: dict[str, Any]) -> str:
+        return f"data: {json.dumps(payload)}\n\n"
+
+    yield frame(chunk_payload(cid, model, created, delta={"role": "assistant", "content": ""}))
+    final = None
+    try:
+        async for chunk in kit.astream(config, **extra):
+            if chunk.delta.text:
+                yield frame(
+                    chunk_payload(cid, model, created, delta={"content": chunk.delta.text})
+                )
+            if chunk.is_final:
+                final = chunk
+    except Exception as exc:  # noqa: BLE001 - HTTP boundary: every error is mapped to an SSE error frame
+        status, err_type, code = _map_exception(exc)
+        message = _public_message(exc, status)
+        yield frame({"error": {"message": message, "type": err_type, "code": code}})
+        yield "data: [DONE]\n\n"
+        return
+    reason, usage = stream_finish(final) if final is not None else ("stop", None)
+    yield frame(chunk_payload(cid, model, created, delta={}, finish_reason=reason))
+    if include_usage and usage is not None:
+        yield frame(chunk_payload(cid, model, created, delta={}, usage=usage))
+    yield "data: [DONE]\n\n"
+
+
+_Handler = Callable[["_Gateway", "Request", dict[str, Any], str], Awaitable["Response"]]
+
+
+def _model_route(
+    handle: _Handler,
+) -> Callable[[_Gateway, Request], Coroutine[Any, Any, Response]]:
+    """Authenticate, rate-limit and parse a request that names a model; map its errors."""
+
+    async def endpoint(self: _Gateway, request: Request) -> Response:
+        refused = self.refuse_unauthorised(request) or self.refuse_over_limit(request)
+        if refused is not None:
+            return refused
+        try:
+            body = await self.json_body(request)
+            model = body.get("model")
+            if not isinstance(model, str) or not model:
+                raise RequestError("'model' is required")
+            return await handle(self, request, body, model)
+        except Exception as exc:  # noqa: BLE001 - HTTP boundary: every error is mapped to a status code
+            status, err_type, code = _map_exception(exc)
+            return _error(status, _public_message(exc, status), err_type, code)
+
+    return endpoint
+
+
+class _Gateway:
+    """The HTTP endpoints of one server and the checks in front of them."""
+
+    def __init__(self, cfg: GatewayServerConfig, registry: KitRegistry) -> None:
+        self.cfg = cfg
+        self.registry = registry
+        self._key_digests = [hashlib.sha256(k.encode()).digest() for k in cfg.api_keys]
+        limit = cfg.max_requests_per_minute
+        self._counter = _RequestCounter(limit) if limit else None
+
+    # -- checks ---------------------------------------------------------------
+
+    def client_id(self, request: Request, body: dict[str, Any]) -> str | None:
+        """Identity used for budgets and rate limits.
+
+        With API keys configured it is always derived from the (verified) key,
+        so a caller cannot pick another identity through the body.  Without
+        keys there is no authentication, and the optional body ``user`` is used.
+        """
+        auth = request.headers.get("authorization", "")
+        if self._key_digests and auth.lower().startswith("bearer "):
+            return "key-" + hashlib.sha256(auth[7:].strip().encode()).hexdigest()[:12]
+        user = body.get("user")
+        if isinstance(user, str) and user:
+            return "user-" + user[:128]
+        client = request.client
+        return f"ip-{client.host}" if client is not None else None
+
+    def _authorised(self, request: Request) -> bool:
+        if not self._key_digests:
+            return True
+        auth = request.headers.get("authorization", "")
+        if not auth.lower().startswith("bearer "):
+            return False
+        digest = hashlib.sha256(auth[7:].strip().encode()).digest()
+        return any(hmac.compare_digest(digest, d) for d in self._key_digests)
+
+    def refuse_unauthorised(self, request: Request) -> Response | None:
+        if self._authorised(request):
+            return None
+        return _error(401, "invalid API key", "invalid_request_error", "invalid_api_key")
+
+    def refuse_over_limit(self, request: Request) -> Response | None:
+        if self._counter is None:
+            return None
+        if self._counter.allow(self.client_id(request, {}) or "anonymous"):
+            return None
+        return _error(429, "too many requests", "rate_limit_error", "rate_limit_exceeded")
+
+    async def json_body(self, request: Request) -> dict[str, Any]:
+        limit = self.cfg.max_body_bytes
+        declared = request.headers.get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > limit:
+            raise _BodyTooLargeError(f"request body exceeds {limit} bytes")
+        raw = await request.body()
+        if len(raw) > limit:
+            raise _BodyTooLargeError(f"request body exceeds {limit} bytes")
+        try:
+            body = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise RequestError("request body must be JSON") from exc
+        if not isinstance(body, dict):
+            raise RequestError("request body must be a JSON object")
+        return body
+
+    # -- endpoints ------------------------------------------------------------
+
+    async def health(self, _: Request) -> Response:
+        from starlette.responses import JSONResponse
+
+        return JSONResponse({"status": "ok"})
+
+    async def list_models(self, request: Request) -> Response:
+        from starlette.responses import JSONResponse
+
+        refused = self.refuse_unauthorised(request)
+        if refused is not None:
+            return refused
+        created = int(time.time())
+        data = [
+            {"id": name, "object": "model", "created": created, "owned_by": "ractogateway"}
+            for name in self.registry.model_names()
+        ]
+        return JSONResponse({"object": "list", "data": data})
+
+    @_model_route
+    async def chat_completions(
+        self, request: Request, body: dict[str, Any], model: str
+    ) -> Response:
+        from starlette.responses import JSONResponse, StreamingResponse
+
+        config = to_chat_config(body, prompt_caching=self.cfg.prompt_caching)
+        kit = self.registry.get(model)
+        guarded = hasattr(kit, "guardrails")
+        extra = {"user_id": self.client_id(request, body)} if guarded else {}
+        if not body.get("stream"):
+            response = await asyncio.wait_for(
+                kit.achat(config, **extra), timeout=self.cfg.request_timeout_s
+            )
+            return JSONResponse(to_completion(response, model))
+        include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
+        return StreamingResponse(
+            _sse(kit, config, model, include_usage, extra),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    def _provider_model(self, name: str) -> str | None:
+        """Model id behind *name*; ``None`` lets a pre-built kit use its own default."""
+        from ractogateway.factory import parse_model_string
+
+        target = self.cfg.models.get(name, name)
+        if not isinstance(target, str):
+            return None
+        try:
+            return parse_model_string(target).model
+        except ValueError:
+            return None
+
+    @_model_route
+    async def embeddings(self, _: Request, body: dict[str, Any], model: str) -> Response:
+        from starlette.responses import JSONResponse
+
+        from ractogateway._models.embedding import EmbeddingConfig
+
+        raw = body.get("input")
+        texts = [raw] if isinstance(raw, str) else raw
+        if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
+            raise RequestError("'input' must be a string or a list of strings", param="input")
+        kit = self.registry.get(model)
+        if not callable(getattr(kit, "aembed", None)):
+            return _error(400, f"{model!r} does not support embeddings", "invalid_request_error")
+        fields: dict[str, Any] = {"texts": texts, "model": self._provider_model(model)}
+        dims = body.get("dimensions")
+        if dims is not None:
+            if isinstance(dims, bool) or not isinstance(dims, int) or dims <= 0:
+                raise RequestError("'dimensions' must be a positive integer", param="dimensions")
+            fields["dimensions"] = dims
+        result = await asyncio.wait_for(
+            kit.aembed(EmbeddingConfig(**fields)), timeout=self.cfg.request_timeout_s
+        )
+        vectors = [v.embedding for v in sorted(result.vectors, key=lambda v: v.index)]
+        return JSONResponse(to_embedding_list(vectors, result.model or model, result.usage))
 
 
 def create_app(
@@ -236,200 +440,19 @@ def create_app(
     """
     _require_starlette()
     from starlette.applications import Starlette
-    from starlette.requests import Request
-    from starlette.responses import JSONResponse, StreamingResponse
     from starlette.routing import Route
 
     cfg = config or GatewayServerConfig()
-    registry = KitRegistry(cfg, kits)
-    key_digests = [hashlib.sha256(k.encode()).digest() for k in cfg.api_keys]
-
-    counter = _RequestCounter(cfg.max_requests_per_minute) if cfg.max_requests_per_minute else None
-
-    def _client_id(request: Request, body: dict[str, Any]) -> str | None:
-        """Identity used for budgets and rate limits.
-
-        With API keys configured it is always derived from the (verified) key,
-        so a caller cannot pick another identity through the body.  Without
-        keys there is no authentication, and the optional body ``user`` is used.
-        """
-        auth = request.headers.get("authorization", "")
-        if key_digests and auth.lower().startswith("bearer "):
-            return "key-" + hashlib.sha256(auth[7:].strip().encode()).hexdigest()[:12]
-        user = body.get("user")
-        if isinstance(user, str) and user:
-            return "user-" + user[:128]
-        client = request.client
-        return f"ip-{client.host}" if client is not None else None
-
-    def _rate_limited(request: Request) -> Response | None:
-        if counter is None:
-            return None
-        if counter.allow(_client_id(request, {}) or "anonymous"):
-            return None
-        return _error(429, "too many requests", "rate_limit_error", "rate_limit_exceeded")
-
-    def _authorised(request: Request) -> bool:
-        if not key_digests:
-            return True
-        auth = request.headers.get("authorization", "")
-        if not auth.lower().startswith("bearer "):
-            return False
-        digest = hashlib.sha256(auth[7:].strip().encode()).digest()
-        return any(hmac.compare_digest(digest, d) for d in key_digests)
-
-    async def _json_body(request: Request) -> dict[str, Any]:
-        declared = request.headers.get("content-length")
-        if declared is not None and declared.isdigit() and int(declared) > cfg.max_body_bytes:
-            raise _BodyTooLargeError(f"request body exceeds {cfg.max_body_bytes} bytes")
-        raw = await request.body()
-        if len(raw) > cfg.max_body_bytes:
-            raise _BodyTooLargeError(f"request body exceeds {cfg.max_body_bytes} bytes")
-        try:
-            body = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise RequestError("request body must be JSON") from exc
-        if not isinstance(body, dict):
-            raise RequestError("request body must be a JSON object")
-        return body
-
-    def _fail(exc: BaseException) -> Response:
-        status, err_type, code = _map_exception(exc)
-        return _error(status, _public_message(exc, status), err_type, code)
-
-    async def health(_: Request) -> Response:
-        return JSONResponse({"status": "ok"})
-
-    async def list_models(request: Request) -> Response:
-        if not _authorised(request):
-            return _error(401, "invalid API key", "invalid_request_error", "invalid_api_key")
-        created = int(time.time())
-        data = [
-            {"id": name, "object": "model", "created": created, "owned_by": "ractogateway"}
-            for name in registry.model_names()
+    gateway = _Gateway(cfg, KitRegistry(cfg, kits))
+    app = Starlette(
+        routes=[
+            Route("/health", gateway.health, methods=["GET"]),
+            Route("/v1/models", gateway.list_models, methods=["GET"]),
+            Route("/v1/chat/completions", gateway.chat_completions, methods=["POST"]),
+            Route("/v1/embeddings", gateway.embeddings, methods=["POST"]),
         ]
-        return JSONResponse({"object": "list", "data": data})
-
-    async def chat_completions(request: Request) -> Response:
-        if not _authorised(request):
-            return _error(401, "invalid API key", "invalid_request_error", "invalid_api_key")
-        limited = _rate_limited(request)
-        if limited is not None:
-            return limited
-        try:
-            body = await _json_body(request)
-            model = body.get("model")
-            if not isinstance(model, str) or not model:
-                raise RequestError("'model' is required")
-            config = to_chat_config(body, prompt_caching=cfg.prompt_caching)
-            kit = registry.get(model)
-            user_id = _client_id(request, body)
-            guarded = hasattr(kit, "guardrails")
-            extra = {"user_id": user_id} if guarded else {}
-            if not body.get("stream"):
-                response = await asyncio.wait_for(
-                    kit.achat(config, **extra), timeout=cfg.request_timeout_s
-                )
-                return JSONResponse(to_completion(response, model))
-        except Exception as exc:  # noqa: BLE001 - HTTP boundary: every error is mapped to a status code
-            return _fail(exc)
-
-        include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
-        return StreamingResponse(
-            _sse(kit, config, model, include_usage, extra),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
-
-    async def _sse(
-        kit: Any, config: Any, model: str, include_usage: bool, extra: dict[str, Any]
-    ) -> AsyncIterator[str]:
-        cid, created = new_completion_id(), int(time.time())
-
-        def frame(payload: dict[str, Any]) -> str:
-            return f"data: {json.dumps(payload)}\n\n"
-
-        yield frame(chunk_payload(cid, model, created, delta={"role": "assistant", "content": ""}))
-        final = None
-        try:
-            async for chunk in kit.astream(config, **extra):
-                if chunk.delta.text:
-                    yield frame(
-                        chunk_payload(cid, model, created, delta={"content": chunk.delta.text})
-                    )
-                if chunk.is_final:
-                    final = chunk
-        except Exception as exc:  # noqa: BLE001 - HTTP boundary: every error is mapped to an SSE error frame
-            status, err_type, code = _map_exception(exc)
-            message = _public_message(exc, status)
-            yield frame({"error": {"message": message, "type": err_type, "code": code}})
-            yield "data: [DONE]\n\n"
-            return
-        reason, usage = stream_finish(final) if final is not None else ("stop", None)
-        yield frame(chunk_payload(cid, model, created, delta={}, finish_reason=reason))
-        if include_usage and usage is not None:
-            yield frame(chunk_payload(cid, model, created, delta={}, usage=usage))
-        yield "data: [DONE]\n\n"
-
-    async def embeddings(request: Request) -> Response:
-        if not _authorised(request):
-            return _error(401, "invalid API key", "invalid_request_error", "invalid_api_key")
-        limited = _rate_limited(request)
-        if limited is not None:
-            return limited
-        try:
-            body = await _json_body(request)
-            model = body.get("model")
-            if not isinstance(model, str) or not model:
-                raise RequestError("'model' is required")
-            raw = body.get("input")
-            texts = [raw] if isinstance(raw, str) else raw
-            if (
-                not isinstance(texts, list)
-                or not texts
-                or not all(isinstance(t, str) for t in texts)
-            ):
-                raise RequestError("'input' must be a string or a list of strings", param="input")
-            from ractogateway._models.embedding import EmbeddingConfig
-            from ractogateway.factory import parse_model_string
-
-            kit = registry.get(model)
-            if not callable(getattr(kit, "aembed", None)):
-                return _error(
-                    400, f"{model!r} does not support embeddings", "invalid_request_error"
-                )
-            target = cfg.models.get(model, model)
-            emb_model: str | None = None
-            if isinstance(target, str):
-                try:
-                    emb_model = parse_model_string(target).model
-                except ValueError:
-                    emb_model = None  # pre-built kit: let it use its own default
-
-            fields: dict[str, Any] = {"texts": texts, "model": emb_model}
-            dims = body.get("dimensions")
-            if dims is not None:
-                if isinstance(dims, bool) or not isinstance(dims, int) or dims <= 0:
-                    raise RequestError(
-                        "'dimensions' must be a positive integer", param="dimensions"
-                    )
-                fields["dimensions"] = dims
-            result = await asyncio.wait_for(
-                kit.aembed(EmbeddingConfig(**fields)), timeout=cfg.request_timeout_s
-            )
-            vectors = [v.embedding for v in sorted(result.vectors, key=lambda v: v.index)]
-            return JSONResponse(to_embedding_list(vectors, result.model or model, result.usage))
-        except Exception as exc:  # noqa: BLE001 - HTTP boundary: every error is mapped to a status code
-            return _fail(exc)
-
-    routes = [
-        Route("/health", health, methods=["GET"]),
-        Route("/v1/models", list_models, methods=["GET"]),
-        Route("/v1/chat/completions", chat_completions, methods=["POST"]),
-        Route("/v1/embeddings", embeddings, methods=["POST"]),
-    ]
-    app = Starlette(routes=routes)
-    app.state.registry = registry
+    )
+    app.state.registry = gateway.registry
     return app
 
 

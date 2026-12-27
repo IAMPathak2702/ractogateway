@@ -194,14 +194,13 @@ class FacetIndex:
             )
         return self.attrs.get(attr) or AttributeFacets(self._cls)
 
-    def _eval(self, node: flt.FilterNode, universe: Any, is_filterable: Any) -> Any:  # noqa: PLR0911, PLR0912
-        cls = self._cls
-        if isinstance(node, flt.And):
-            return intersect_all(
-                cls, [self._eval(c, universe, is_filterable) for c in node.children]
+    def _eval(self, node: flt.FilterNode, universe: Any, is_filterable: Any) -> Any:
+        """Boolean and geo nodes; everything else tests one attribute."""
+        if isinstance(node, (flt.And, flt.Or)):
+            combine = intersect_all if isinstance(node, flt.And) else union_all
+            return combine(
+                self._cls, [self._eval(c, universe, is_filterable) for c in node.children]
             )
-        if isinstance(node, flt.Or):
-            return union_all(cls, [self._eval(c, universe, is_filterable) for c in node.children])
         if isinstance(node, flt.Not):
             return universe - self._eval(node.child, universe, is_filterable)
         if isinstance(node, (flt.GeoRadius, flt.GeoBox)):
@@ -209,46 +208,51 @@ class FacetIndex:
                 raise FilterError(
                     "Add '_geo' to settings.filterable_attributes to use geo filters."
                 )
-            return cls(self._geo_ids(node))
-
+            return self._cls(self._geo_ids(node))
         facet = self._facet(node.attr, is_filterable)
         if isinstance(node, flt.Compare):
-            if node.op == "=":
-                return facet.equal(node.value)
-            if node.op == "!=":
-                return universe - facet.equal(node.value)
-            num = number_or_none(node.value)
-            if num is None:
-                raise FilterError(
-                    f"Operator {node.op!r} on {node.attr!r} needs a number, got {node.value!r}"
-                )
-            if node.op == ">":
-                return facet.number_range(num, None, low_incl=False, high_incl=True)
-            if node.op == ">=":
-                return facet.number_range(num, None, low_incl=True, high_incl=True)
-            if node.op == "<":
-                return facet.number_range(None, num, low_incl=True, high_incl=False)
-            return facet.number_range(None, num, low_incl=True, high_incl=True)
+            return self._compare(node, facet, universe)
+        if isinstance(node, (flt.Exists, flt.IsNull, flt.IsEmpty)):
+            return self._presence(node, facet)
+        return self._match(node, facet)
+
+    @staticmethod
+    def _compare(node: flt.Compare, facet: AttributeFacets, universe: Any) -> Any:
+        if node.op == "=":
+            return facet.equal(node.value)
+        if node.op == "!=":
+            return universe - facet.equal(node.value)
+        num = number_or_none(node.value)
+        if num is None:
+            raise FilterError(
+                f"Operator {node.op!r} on {node.attr!r} needs a number, got {node.value!r}"
+            )
+        if node.op in (">", ">="):
+            return facet.number_range(num, None, low_incl=node.op == ">=", high_incl=True)
+        return facet.number_range(None, num, low_incl=True, high_incl=node.op == "<=")
+
+    @staticmethod
+    def _presence(node: flt.Exists | flt.IsNull | flt.IsEmpty, facet: AttributeFacets) -> Any:
+        if isinstance(node, flt.Exists):
+            return facet.exists
+        return facet.null if isinstance(node, flt.IsNull) else facet.empty
+
+    def _match(
+        self, node: flt.Range | flt.In | flt.Contains | flt.StartsWith, facet: AttributeFacets
+    ) -> Any:
         if isinstance(node, flt.Range):
             low, high = number_or_none(node.low), number_or_none(node.high)
             if low is None or high is None:
                 raise FilterError(f"TO range on {node.attr!r} needs numbers")
             return facet.number_range(low, high, low_incl=True, high_incl=True)
         if isinstance(node, flt.In):
-            return union_all(cls, [facet.equal(v) for v in node.values])
-        if isinstance(node, flt.Exists):
-            return facet.exists
-        if isinstance(node, flt.IsNull):
-            return facet.null
-        if isinstance(node, flt.IsEmpty):
-            return facet.empty
+            return union_all(self._cls, [facet.equal(v) for v in node.values])
+        needle = normalize_facet(node.value)
         if isinstance(node, flt.Contains):
-            needle = normalize_facet(node.value)
-            return union_all(cls, [s for k, s in facet.strings.items() if needle in k])
-        if isinstance(node, flt.StartsWith):
-            needle = normalize_facet(node.value)
-            return union_all(cls, [s for k, s in facet.strings.items() if k.startswith(needle)])
-        raise FilterError(f"Unsupported filter node: {node!r}")  # pragma: no cover
+            matches = [s for k, s in facet.strings.items() if needle in k]
+        else:
+            matches = [s for k, s in facet.strings.items() if k.startswith(needle)]
+        return union_all(self._cls, matches)
 
     def _geo_ids(self, node: flt.GeoRadius | flt.GeoBox) -> list[int]:
         if isinstance(node, flt.GeoRadius):

@@ -50,6 +50,7 @@ class JinaEmbedder(RestEmbedder):
     """
 
     _embedder_name = "JinaEmbedder"
+    _DIMS = _KNOWN_DIMS
 
     def __init__(
         self,
@@ -79,17 +80,6 @@ class JinaEmbedder(RestEmbedder):
         self._document_task = document_task
         self._query_task = query_task
         self._late_chunking = late_chunking
-
-    @property
-    def model(self) -> str:
-        """The model id this embedder was configured with."""
-        return self._model
-
-    @property
-    def dimension(self) -> int:
-        if self._dimensions is not None:
-            return self._dimensions
-        return _KNOWN_DIMS.get(self._model, -1)
 
     def _body(self, batch: list[str], *, is_query: bool) -> dict[str, Any]:
         body: dict[str, Any] = {"model": self._model, "input": batch}

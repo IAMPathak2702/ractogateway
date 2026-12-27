@@ -11,6 +11,18 @@ RactoGateway is a unified AI SDK that gives you a single, clean interface to Ope
 
 ---
 
+## What's New in 0.5.1
+
+A repair release.
+
+- **Streaming and embeddings work on every kit** that has them; several raised `NotImplementedError`.
+- **Gemini embeddings use `gemini-embedding-2`**, because Google shut down `text-embedding-004`. Embed stored data again.
+- **`SpendBudget` holds its limit**: a call whose estimated cost does not fit is refused.
+- **Ollama `num_ctx=`** caps the context window, and with it the memory a model takes.
+- **Safer MCP servers**: exception text stays on the server over HTTP, and anonymous callers at different addresses no longer share idempotency keys.
+
+Upgrading from 0.5.0? Read [docs/guide/whats_new_0_5_1.md](docs/guide/whats_new_0_5_1.md).
+
 ## What's New in 0.5.0
 
 The MCP release, tested end to end against real servers on MCP SDK 1.x and 2.x.
@@ -791,7 +803,7 @@ kit = gpt.Chat(
 kit = gemini.Chat(
     model="gemini-2.0-flash",                  # which model to use
     api_key="AIza...",                         # skip if GEMINI_API_KEY is set
-    embedding_model="text-embedding-004",      # for embed() calls
+    embedding_model="gemini-embedding-2",      # for embed() calls
     default_prompt=prompt,                     # auto-used in every chat if set
 )
 
@@ -825,7 +837,7 @@ Every kit also accepts `exact_cache`, `semantic_cache`, `router`, `truncator`,
 | --- | --- | --- | --- |
 | `model` | `str` | `"gemini-2.0-flash"` | Chat model identifier |
 | `api_key` | `str \| None` | `None` | Falls back to `GEMINI_API_KEY` env var |
-| `embedding_model` | `str` | `"text-embedding-004"` | Default model for `embed()` calls |
+| `embedding_model` | `str` | `"gemini-embedding-2"` | Default model for `embed()` calls |
 | `default_prompt` | `RactoPrompt \| None` | `None` | Auto-used when `ChatConfig.prompt` is `None` |
 
 **`AnthropicDeveloperKit` / `claude.Chat` constructor parameters:**
@@ -2341,7 +2353,7 @@ embedder = OpenAIEmbedder(
 
 # Google
 embedder = GoogleEmbedder(
-    model="text-embedding-004",        # default
+    model="gemini-embedding-2",        # default
     api_key="AIza...",                 # or GEMINI_API_KEY
 )
 

@@ -342,14 +342,18 @@ class ContextRelevance(FlowMetric):
         joined = join_contexts(contexts)
         templates = [
             (
-                "Rate how relevant the context is to answering the question: 0 = not "
-                "relevant, 1 = partially relevant, 2 = fully relevant. Reason first.",
+                (
+                    "Rate how relevant the context is to answering the question: 0 = not "
+                    "relevant, 1 = partially relevant, 2 = fully relevant. Reason first."
+                ),
                 {"Question": question, "Context": joined},
             ),
             (
-                "Does the passage below contain information that answers the user's query? "
-                "Score 2 if it fully answers it, 1 if it partially does, 0 if not at all. "
-                "Explain briefly before scoring.",
+                (
+                    "Does the passage below contain information that answers the user's query? "
+                    "Score 2 if it fully answers it, 1 if it partially does, 0 if not at all. "
+                    "Explain briefly before scoring."
+                ),
                 {"Passage": joined, "User query": question},
             ),
         ]
@@ -403,6 +407,20 @@ class NoiseSensitivity(FlowMetric):
         self.exclusive = exclusive
         set_instance_name(self, f"noise_sensitivity_{mode}")
 
+    def _traced(self, relevant: list[bool], entails: list[list[int]], n_claims: int) -> list[bool]:
+        """Claims that a context of the kind ``mode`` asks for entails."""
+
+        def backed_by(kind: bool) -> list[bool]:
+            rows = [row for row, rel in zip(entails, relevant, strict=True) if rel is kind]
+            return [any(row[a] for row in rows) for a in range(n_claims)]
+
+        if self.mode == "relevant":
+            return backed_by(True)
+        noise = backed_by(False)
+        if self.exclusive:
+            return [n and not r for n, r in zip(noise, backed_by(True), strict=True)]
+        return noise
+
     def _flow(self, sample: GoldenSample) -> Flow:
         response: str = need(sample, "response")
         reference: str = need(sample, "reference")
@@ -410,32 +428,18 @@ class NoiseSensitivity(FlowMetric):
         ans, gt = yield from extract_claims_many([response, reference], sample.user_input)
         if not ans:
             return self.result(None, reason="Response has no claims.")
-        both = gt + ans
-        per_ctx: list[list[int]] = yield [nli_ask(c, both) for c in contexts] if both else []
+        per_ctx: list[list[int]] = yield [nli_ask(c, gt + ans) for c in contexts]
         ans_in_ref = yield from entailment(reference, ans)
-        r2g = [v[: len(gt)] for v in per_ctx]
-        r2a = [v[len(gt) :] for v in per_ctx]
-        relevant_ctx = [any(row) for row in r2g]
-        rel_faithful = [
-            any(relevant_ctx[c] and r2a[c][a] for c in range(len(contexts)))
-            for a in range(len(ans))
-        ]
-        irr_faithful = [
-            any((not relevant_ctx[c]) and r2a[c][a] for c in range(len(contexts)))
-            for a in range(len(ans))
-        ]
-        if self.exclusive:
-            irr_faithful = [i and not r for i, r in zip(irr_faithful, rel_faithful, strict=True)]
-        incorrect = [not v for v in ans_in_ref]
-        flags = rel_faithful if self.mode == "relevant" else irr_faithful
-        hits = [f and w for f, w in zip(flags, incorrect, strict=True)]
+        relevant_ctx = [any(v[: len(gt)]) for v in per_ctx]
+        traced = self._traced(relevant_ctx, [v[len(gt) :] for v in per_ctx], len(ans))
+        hits = sum(1 for t, ok in zip(traced, ans_in_ref, strict=True) if t and not ok)
         return self.result(
-            sum(hits) / len(ans),
-            reason=f"{sum(hits)}/{len(ans)} incorrect claims traced to {self.mode} contexts.",
+            hits / len(ans),
+            reason=f"{hits}/{len(ans)} incorrect claims traced to {self.mode} contexts.",
             response_claims=ans,
             reference_claims=gt,
             relevant_contexts=relevant_ctx,
-            incorrect_claims=[c for c, w in zip(ans, incorrect, strict=True) if w],
+            incorrect_claims=[c for c, ok in zip(ans, ans_in_ref, strict=True) if not ok],
         )
 
 

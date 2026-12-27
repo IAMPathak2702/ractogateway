@@ -45,6 +45,8 @@ from contextlib import AsyncExitStack
 from datetime import timedelta
 from typing import Any
 
+from typing_extensions import Self
+
 from ractogateway._models.chat import Message, MessageRole
 from ractogateway.mcp._compat import run_sync, sdk_attr, sdk_is_v2
 from ractogateway.mcp._models import MCPClientConfig, MCPToolError, MCPToolResult
@@ -327,11 +329,11 @@ class RactoMCPClient:
     # Async context manager
     # ------------------------------------------------------------------
 
-    async def __aenter__(self) -> RactoMCPClient:
+    async def __aenter__(self) -> Self:
         await self._connect()
         return self
 
-    async def __aexit__(self, *args: Any) -> None:
+    async def __aexit__(self, *args: object) -> None:
         await self._disconnect()
 
     def _target(self) -> str:

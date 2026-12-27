@@ -288,7 +288,7 @@ async def test_limits() -> None:
             assert slow.is_error and "timed out" in slow.content
             masked = await client.call_tool("flaky")
             assert masked.is_error and "secret" not in masked.content
-            assert "truncated" in (await client.call_tool("charge", {"order": "long"})).content
+            assert (await client.call_tool("charge", {"order": "long"})).content == "charg"
             await client.call_tool("flaky")
             limited = await client.call_tool("flaky")
             assert limited.is_error and "Rate limit" in limited.content

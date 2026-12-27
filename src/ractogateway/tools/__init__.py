@@ -5,6 +5,24 @@ Provides a ``ToolRegistry`` that accepts standard Python functions (via a
 provider-specific tool/function-calling schemas.
 """
 
-from ractogateway.tools.registry import ToolArgumentError, ToolRegistry, ToolSchema, tool
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.tools.registry import ToolArgumentError, ToolRegistry, ToolSchema, tool
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.tools.registry": (
+                "ToolArgumentError",
+                "ToolRegistry",
+                "ToolSchema",
+                "tool",
+            )
+        },
+    )
+
 
 __all__ = ["ToolArgumentError", "ToolRegistry", "ToolSchema", "tool"]

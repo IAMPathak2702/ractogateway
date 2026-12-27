@@ -17,7 +17,7 @@ Every agent metric works on a :class:`Trajectory`, whatever produced it:
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -103,6 +103,47 @@ def _content_text(content: Any) -> str:
     return str(content)
 
 
+#: Keys that agent frameworks use for one field, in order of preference.
+_NAME_KEYS = ("name", "tool_name", "tool", "function_name", "action")
+_ARG_KEYS = (
+    "args", "arguments", "input", "tool_input", "parameters", "params", "kwargs", "action_input",
+)  # fmt: skip
+_RESULT_KEYS = ("result", "output", "observation", "response", "return", "content")
+_LATENCY_KEYS = ("latency_ms", "duration_ms", "elapsed_ms")
+_STEP_KEYS = ("step", "step_num", "index")
+
+
+def _first(d: Mapping[str, Any], keys: Sequence[str], accept: Callable[[Any], bool] = bool) -> Any:
+    """Value of the first of *keys* that is present and accepted, else ``None``."""
+    return next((d[k] for k in keys if k in d and accept(d[k])), None)
+
+
+def _first_text(d: Mapping[str, Any], *keys: str) -> str | None:
+    value = _first(d, keys)
+    return str(value) if value else None
+
+
+def _given(value: Any) -> bool:
+    return value is not None
+
+
+def _call_target(d: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Tool name and arguments, from the call itself or its nested ``function``."""
+    fn = d.get("function")
+    if isinstance(fn, Mapping) or hasattr(fn, "name"):
+        fd = _as_dict(fn)
+        return str(fd.get("name") or ""), parse_args(fd.get("arguments", fd.get("args")))
+    return _first_text(d, *_NAME_KEYS) or "", parse_args(_first(d, _ARG_KEYS, lambda _: True))
+
+
+def _call_error(d: Mapping[str, Any], result: Any) -> str | None:
+    error = d.get("error")
+    text = str(error) if error not in (None, "", False) else looks_like_error(result)
+    if d.get("is_error") is True and text is None:
+        return _content_text(result) or "tool error"
+    return text
+
+
 class ToolCall(BaseModel):
     """One tool invocation, normalised across agent frameworks."""
 
@@ -126,67 +167,57 @@ class ToolCall(BaseModel):
         if isinstance(data, ToolCall):
             return data
         d = _as_dict(data)
-        fn = d.get("function")
-        if isinstance(fn, Mapping) or hasattr(fn, "name"):
-            fd = _as_dict(fn)
-            name = str(fd.get("name") or "")
-            args = parse_args(fd.get("arguments", fd.get("args")))
-        else:
-            name = str(
-                next(
-                    (
-                        d[k]
-                        for k in ("name", "tool_name", "tool", "function_name", "action")
-                        if d.get(k)
-                    ),
-                    "",
-                )
-            )
-            raw_args = next(
-                (
-                    d[k]
-                    for k in (
-                        "args", "arguments", "input", "tool_input", "parameters", "params",
-                        "kwargs", "action_input",
-                    )
-                    if k in d
-                ),
-                None,
-            )  # fmt: skip
-            args = parse_args(raw_args)
-        result = next(
-            (
-                d[k]
-                for k in ("result", "output", "observation", "response", "return", "content")
-                if k in d and d[k] is not None
-            ),
-            None,
-        )
-        error = d.get("error")
-        error_text = str(error) if error not in (None, "", False) else looks_like_error(result)
-        if d.get("is_error") is True and error_text is None:
-            error_text = _content_text(result) or "tool error"
-        latency = next(
-            (d[k] for k in ("latency_ms", "duration_ms", "elapsed_ms") if d.get(k) is not None),
-            None,
-        )
-        step_val = next(
-            (d[k] for k in ("step", "step_num", "index") if isinstance(d.get(k), int)), step
-        )
-        call_id = d.get("id") or d.get("tool_call_id") or d.get("call_id")
-        agent = d.get("agent") or d.get("agent_name") or d.get("sender")
-        thought = d.get("thought") or d.get("reasoning")
+        name, args = _call_target(d)
+        result = _first(d, _RESULT_KEYS, _given)
+        latency = _first(d, _LATENCY_KEYS, _given)
+        own_step = _first(d, _STEP_KEYS, lambda v: isinstance(v, int))
         return cls(
             name=name,
             args=args,
             result=result,
-            error=error_text,
+            error=_call_error(d, result),
             latency_ms=float(latency) if latency is not None else None,
-            step=step_val,
-            id=str(call_id) if call_id else None,
-            agent=str(agent) if agent else None,
-            thought=str(thought) if thought else None,
+            step=own_step if own_step is not None else step,
+            id=_first_text(d, "id", "tool_call_id", "call_id"),
+            agent=_first_text(d, "agent", "agent_name", "sender"),
+            thought=_first_text(d, "thought", "reasoning"),
         )
+
+
+class _Transcript:
+    """Collects calls, their results, thoughts and the final answer from chat messages."""
+
+    def __init__(self) -> None:
+        self.calls: list[ToolCall] = []
+        self.thoughts: list[str] = []
+        self.final: str | None = None
+        self._by_id: dict[str, ToolCall] = {}
+
+    @property
+    def last_call(self) -> ToolCall | None:
+        return self.calls[-1] if self.calls else None
+
+    def find(self, call_id: Any) -> ToolCall | None:
+        return self._by_id.get(str(call_id))
+
+    def assistant_turn(self, text: str, calls: Sequence[ToolCall]) -> None:
+        """Text next to tool calls is a thought; text alone is the answer so far."""
+        if not calls:
+            self.final = text or self.final
+            return
+        self.final = None
+        if text:
+            self.thoughts.append(text)
+        for call in calls:
+            call.thought = text or None
+            self.calls.append(call)
+            if call.id:
+                self._by_id[call.id] = call
+
+    def build(self, messages: list[dict[str, Any]], fields: dict[str, Any]) -> Trajectory:
+        fields.setdefault("final_answer", self.final)
+        fields.setdefault("thoughts", self.thoughts)
+        return Trajectory(calls=self.calls, messages=messages, **fields)
 
 
 class Trajectory(BaseModel):
@@ -326,102 +357,45 @@ class Trajectory(BaseModel):
     def from_openai_messages(cls, messages: Sequence[Any], **fields: Any) -> Trajectory:
         """OpenAI / LangChain-dict / agentevals message lists."""
         msgs = [_normalise_message(m) for m in messages]
-        calls: list[ToolCall] = []
-        by_id: dict[str, ToolCall] = {}
-        thoughts: list[str] = []
-        final: str | None = None
-        pending_legacy: ToolCall | None = None
+        log = _Transcript()
         for m in msgs:
             role = m.get("role")
             if role == "assistant":
-                text = _content_text(m.get("content"))
                 raw_calls = list(m.get("tool_calls") or [])
                 if m.get("function_call"):
                     raw_calls.append({"function": m["function_call"]})
-                if raw_calls:
-                    if text:
-                        thoughts.append(text)
-                    for raw in raw_calls:
-                        call = ToolCall.from_dict(raw, step=len(calls) + 1)
-                        call.agent = call.agent or m.get("name")
-                        call.thought = text or None
-                        calls.append(call)
-                        if call.id:
-                            by_id[call.id] = call
-                        pending_legacy = call
-                    final = None
-                elif text:
-                    final = text
+                calls = [
+                    ToolCall.from_dict(raw, step=n)
+                    for n, raw in enumerate(raw_calls, len(log.calls) + 1)
+                ]
+                for call in calls:
+                    call.agent = call.agent or m.get("name")
+                log.assistant_turn(_content_text(m.get("content")), calls)
             elif role in ("tool", "function"):
-                target = by_id.get(str(m.get("tool_call_id") or "")) or pending_legacy
+                # the legacy function_call form has no ids: the result is the last call's
+                target = log.find(m.get("tool_call_id") or "") or log.last_call
                 if target is not None:
-                    content = m.get("content")
-                    target.result = content
-                    err = (
-                        _content_text(content) or "tool error"
-                        if m.get("status") == "error" or m.get("is_error")
-                        else looks_like_error(_content_text(content))
-                    )
-                    target.error = err
-        fields.setdefault("final_answer", final)
-        fields.setdefault("thoughts", thoughts)
-        return cls(calls=calls, messages=msgs, **fields)
+                    target.result = m.get("content")
+                    text = _content_text(target.result)
+                    failed = m.get("status") == "error" or m.get("is_error")
+                    target.error = (text or "tool error") if failed else looks_like_error(text)
+        return log.build(msgs, fields)
 
     @classmethod
     def from_anthropic_messages(cls, messages: Sequence[Any], **fields: Any) -> Trajectory:
         """Anthropic Messages API turns with ``tool_use`` / ``tool_result`` blocks."""
         msgs = [_as_dict(m) for m in messages]
-        calls: list[ToolCall] = []
-        by_id: dict[str, ToolCall] = {}
-        thoughts: list[str] = []
-        final: str | None = None
+        log = _Transcript()
         for m in msgs:
             content = m.get("content")
-            blocks = (
-                [{"type": "text", "text": content}]
-                if isinstance(content, str)
-                else [_as_dict(b) for b in (content or [])]
-            )
+            if isinstance(content, str):
+                content = [{"type": "text", "text": content}]
+            blocks = [_as_dict(b) for b in (content or [])]
             if m.get("role") == "assistant":
-                texts = [str(b.get("text", "")) for b in blocks if b.get("type") == "text"]
-                uses = [b for b in blocks if b.get("type") in ("tool_use", "server_tool_use")]
-                thoughts.extend(
-                    str(b.get("thinking")) for b in blocks if b.get("type") == "thinking"
-                )
-                text = "\n".join(t for t in texts if t)
-                if uses:
-                    if text:
-                        thoughts.append(text)
-                    for b in uses:
-                        call = ToolCall(
-                            name=str(b.get("name")),
-                            args=parse_args(b.get("input")),
-                            id=str(b.get("id")) if b.get("id") else None,
-                            step=len(calls) + 1,
-                            thought=text or None,
-                        )
-                        calls.append(call)
-                        if call.id:
-                            by_id[call.id] = call
-                    final = None
-                elif text:
-                    final = text
+                _read_anthropic_turn(log, blocks)
             else:
-                for b in blocks:
-                    if b.get("type") != "tool_result":
-                        continue
-                    target = by_id.get(str(b.get("tool_use_id")))
-                    if target is None:
-                        continue
-                    target.result = _content_text(b.get("content"))
-                    target.error = (
-                        (target.result or "tool error")
-                        if b.get("is_error")
-                        else looks_like_error(target.result)
-                    )
-        fields.setdefault("final_answer", final)
-        fields.setdefault("thoughts", thoughts)
-        return cls(calls=calls, messages=msgs, **fields)
+                _read_anthropic_results(log, blocks)
+        return log.build(msgs, fields)
 
     @classmethod
     def from_langgraph(cls, data: Any, **fields: Any) -> Trajectory:
@@ -457,6 +431,19 @@ class Trajectory(BaseModel):
         return cls.from_openai_messages(list(messages), **fields)
 
     @classmethod
+    def _from_mapping(cls, obj: Mapping[str, Any]) -> Trajectory:
+        if "calls" in obj and isinstance(obj["calls"], list):
+            data = dict(obj)
+            data["calls"] = [ToolCall.from_dict(c) for c in data["calls"]]
+            return cls.model_validate(data)
+        if "messages" in obj or ("steps" in obj and "results" in obj):
+            return cls.from_langgraph(obj)
+        if "tool_calls" in obj and "role" not in obj:
+            rest = {k: v for k, v in obj.items() if k in cls.model_fields and k != "tool_calls"}
+            return cls.from_tool_calls(list(obj["tool_calls"] or []), **rest)
+        return cls.from_tool_calls([obj])
+
+    @classmethod
     def coerce(cls, obj: Any) -> Trajectory:
         """Turn whatever an agent returned into a :class:`Trajectory`."""
         if isinstance(obj, Trajectory):
@@ -465,29 +452,44 @@ class Trajectory(BaseModel):
             return cls()
         if isinstance(obj, str):
             return cls(final_answer=obj, stop_reason="finished")
-        if hasattr(obj, "steps") and hasattr(obj, "stop_reason") and hasattr(obj, "goal"):
+        if all(hasattr(obj, name) for name in ("steps", "stop_reason", "goal")):
             return cls.from_agent_result(obj)
-        if hasattr(obj, "finish_reason") and hasattr(obj, "tool_calls"):
+        if all(hasattr(obj, name) for name in ("finish_reason", "tool_calls")):
             return cls.from_llm_response(obj)
         if isinstance(obj, Mapping):
-            if "calls" in obj and isinstance(obj["calls"], list):
-                data = dict(obj)
-                data["calls"] = [ToolCall.from_dict(c) for c in data["calls"]]
-                return cls.model_validate(data)
-            if "messages" in obj or ("steps" in obj and "results" in obj):
-                return cls.from_langgraph(obj)
-            if "tool_calls" in obj and "role" not in obj:
-                rest = {
-                    k: v for k, v in obj.items() if k in cls.model_fields and k != "tool_calls"
-                }
-                return cls.from_tool_calls(list(obj["tool_calls"] or []), **rest)
-            return cls.from_tool_calls([obj])
+            return cls._from_mapping(obj)
         if isinstance(obj, Sequence) and not isinstance(obj, (bytes, bytearray)):
             items = list(obj)
             if items and all(_is_message(x) for x in items):
                 return cls.from_messages(items)
             return cls.from_tool_calls(items)
         raise TypeError(f"Cannot build a Trajectory from {type(obj).__name__}")
+
+
+def _read_anthropic_turn(log: _Transcript, blocks: Sequence[Mapping[str, Any]]) -> None:
+    log.thoughts.extend(str(b.get("thinking")) for b in blocks if b.get("type") == "thinking")
+    texts = [str(b.get("text", "")) for b in blocks if b.get("type") == "text"]
+    uses = [b for b in blocks if b.get("type") in ("tool_use", "server_tool_use")]
+    calls = [
+        ToolCall(
+            name=str(b.get("name")),
+            args=parse_args(b.get("input")),
+            id=_first_text(b, "id"),
+            step=step,
+        )
+        for step, b in enumerate(uses, len(log.calls) + 1)
+    ]
+    log.assistant_turn("\n".join(t for t in texts if t), calls)
+
+
+def _read_anthropic_results(log: _Transcript, blocks: Sequence[Mapping[str, Any]]) -> None:
+    for b in blocks:
+        target = log.find(b.get("tool_use_id")) if b.get("type") == "tool_result" else None
+        if target is None:
+            continue
+        text = _content_text(b.get("content"))
+        target.result = text
+        target.error = (text or "tool error") if b.get("is_error") else looks_like_error(text)
 
 
 def _is_message(obj: Any) -> bool:

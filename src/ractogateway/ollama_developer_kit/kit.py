@@ -18,17 +18,14 @@ No API key is needed. Start the Ollama server and pull a model first::
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
 from ractogateway._chat_pipeline import (
-    ChatPipelineMixin,
     EmbeddingPipelineMixin,
+    PlainStreamMixin,
 )
-from ractogateway._models.chat import ChatConfig
 from ractogateway._models.embedding import EmbeddingConfig, EmbeddingResponse, EmbeddingVector
 from ractogateway._models.stream import StreamChunk, StreamDelta
-from ractogateway.adapters.base import FinishReason, ToolCallResult
 from ractogateway.adapters.ollama_kit import OllamaLLMKit
 from ractogateway.prompts.engine import RactoPrompt
 
@@ -42,18 +39,7 @@ if TYPE_CHECKING:
     from ractogateway.truncation.truncator import TokenTruncator
 
 
-def _require_ollama() -> Any:
-    try:
-        import ollama
-    except ImportError as exc:
-        raise ImportError(
-            "The 'ollama' package is required for OllamaDeveloperKit. "
-            "Install it with:  pip install ractogateway[ollama]"
-        ) from exc
-    return ollama
-
-
-class OllamaDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
+class OllamaDeveloperKit(EmbeddingPipelineMixin, PlainStreamMixin):
     """Complete Ollama local-model developer kit — chat, stream, embeddings,
     and optional performance/cost optimisation middleware.
 
@@ -68,6 +54,12 @@ class OllamaDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
         is provided — the router will select the model per-request.
     base_url:
         Ollama server base URL.  Defaults to ``http://localhost:11434``.
+    num_ctx:
+        Context window in tokens for chat and streaming (prompt + answer),
+        e.g. ``8192``.  ``None`` keeps the server's default, which can be the
+        model's maximum and need far more memory than the model itself.
+        Override it per request with
+        ``ChatConfig(extra={"options": {"num_ctx": 16384}})``.
     embedding_model:
         Default model for embedding calls.  Defaults to ``"nomic-embed-text"``.
     default_prompt:
@@ -98,6 +90,7 @@ class OllamaDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
         model: str = "llama3.2",
         *,
         base_url: str = "http://localhost:11434",
+        num_ctx: int | None = None,
         embedding_model: str = "nomic-embed-text",
         default_prompt: RactoPrompt | None = None,
         exact_cache: ExactMatchCache | None = None,
@@ -109,6 +102,7 @@ class OllamaDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
         retry: RetryPolicy | None = None,
     ) -> None:
         self._base_url = base_url
+        self._num_ctx = num_ctx
         self._embedding_model = embedding_model
         self._init_pipeline(
             model=model,
@@ -124,187 +118,47 @@ class OllamaDeveloperKit(EmbeddingPipelineMixin, ChatPipelineMixin):
         )
 
     def _new_adapter(self, model: str) -> OllamaLLMKit:
-        return OllamaLLMKit(model=model, base_url=self._base_url)
-
-    # ------------------------------------------------------------------
-    # Ollama client factory (for streaming / embeddings)
-    # ------------------------------------------------------------------
-
-    def _new_sync_client(self) -> Any:
-        ollama = _require_ollama()
-        return ollama.Client(host=self._base_url)
-
-    def _new_async_client(self) -> Any:
-        ollama = _require_ollama()
-        return ollama.AsyncClient(host=self._base_url)
-
-    # ------------------------------------------------------------------
-    # Prompt resolution
-    # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
-    # Middleware helpers
-    # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
-    # Chat  (sync / async)
-    # ------------------------------------------------------------------
-
-    def _chat_run_kwargs(self, config: ChatConfig) -> dict[str, Any]:
-        """Ollama has no reasoning-effort / thinking-budget controls."""
-        return {
-            "tools": config.tools,
-            "temperature": config.temperature,
-            "max_tokens": config.max_tokens,
-            "attachments": config.attachments,
-            **config.extra,
-        }
-
-    # ------------------------------------------------------------------
-    # Stream  (sync / async)
-    # ------------------------------------------------------------------
-
-    def _stream_events(self, request: Any, model: str) -> Iterator[StreamChunk]:
-        """Ollama ``/api/chat`` stream."""
-        request = {**request, "stream": True}
-        client = self._sync_client()
-        accumulated = ""
-        for event in client.chat(**request):
-            chunk = self._process_ollama_event(event, accumulated)
-            if chunk is not None:
-                accumulated = chunk.accumulated_text
-                yield chunk
-
-    async def _astream_events(self, request: Any, model: str) -> AsyncIterator[StreamChunk]:
-        """Async Ollama ``/api/chat`` stream."""
-        request = {**request, "stream": True}
-        client = self._async_client()
-        accumulated = ""
-        async for event in await client.chat(**request):
-            chunk = self._process_ollama_event(event, accumulated)
-            if chunk is not None:
-                accumulated = chunk.accumulated_text
-                yield chunk
-
-    # ------------------------------------------------------------------
-    # Embeddings  (sync / async)
-    # ------------------------------------------------------------------
+        return OllamaLLMKit(model=model, base_url=self._base_url, num_ctx=self._num_ctx)
 
     # ------------------------------------------------------------------
     # Internal — Ollama streaming event processing
     # ------------------------------------------------------------------
 
-    def _process_ollama_event(
-        self,
-        event: Any,
-        accumulated: str,
+    @staticmethod
+    def _convert_event(
+        event: Any, accumulated: str, tc_acc: dict[int, dict[str, Any]]
     ) -> StreamChunk | None:
         """Process one Ollama streaming event into a ``StreamChunk``."""
-        msg = getattr(event, "message", None)
-        if msg is None:
+        message = getattr(event, "message", None)
+        if message is None:
             return None
-
-        delta_text: str = getattr(msg, "content", "") or ""
-        accumulated += delta_text
-        sd = StreamDelta(text=delta_text)
-
-        done: bool = bool(getattr(event, "done", False))
-        if done:
-            usage: dict[str, int] = {}
-            prompt_count = getattr(event, "prompt_eval_count", None)
-            eval_count = getattr(event, "eval_count", None)
-            if prompt_count is not None:
-                usage["prompt_tokens"] = int(prompt_count)
-            if eval_count is not None:
-                usage["completion_tokens"] = int(eval_count)
-            if usage:
-                usage["total_tokens"] = usage.get("prompt_tokens", 0) + usage.get(
-                    "completion_tokens", 0
-                )
-
-            # Flush any tool calls from the final message
-            tool_calls: list[ToolCallResult] = []
-            raw_tcs = getattr(msg, "tool_calls", None)
-            if raw_tcs:
-                import json as _json
-
-                for tc in raw_tcs:
-                    func = tc.function
-                    raw_args = getattr(func, "arguments", {})
-                    if isinstance(raw_args, str):
-                        try:
-                            args: dict[str, Any] = _json.loads(raw_args)
-                        except _json.JSONDecodeError:
-                            args = {"_raw": raw_args}
-                    else:
-                        args = dict(raw_args) if raw_args else {}
-                    tool_calls.append(
-                        ToolCallResult(
-                            id=str(getattr(tc, "id", "") or ""),
-                            name=str(func.name),
-                            arguments=args,
-                        )
-                    )
-
-            done_reason = getattr(event, "done_reason", None)
-            finish = OllamaLLMKit._map_finish_reason(done_reason)
-            if tool_calls:
-                finish = FinishReason.TOOL_CALL
-
-            return StreamChunk(
-                delta=sd,
-                accumulated_text=accumulated,
-                finish_reason=finish,
-                tool_calls=tool_calls,
-                usage=usage,
-                is_final=True,
-                raw=event,
-            )
-
-        return StreamChunk(
-            delta=sd,
-            accumulated_text=accumulated,
-            raw=event,
+        text = getattr(message, "content", None) or ""
+        chunk = StreamChunk(
+            delta=StreamDelta(text=text), accumulated_text=accumulated + text, raw=event
         )
+        if getattr(event, "done", False):
+            _, chunk.tool_calls, chunk.finish_reason, chunk.usage = OllamaLLMKit._read_reply(event)
+            chunk.is_final = True
+        return chunk
 
     # ------------------------------------------------------------------
     # Internal — embeddings
     # ------------------------------------------------------------------
 
-    def _do_embed(self, client: Any, config: EmbeddingConfig) -> EmbeddingResponse:
-        """Run a synchronous embedding call via Ollama ``embed()``."""
-        model = config.model or self._embedding_model
-        kw: dict[str, Any] = {}
-        kw.update(config.extra)
-        raw = client.embed(model=model, input=config.texts, **kw)
-        return _normalise_ollama_embedding(raw, config.texts, model)
+    def _embed_call(self, client: Any, config: EmbeddingConfig, model: str) -> Any:
+        """Ollama ``embed()``."""
+        return client.embed(model=model, input=config.texts, **config.extra)
 
-    async def _do_aembed(
+    def _embed_response(
         self,
-        client: Any,
-        config: EmbeddingConfig,
+        raw: Any,
+        texts: list[str],
+        model: str,
     ) -> EmbeddingResponse:
-        """Run an async embedding call via Ollama ``embed()``."""
-        model = config.model or self._embedding_model
-        kw: dict[str, Any] = {}
-        kw.update(config.extra)
-        raw = await client.embed(model=model, input=config.texts, **kw)
-        return _normalise_ollama_embedding(raw, config.texts, model)
-
-
-# ======================================================================
-# Module-level helpers
-# ======================================================================
-
-
-def _normalise_ollama_embedding(
-    raw: Any,
-    texts: list[str],
-    model: str,
-) -> EmbeddingResponse:
-    """Normalise an Ollama EmbedResponse into an EmbeddingResponse."""
-    embeddings: list[list[float]] = getattr(raw, "embeddings", []) or []
-    vectors = [
-        EmbeddingVector(index=i, text=texts[i], embedding=emb) for i, emb in enumerate(embeddings)
-    ]
-    return EmbeddingResponse(vectors=vectors, model=model, usage={}, raw=raw)
+        """Normalise an Ollama EmbedResponse into an EmbeddingResponse."""
+        embeddings: list[list[float]] = getattr(raw, "embeddings", []) or []
+        vectors = [
+            EmbeddingVector(index=i, text=texts[i], embedding=emb)
+            for i, emb in enumerate(embeddings)
+        ]
+        return EmbeddingResponse(vectors=vectors, model=model, usage={}, raw=raw)

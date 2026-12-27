@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -133,6 +135,34 @@ async def test_stdio_tool_calls(
     assert props["tags"] == {"type": "array", "items": {"type": "string"}}
     # A nested field that happens to be called "title" is not dropped.
     assert set(props["p"]["properties"]) == {"x", "title"}
+
+
+def test_stdio_stdout_carries_only_json(stdio_config: MCPClientConfig) -> None:
+    """What a tool prints must not reach the client, not even at shutdown."""
+
+    def line(method: str, params: dict[str, Any], **extra: Any) -> bytes:
+        message = {"jsonrpc": "2.0", "method": method, "params": params, **extra}
+        return json.dumps(message).encode() + b"\n"
+
+    client = {"name": "raw", "version": "1"}
+    hello = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client}
+    with subprocess.Popen(  # noqa: S603 - our own test server
+        [sys.executable, *stdio_config.args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as server:
+        assert server.stdin and server.stdout
+        server.stdin.write(line("initialize", hello, id=1))
+        server.stdin.flush()
+        assert json.loads(server.stdout.readline())["id"] == 1
+        server.stdin.write(line("notifications/initialized", {}))
+        server.stdin.write(line("tools/call", {"name": "noisy", "arguments": {}}, id=2))
+        server.stdin.flush()
+        assert json.loads(server.stdout.readline())["id"] == 2
+        rest, errors = server.communicate(timeout=30)  # closes stdin: the server stops
+    assert rest == b""
+    assert b"not json-rpc" in errors and b"child noise" in errors
 
 
 class _Kit:

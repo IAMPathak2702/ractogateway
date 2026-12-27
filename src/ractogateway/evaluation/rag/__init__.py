@@ -15,49 +15,104 @@ Examples
 
 from __future__ import annotations
 
-from ractogateway.evaluation.rag._context import (
-    ContextEntityRecall,
-    ContextPrecision,
-    ContextPrecisionWithoutReference,
-    ContextRecall,
-    ContextRelevance,
-    NoiseSensitivity,
-    average_precision,
-)
-from ractogateway.evaluation.rag._flow import Ask, Embed, FlowMetric
-from ractogateway.evaluation.rag._generation import (
-    AnswerCorrectness,
-    AnswerRelevancy,
-    CitationAccuracy,
-    Completeness,
-    FactualCorrectness,
-    Faithfulness,
-    Groundedness,
-    HallucinationRate,
-    parse_citations,
-)
-from ractogateway.evaluation.rag._multiturn import (
-    ConversationalFaithfulness,
-    ConversationalRelevancy,
-)
-from ractogateway.evaluation.rag._non_llm import (
-    ContainsReference,
-    ExactMatch,
-    LexicalFaithfulness,
-    NonLLMContextPrecision,
-    NonLLMContextRecall,
-    SemanticSimilarity,
-    StringPresence,
-    TokenF1,
-    tfidf_cosine,
-)
-from ractogateway.evaluation.rag._presets import rag_metrics
-from ractogateway.evaluation.rag._ragchecker import (
-    RAGCHECKER_METRICS,
-    EntailmentMatrix,
-    RAGCheckerEvaluator,
-    RAGCheckerMetric,
-)
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.evaluation.rag._context import (
+        ContextEntityRecall,
+        ContextPrecision,
+        ContextPrecisionWithoutReference,
+        ContextRecall,
+        ContextRelevance,
+        NoiseSensitivity,
+        average_precision,
+    )
+    from ractogateway.evaluation.rag._flow import Ask, Embed, FlowMetric
+    from ractogateway.evaluation.rag._generation import (
+        AnswerCorrectness,
+        AnswerRelevancy,
+        CitationAccuracy,
+        Completeness,
+        FactualCorrectness,
+        Faithfulness,
+        Groundedness,
+        HallucinationRate,
+        parse_citations,
+    )
+    from ractogateway.evaluation.rag._multiturn import (
+        ConversationalFaithfulness,
+        ConversationalRelevancy,
+    )
+    from ractogateway.evaluation.rag._non_llm import (
+        ContainsReference,
+        ExactMatch,
+        LexicalFaithfulness,
+        NonLLMContextPrecision,
+        NonLLMContextRecall,
+        SemanticSimilarity,
+        StringPresence,
+        TokenF1,
+        tfidf_cosine,
+    )
+    from ractogateway.evaluation.rag._presets import rag_metrics
+    from ractogateway.evaluation.rag._ragchecker import (
+        RAGCHECKER_METRICS,
+        EntailmentMatrix,
+        RAGCheckerEvaluator,
+        RAGCheckerMetric,
+    )
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.evaluation.rag._context": (
+                "ContextEntityRecall",
+                "ContextPrecision",
+                "ContextPrecisionWithoutReference",
+                "ContextRecall",
+                "ContextRelevance",
+                "NoiseSensitivity",
+                "average_precision",
+            ),
+            "ractogateway.evaluation.rag._flow": ("Ask", "Embed", "FlowMetric"),
+            "ractogateway.evaluation.rag._generation": (
+                "AnswerCorrectness",
+                "AnswerRelevancy",
+                "CitationAccuracy",
+                "Completeness",
+                "FactualCorrectness",
+                "Faithfulness",
+                "Groundedness",
+                "HallucinationRate",
+                "parse_citations",
+            ),
+            "ractogateway.evaluation.rag._multiturn": (
+                "ConversationalFaithfulness",
+                "ConversationalRelevancy",
+            ),
+            "ractogateway.evaluation.rag._non_llm": (
+                "ContainsReference",
+                "ExactMatch",
+                "LexicalFaithfulness",
+                "NonLLMContextPrecision",
+                "NonLLMContextRecall",
+                "SemanticSimilarity",
+                "StringPresence",
+                "TokenF1",
+                "tfidf_cosine",
+            ),
+            "ractogateway.evaluation.rag._presets": ("rag_metrics",),
+            "ractogateway.evaluation.rag._ragchecker": (
+                "RAGCHECKER_METRICS",
+                "EntailmentMatrix",
+                "RAGCheckerEvaluator",
+                "RAGCheckerMetric",
+            ),
+        },
+    )
+
 
 __all__ = [
     "RAGCHECKER_METRICS",

@@ -26,27 +26,60 @@ Quick start::
 
 from __future__ import annotations
 
-from ractogateway.ractosearch._bitset import IntDocSet, roaring_available
-from ractogateway.ractosearch._filter import parse_filter
-from ractogateway.ractosearch._models import (
-    DEFAULT_RANKING_RULES,
-    DocumentError,
-    EmbedderConfig,
-    EmbedderError,
-    FacetStats,
-    FilterError,
-    HybridQuery,
-    IndexSettings,
-    IndexStats,
-    SearchError,
-    SearchHit,
-    SearchQuery,
-    SearchResult,
-    TypoTolerance,
-)
-from ractogateway.ractosearch._text import tokenize
-from ractogateway.ractosearch.client import MultiSearchQuery, RactoSearch
-from ractogateway.ractosearch.index import SearchIndex
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.ractosearch._bitset import IntDocSet, roaring_available
+    from ractogateway.ractosearch._filter import parse_filter
+    from ractogateway.ractosearch._models import (
+        DEFAULT_RANKING_RULES,
+        DocumentError,
+        EmbedderConfig,
+        EmbedderError,
+        FacetStats,
+        FilterError,
+        HybridQuery,
+        IndexSettings,
+        IndexStats,
+        SearchError,
+        SearchHit,
+        SearchQuery,
+        SearchResult,
+        TypoTolerance,
+    )
+    from ractogateway.ractosearch._text import tokenize
+    from ractogateway.ractosearch.client import MultiSearchQuery, RactoSearch
+    from ractogateway.ractosearch.index import SearchIndex
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.ractosearch._bitset": ("IntDocSet", "roaring_available"),
+            "ractogateway.ractosearch._filter": ("parse_filter",),
+            "ractogateway.ractosearch._models": (
+                "DEFAULT_RANKING_RULES",
+                "DocumentError",
+                "EmbedderConfig",
+                "EmbedderError",
+                "FacetStats",
+                "FilterError",
+                "HybridQuery",
+                "IndexSettings",
+                "IndexStats",
+                "SearchError",
+                "SearchHit",
+                "SearchQuery",
+                "SearchResult",
+                "TypoTolerance",
+            ),
+            "ractogateway.ractosearch._text": ("tokenize",),
+            "ractogateway.ractosearch.client": ("MultiSearchQuery", "RactoSearch"),
+            "ractogateway.ractosearch.index": ("SearchIndex",),
+        },
+    )
+
 
 __all__ = [
     "DEFAULT_RANKING_RULES",

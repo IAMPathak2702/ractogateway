@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import contextlib
 import csv
 import hashlib
 import io
@@ -13,6 +14,8 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
+
+from ractogateway._best_effort import best_effort
 
 # ---------------------------------------------------------------------------
 # Lazy imports
@@ -291,6 +294,23 @@ def clear_schema_cache() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _filter_table(
+    lines: list[str], table_doc: str | None, column_docs: dict[str, str], blocked: set[str]
+) -> str:
+    """One table block without its *blocked* columns, annotated with the docs."""
+    kept = [f"{lines[0]}  -- {table_doc}" if table_doc else lines[0]]
+    for line in lines[1:]:
+        words = line.split()
+        if not words:
+            continue
+        column = words[0]
+        if line.strip().upper().startswith(("PRIMARY KEY", "FOREIGN KEY")):
+            kept.append(line)
+        elif column.lower() not in blocked:
+            kept.append(f"{line}  -- {column_docs[column]}" if column in column_docs else line)
+    return "\n".join(kept)
+
+
 def _filter_schema(
     schema: str,
     allowed_tables: list[str] | None,
@@ -329,7 +349,7 @@ def _filter_schema(
         return schema
 
     allowed_set = {t.lower() for t in allowed_tables} if allowed_tables else None
-    blocked_set = {c.lower() for c in blocked_columns} if blocked_columns else None
+    blocked_set = {c.lower() for c in blocked_columns or []}
 
     blocks: list[str] = []
     for block in schema.split("\n\n"):
@@ -343,46 +363,21 @@ def _filter_schema(
             blocks.append(block)
             continue
 
-        table_name = first[len("Table: ") :].strip()
+        # The header may end with a row count: "Table: orders  (~12 rows)".
+        table_name = first[len("Table: ") :].split("  (~")[0].strip()
 
         # RBAC: skip tables not in allowed_tables
         if allowed_set is not None and table_name.lower() not in allowed_set:
             continue
 
-        # Annotate table header with doc comment
-        header = first
-        if table_docs and table_name in table_docs:
-            header = f"{first}  -- {table_docs[table_name]}"
-
-        new_lines = [header]
-        tbl_col_docs: dict[str, str] = (column_docs or {}).get(table_name, {})
-
-        for line in lines[1:]:
-            stripped = line.strip()
-            if not stripped:
-                continue
-
-            # Preserve constraint lines (PRIMARY KEY / FOREIGN KEY) as-is
-            su = stripped.upper()
-            if su.startswith("PRIMARY KEY") or su.startswith("FOREIGN KEY"):
-                new_lines.append(line)
-                continue
-
-            # Extract column name (first token before the type)
-            parts = stripped.split()
-            col_name = parts[0] if parts else ""
-
-            # RBAC: skip blocked columns
-            if blocked_set and col_name.lower() in blocked_set:
-                continue
-
-            # Annotate with column doc comment
-            annotated = line
-            if col_name and col_name in tbl_col_docs:
-                annotated = f"{line}  -- {tbl_col_docs[col_name]}"
-            new_lines.append(annotated)
-
-        blocks.append("\n".join(new_lines))
+        blocks.append(
+            _filter_table(
+                lines,
+                (table_docs or {}).get(table_name),
+                (column_docs or {}).get(table_name, {}),
+                blocked_set,
+            )
+        )
 
     return "\n\n".join(blocks) if blocks else "(no accessible tables)"
 
@@ -627,6 +622,64 @@ def _is_sequence_literal(node: ast.AST) -> bool:
     )
 
 
+def _check_constant(node: ast.Constant) -> None:
+    """Reject huge numbers and strings that name forbidden attributes."""
+    value = node.value
+    if isinstance(value, (int, float)):
+        if not isinstance(value, bool) and abs(value) > _MAX_CONSTANT:
+            raise UnsafeCodeError(f"Generated code uses a constant larger than {_MAX_CONSTANT}.")
+    elif isinstance(value, str):
+        if "__" in value:
+            raise UnsafeCodeError("Generated code contains a dunder string literal.")
+        # pandas resolves method names from strings: df.agg("to_pickle", path)
+        if _METHOD_NAME_RE.match(value) and not _attr_allowed(value):
+            raise UnsafeCodeError(
+                f"Generated code names a forbidden method in a string: {value!r}."
+            )
+
+
+def _check_binop(node: ast.BinOp) -> None:
+    """Reject constant-folded products / powers and repeats that exhaust memory."""
+    _fold_constant(node)
+    if isinstance(node.op, ast.Pow):
+        exp = _fold_constant(node.right)
+        if exp is not None and abs(exp) > _MAX_EXPONENT:
+            raise UnsafeCodeError("Generated code uses an oversized exponent.")
+    if isinstance(node.op, ast.Mult) and (
+        _is_sequence_literal(node.left) or _is_sequence_literal(node.right)
+    ):
+        other = node.right if _is_sequence_literal(node.left) else node.left
+        count = _fold_constant(other)
+        if count is None or abs(count) > _MAX_REPEAT:
+            raise UnsafeCodeError("Generated code repeats a sequence by a large or dynamic count.")
+
+
+def _check_function(node: ast.FunctionDef | ast.Lambda) -> None:
+    args = node.args
+    for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]:
+        if a.arg.startswith("_"):
+            raise UnsafeCodeError("Generated code defines a private argument name.")
+    if isinstance(node, ast.FunctionDef) and node.decorator_list:
+        raise UnsafeCodeError("Generated code uses decorators.")
+
+
+def _check_node(node: ast.AST) -> None:
+    if isinstance(node, _FORBIDDEN_NODES):
+        raise UnsafeCodeError(f"Generated code uses a forbidden construct: {type(node).__name__}.")
+    if isinstance(node, ast.Name) and (node.id in _FORBIDDEN_NAMES or node.id.startswith("_")):
+        raise UnsafeCodeError(f"Generated code uses a forbidden name: {node.id!r}.")
+    if isinstance(node, ast.Attribute) and not _attr_allowed(node.attr):
+        raise UnsafeCodeError(f"Generated code accesses a forbidden attribute: {node.attr!r}.")
+    if isinstance(node, ast.keyword) and node.arg in ("buf", "path", "path_or_buf", "file"):
+        raise UnsafeCodeError(f"Generated code passes a file argument: {node.arg!r}.")
+    if isinstance(node, ast.Constant):
+        _check_constant(node)
+    elif isinstance(node, ast.BinOp):
+        _check_binop(node)
+    elif isinstance(node, (ast.FunctionDef, ast.Lambda)):
+        _check_function(node)
+
+
 def validate_dataframe_code(code: str) -> None:
     """Raise :class:`UnsafeCodeError` unless *code* is a safe dataframe snippet."""
     try:
@@ -634,55 +687,7 @@ def validate_dataframe_code(code: str) -> None:
     except SyntaxError as exc:
         raise UnsafeCodeError(f"Generated code is not valid Python: {exc}") from exc
     for node in ast.walk(tree):
-        if isinstance(node, _FORBIDDEN_NODES):
-            raise UnsafeCodeError(
-                f"Generated code uses a forbidden construct: {type(node).__name__}."
-            )
-        if isinstance(node, ast.Name) and (node.id in _FORBIDDEN_NAMES or node.id.startswith("_")):
-            raise UnsafeCodeError(f"Generated code uses a forbidden name: {node.id!r}.")
-        if isinstance(node, ast.Attribute) and not _attr_allowed(node.attr):
-            raise UnsafeCodeError(f"Generated code accesses a forbidden attribute: {node.attr!r}.")
-        # Resource exhaustion: huge literals, constant-folded products/powers,
-        # and sequence repetition ('a' * n, [0] * n).
-        if (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, (int, float))
-            and not (isinstance(node.value, bool))
-            and abs(node.value) > _MAX_CONSTANT
-        ):
-            raise UnsafeCodeError(f"Generated code uses a constant larger than {_MAX_CONSTANT}.")
-        if isinstance(node, ast.BinOp):
-            _fold_constant(node)
-            if isinstance(node.op, ast.Pow):
-                exp = _fold_constant(node.right)
-                if exp is not None and abs(exp) > _MAX_EXPONENT:
-                    raise UnsafeCodeError("Generated code uses an oversized exponent.")
-            if isinstance(node.op, ast.Mult) and (
-                _is_sequence_literal(node.left) or _is_sequence_literal(node.right)
-            ):
-                other = node.right if _is_sequence_literal(node.left) else node.left
-                count = _fold_constant(other)
-                if count is None or abs(count) > _MAX_REPEAT:
-                    raise UnsafeCodeError(
-                        "Generated code repeats a sequence by a large or dynamic count."
-                    )
-        if isinstance(node, (ast.FunctionDef, ast.Lambda)):
-            args = node.args
-            for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]:
-                if a.arg.startswith("_"):
-                    raise UnsafeCodeError("Generated code defines a private argument name.")
-        if isinstance(node, ast.FunctionDef) and node.decorator_list:
-            raise UnsafeCodeError("Generated code uses decorators.")
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if "__" in node.value:
-                raise UnsafeCodeError("Generated code contains a dunder string literal.")
-            # pandas resolves method names from strings: df.agg("to_pickle", path)
-            if _METHOD_NAME_RE.match(node.value) and not _attr_allowed(node.value):
-                raise UnsafeCodeError(
-                    f"Generated code names a forbidden method in a string: {node.value!r}."
-                )
-        if isinstance(node, ast.keyword) and node.arg in ("buf", "path", "path_or_buf", "file"):
-            raise UnsafeCodeError(f"Generated code passes a file argument: {node.arg!r}.")
+        _check_node(node)
 
 
 def _execute_pandas(code: str, df: Any, pd_module: Any) -> Any:
@@ -792,6 +797,62 @@ def _is_categorical(col_type: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _row_count_hint(sa: Any, engine: Any, conn: Any, table: str) -> str:
+    """`` (~N rows)``, or nothing when the count fails."""
+    hint = ""
+    with best_effort(f"Row count for {table}", logger, logging.DEBUG):
+        count = conn.execute(
+            sa.text(f"SELECT COUNT(*) FROM {_q(engine, table)}")  # nosec B608 - identifiers quoted by the dialect's identifier_preparer
+        ).scalar()
+        hint = f"  (~{count:,} rows)"
+    return hint
+
+
+def _sample_hint(
+    sa: Any, engine: Any, conn: Any, table: str, column: str, limit: int, max_distinct: int
+) -> str:
+    """Example values of a column with few distinct values, as a trailing SQL comment."""
+    samples: list[str] = []
+    with best_effort(f"Sample values for {table}", logger, logging.DEBUG):
+        tbl, col = _q(engine, table), _q(engine, column)
+        distinct = conn.execute(
+            sa.text(f"SELECT COUNT(DISTINCT {col}) FROM {tbl}")  # nosec B608 - identifiers quoted by the dialect's identifier_preparer
+        ).scalar()
+        if distinct is not None and distinct <= max_distinct:
+            found = conn.execute(
+                sa.text(
+                    f"SELECT DISTINCT {col} FROM {tbl} WHERE {col} IS NOT NULL LIMIT {int(limit)}"  # nosec B608 - identifiers quoted by the dialect's identifier_preparer
+                )
+            ).fetchall()
+            samples = [str(row[0]) for row in found if row[0] is not None]
+    return "  -- e.g. " + ", ".join(f"'{s}'" for s in samples) if samples else ""
+
+
+def _key_lines(inspector: Any, table: str) -> list[str]:
+    """Primary and foreign keys of *table*."""
+    lines: list[str] = []
+    primary: list[str] = inspector.get_pk_constraint(table).get("constrained_columns", [])
+    if primary:
+        lines.append(f"  PRIMARY KEY ({', '.join(primary)})")
+    for fk in inspector.get_foreign_keys(table):
+        src = ", ".join(fk["constrained_columns"])
+        target = f"{fk['referred_table']}({', '.join(fk['referred_columns'])})"
+        lines.append(f"  FOREIGN KEY ({src}) REFERENCES {target}")
+    return lines
+
+
+def _index_lines(inspector: Any, table: str) -> list[str]:
+    """Indexes of *table*; empty for dialects that cannot list them."""
+    lines: list[str] = []
+    with best_effort(f"Listing indexes of {table}", logger, logging.DEBUG):
+        for idx in inspector.get_indexes(table):
+            columns: list[str] = idx.get("column_names") or []
+            if columns:
+                unique = " UNIQUE" if idx.get("unique") else ""
+                lines.append(f"  INDEX{unique} ({', '.join(columns)})")
+    return lines
+
+
 class SchemaFetcher:
     """Introspects a SQLAlchemy engine and returns a rich, LLM-ready schema string.
 
@@ -864,102 +925,35 @@ class SchemaFetcher:
         """
         sa = _require_sqlalchemy()
         inspector = sa.inspect(engine)
+        # One connection serves all the optional extra queries.
+        extra = (
+            engine.connect()
+            if include_row_counts or include_sample_values
+            else contextlib.nullcontext()
+        )
         parts: list[str] = []
-        need_conn = include_row_counts or include_sample_values
-
-        # Open a single connection for all optional extra queries
-        extra_conn: Any = None
-        try:
-            if need_conn:
-                extra_conn = engine.connect()
-
-            for table_name in inspector.get_table_names():
-                col_lines: list[str] = []
-
-                # ── Row count header hint ──────────────────────────────
-                row_count_hint = ""
-                if include_row_counts and extra_conn is not None:
-                    try:
-                        rc = extra_conn.execute(
-                            sa.text(f"SELECT COUNT(*) FROM {_q(engine, table_name)}")  # nosec B608 - identifiers quoted by the dialect's identifier_preparer
-                        ).scalar()
-                        row_count_hint = f"  (~{rc:,} rows)"
-                    except Exception as exc:  # noqa: BLE001 - optional schema hint
-                        logger.debug("Row count for %s unavailable: %s", table_name, exc)
-
-                # ── Columns ────────────────────────────────────────────
-                for col in inspector.get_columns(table_name):
-                    col_name: str = col["name"]
-                    col_type: str = str(col["type"])
-                    nullable: str = "" if col.get("nullable", True) else " NOT NULL"
-                    line = f"  {col_name} {col_type}{nullable}"
-
-                    # Optionally append sample distinct values
-                    if (
-                        include_sample_values
-                        and extra_conn is not None
-                        and _is_categorical(col_type)
-                    ):
-                        try:
-                            # Only fetch samples for low-cardinality columns
-                            n_distinct = extra_conn.execute(
-                                sa.text(
-                                    f"SELECT COUNT(DISTINCT {_q(engine, col_name)}) "  # nosec B608 - identifiers quoted by the dialect's identifier_preparer
-                                    f"FROM {_q(engine, table_name)}"
-                                )
-                            ).scalar()
-                            if (
-                                n_distinct is not None
-                                and n_distinct <= sample_cardinality_threshold
-                            ):
-                                rows = extra_conn.execute(
-                                    sa.text(
-                                        f"SELECT DISTINCT {_q(engine, col_name)} "  # nosec B608 - identifiers quoted by the dialect's identifier_preparer
-                                        f"FROM {_q(engine, table_name)} "
-                                        f"WHERE {_q(engine, col_name)} IS NOT NULL "
-                                        f"LIMIT {int(sample_value_limit)}"
-                                    )
-                                ).fetchall()
-                                samples = [str(r[0]) for r in rows if r[0] is not None]
-                                if samples:
-                                    quoted = ", ".join(f"'{s}'" for s in samples)
-                                    line += f"  -- e.g. {quoted}"
-                        except Exception as exc:  # noqa: BLE001 - optional schema hint
-                            logger.debug("Sample values for %s unavailable: %s", table_name, exc)
-
-                    col_lines.append(line)
-
-                # ── Primary key ────────────────────────────────────────
-                pk_info = inspector.get_pk_constraint(table_name)
-                pk_cols: list[str] = pk_info.get("constrained_columns", [])
-                if pk_cols:
-                    col_lines.append(f"  PRIMARY KEY ({', '.join(pk_cols)})")
-
-                # ── Foreign keys ───────────────────────────────────────
-                for fk in inspector.get_foreign_keys(table_name):
-                    src = ", ".join(fk["constrained_columns"])
-                    ref_table = fk["referred_table"]
-                    ref_cols = ", ".join(fk["referred_columns"])
-                    col_lines.append(f"  FOREIGN KEY ({src}) REFERENCES {ref_table}({ref_cols})")
-
-                # ── Indexes ────────────────────────────────────────────
+        with extra as conn:
+            for table in inspector.get_table_names():
+                rows = _row_count_hint(sa, engine, conn, table) if include_row_counts else ""
+                lines: list[str] = []
+                for col in inspector.get_columns(table):
+                    line = f"  {col['name']} {col['type']}"
+                    if not col.get("nullable", True):
+                        line += " NOT NULL"
+                    if include_sample_values and _is_categorical(str(col["type"])):
+                        line += _sample_hint(
+                            sa,
+                            engine,
+                            conn,
+                            table,
+                            col["name"],
+                            sample_value_limit,
+                            sample_cardinality_threshold,
+                        )
+                    lines.append(line)
+                lines += _key_lines(inspector, table)
                 if include_indexes:
-                    try:
-                        for idx in inspector.get_indexes(table_name):
-                            idx_cols_list: list[str] = idx.get("column_names") or []
-                            if not idx_cols_list:
-                                continue
-                            idx_cols_str = ", ".join(idx_cols_list)
-                            unique_tag = " UNIQUE" if idx.get("unique") else ""
-                            col_lines.append(f"  INDEX{unique_tag} ({idx_cols_str})")
-                    except Exception as exc:  # noqa: BLE001 - some dialects lack get_indexes
-                        logger.debug("Indexes for %s unavailable: %s", table_name, exc)
-
-                header = f"Table: {table_name}{row_count_hint}"
-                parts.append(header + "\n" + "\n".join(col_lines))
-
-        finally:
-            if extra_conn is not None:
-                extra_conn.close()
+                    lines += _index_lines(inspector, table)
+                parts.append(f"Table: {table}{rows}\n" + "\n".join(lines))
 
         return "\n\n".join(parts) if parts else "(no tables found)"

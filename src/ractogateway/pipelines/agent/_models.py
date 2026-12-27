@@ -142,9 +142,11 @@ class AgentResult(BaseModel):
         lines: list[str] = [
             "# Agent Run\n",
             f"**Goal:** {self.goal}\n",
-            f"**Status:** `{self.stop_reason.value}` | "
-            f"**Steps:** {len(self.steps)} | "
-            f"**Tokens:** {self.usage.total_tokens}\n",
+            (
+                f"**Status:** `{self.stop_reason.value}` | "
+                f"**Steps:** {len(self.steps)} | "
+                f"**Tokens:** {self.usage.total_tokens}\n"
+            ),
         ]
         for step in self.steps:
             tag = "FINISH" if step.is_finish else f"Step {step.step_num}"

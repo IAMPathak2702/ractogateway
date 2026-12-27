@@ -34,22 +34,53 @@ Install::
     pip install ractogateway[pipelines-video-yt]        # + yt-dlp (YouTube support)
 """
 
-from ._models import (
-    DeduplicationMethod,
-    FrameAnalysisMode,
-    FrameEntry,
-    StageError,
-    TranscriberBackend,
-    TranscriptSegment,
-    VideoConfig,
-    VideoInput,
-    VideoProcessingMode,
-    VideoProcessorResult,
-    VideoProcessorUsage,
-    VideoRateLimitExceededError,
-    VideoSection,
-)
-from .pipeline import AsyncVideoProcessorPipeline, VideoProcessorPipeline
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ._models import (
+        DeduplicationMethod,
+        FrameAnalysisMode,
+        FrameEntry,
+        StageError,
+        TranscriberBackend,
+        TranscriptSegment,
+        VideoConfig,
+        VideoInput,
+        VideoProcessingMode,
+        VideoProcessorResult,
+        VideoProcessorUsage,
+        VideoRateLimitExceededError,
+        VideoSection,
+    )
+    from .pipeline import AsyncVideoProcessorPipeline, VideoProcessorPipeline
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.pipelines.video_processor._models": (
+                "DeduplicationMethod",
+                "FrameAnalysisMode",
+                "FrameEntry",
+                "StageError",
+                "TranscriberBackend",
+                "TranscriptSegment",
+                "VideoConfig",
+                "VideoInput",
+                "VideoProcessingMode",
+                "VideoProcessorResult",
+                "VideoProcessorUsage",
+                "VideoRateLimitExceededError",
+                "VideoSection",
+            ),
+            "ractogateway.pipelines.video_processor.pipeline": (
+                "AsyncVideoProcessorPipeline",
+                "VideoProcessorPipeline",
+            ),
+        },
+    )
+
 
 __all__ = [
     # Pipeline classes

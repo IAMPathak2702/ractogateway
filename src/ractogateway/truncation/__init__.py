@@ -24,11 +24,25 @@ For exact token counts (OpenAI only)::
     truncator = TokenTruncator(cfg)
 """
 
-from ractogateway.truncation._models import (
-    MODEL_CONTEXT_LIMITS,
-    TruncationConfig,
-)
-from ractogateway.truncation.truncator import TokenTruncator
+from typing import TYPE_CHECKING
+
+from ractogateway._lazy import lazy_exports
+
+if TYPE_CHECKING:
+    from ractogateway.truncation._models import (
+        MODEL_CONTEXT_LIMITS,
+        TruncationConfig,
+    )
+    from ractogateway.truncation.truncator import TokenTruncator
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.truncation._models": ("MODEL_CONTEXT_LIMITS", "TruncationConfig"),
+            "ractogateway.truncation.truncator": ("TokenTruncator",),
+        },
+    )
+
 
 __all__ = [
     "MODEL_CONTEXT_LIMITS",

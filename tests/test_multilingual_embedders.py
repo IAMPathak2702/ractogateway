@@ -1135,7 +1135,7 @@ class TestExistingProviders:
 
     async def test_google_async_uses_aio(self, monkeypatch: pytest.MonkeyPatch) -> None:
         log: list[Any] = []
-        emb = GoogleEmbedder(api_key="k")
+        emb = GoogleEmbedder("gemini-embedding-001", api_key="k")
         monkeypatch.setattr(emb, "_make_client", lambda: self._google_client(log))
         assert len(await emb.aembed(["a", "b"])) == 2
         await emb.aembed_query("q")

@@ -38,15 +38,14 @@ from __future__ import annotations
 
 import asyncio
 import math
-import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
 
 from ractogateway.adapters.base import LLMResponse
+from ractogateway.cache._base import CountingCache
 from ractogateway.cache._index import IndexKind, VectorIndex, index_factory
 from ractogateway.cache._models import (
-    CacheStats,
     SemanticCacheConfig,
     SemanticCacheEntry,
     hit_copy,
@@ -72,7 +71,7 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     return dot / denom if denom > 0.0 else 0.0
 
 
-class SemanticCache:
+class SemanticCache(CountingCache):
     """Vector-similarity cache — returns cached answers for semantically
     similar queries, costing $0 in API calls.
 
@@ -118,6 +117,7 @@ class SemanticCache:
         ttl_seconds: float | None = None,
         index: IndexKind | Callable[[int], VectorIndex] = "auto",
     ) -> None:
+        super().__init__()
         self._embedder = embed_fn
         self._index_factory = index_factory(index)
         # (scope, dim) -> index over that partition's entries.
@@ -130,9 +130,6 @@ class SemanticCache:
         # OrderedDict maps a unique key (insertion-time query text) to entry.
         # We iterate values for similarity search; keys for LRU management.
         self._store: OrderedDict[str, SemanticCacheEntry] = OrderedDict()
-        self._lock = threading.Lock()
-        self._hits = 0
-        self._misses = 0
 
     # ------------------------------------------------------------------
     # Public API
@@ -271,15 +268,8 @@ class SemanticCache:
             self._hits = 0
             self._misses = 0
 
-    @property
-    def stats(self) -> CacheStats:
-        """Return a snapshot of hit/miss/size counters."""
-        with self._lock:
-            return CacheStats(hits=self._hits, misses=self._misses, size=len(self._store))
-
-    def __len__(self) -> int:
-        with self._lock:
-            return len(self._store)
+    def _size(self) -> int:
+        return len(self._store)
 
     def __repr__(self) -> str:  # pragma: no cover
         s = self.stats

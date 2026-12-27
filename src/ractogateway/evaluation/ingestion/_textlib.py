@@ -15,8 +15,9 @@ import random
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from functools import lru_cache
+from itertools import combinations
 from typing import Any
 
 from ractogateway.ractosearch._text import iter_token_spans
@@ -686,6 +687,22 @@ def _plausible_alpha_word(word: str) -> bool:
     return not (sum(1 for c in inner if c.isupper()) >= 2 and any(c.islower() for c in inner))
 
 
+def _orphan_marks(text: str) -> int:
+    """Combining marks that follow neither a letter, another mark nor a zero-width joiner."""
+    count = 0
+    prev = " "
+    for ch in text:
+        if unicodedata.category(ch).startswith("M"):
+            count += not (unicodedata.category(prev)[0] in "LM" or prev == "\u200d")
+        prev = ch
+    return count
+
+
+def _share(items: Sequence[str], accept: Callable[[str], bool]) -> float | None:
+    """Fraction of *items* that *accept* returns true for; ``None`` without items."""
+    return sum(1 for x in items if accept(x)) / len(items) if items else None
+
+
 def word_quality(text: str, vocabulary: frozenset[str] | None = None) -> dict[str, Any]:
     """Script-aware text-plausibility statistics.
 
@@ -696,35 +713,22 @@ def word_quality(text: str, vocabulary: frozenset[str] | None = None) -> dict[st
       not applied — only junk-symbol density and orphan combining marks count,
       so correct Hindi / Thai / Chinese text is never called gibberish.
     """
-    clean = _URLISH_RE.sub(" ", text)
-    words = _WORD_RE.findall(clean)
-    alpha_words = [
-        w for w in words if (_s := dominant_script(w)) in _ALPHABETIC and not w.isdigit()
-    ]
-    plausible = sum(1 for w in alpha_words if _plausible_alpha_word(w))
-    in_vocab = (
-        sum(1 for w in alpha_words if w.lower() in vocabulary) if vocabulary is not None else None
-    )
-    non_space = [ch for ch in text if not ch.isspace()]
-    junk = sum(1 for ch in non_space if ch in _JUNK_CHARS)
-    orphan_marks = 0
-    prev = " "
-    for ch in text:
-        if unicodedata.category(ch).startswith("M") and not (
-            unicodedata.category(prev)[0] in "LM" or prev == "‍"
-        ):
-            orphan_marks += 1
-        prev = ch
-    single_letters = sum(1 for w in alpha_words if len(w) == 1 and w.lower() not in "aio")
+    words = _WORD_RE.findall(_URLISH_RE.sub(" ", text))
+    alpha_words = [w for w in words if dominant_script(w) in _ALPHABETIC and not w.isdigit()]
+    in_vocabulary: float | None = None
+    if vocabulary is not None:
+        in_vocabulary = _share(alpha_words, lambda w: w.lower() in vocabulary)
+    visible = [ch for ch in text if not ch.isspace()]
     return {
         "alpha_words": len(alpha_words),
-        "plausible_ratio": plausible / len(alpha_words) if alpha_words else None,
-        "vocabulary_ratio": (
-            in_vocab / len(alpha_words) if in_vocab is not None and alpha_words else None
-        ),
-        "junk_ratio": junk / len(non_space) if non_space else 0.0,
-        "orphan_marks": orphan_marks,
-        "single_letter_ratio": single_letters / len(alpha_words) if alpha_words else 0.0,
+        "plausible_ratio": _share(alpha_words, _plausible_alpha_word),
+        "vocabulary_ratio": in_vocabulary,
+        "junk_ratio": _share(visible, lambda ch: ch in _JUNK_CHARS) or 0.0,
+        "orphan_marks": _orphan_marks(text),
+        "single_letter_ratio": _share(
+            alpha_words, lambda w: len(w) == 1 and w.lower() not in "aio"
+        )
+        or 0.0,
         "script": dominant_script(text),
     }
 
@@ -843,6 +847,27 @@ def hamming(a: int, b: int) -> int:
     return (a ^ b).bit_count()
 
 
+def _pairs_sharing(keys: Iterable[tuple[Any, int]]) -> set[tuple[int, int]]:
+    """Index pairs ``(i, j)``, ``i < j``, that have a bucket key in common."""
+    buckets: dict[Any, list[int]] = defaultdict(list)
+    for key, i in keys:
+        buckets[key].append(i)
+    return {pair for members in buckets.values() for pair in combinations(members, 2)}
+
+
+def _simhash_pairs(texts: Sequence[str], max_hamming: int) -> list[tuple[int, int, float]]:
+    sigs = [simhash(t) for t in texts]
+    blocks = (
+        ((blk, (sig >> (16 * blk)) & 0xFFFF), i) for i, sig in enumerate(sigs) for blk in range(4)
+    )
+    pairs: list[tuple[int, int, float]] = []
+    for i, j in _pairs_sharing(blocks):
+        d = hamming(sigs[i], sigs[j])
+        if d <= max_hamming and tokens(texts[i]) and tokens(texts[j]):
+            pairs.append((i, j, 1.0 - d / 64))
+    return sorted(pairs)
+
+
 def near_duplicate_pairs(
     texts: Sequence[str],
     *,
@@ -861,48 +886,19 @@ def near_duplicate_pairs(
     (pigeonhole bucketing on 4 x 16-bit blocks); similarity = 1 - d / 64.
     Exact duplicates are included (similarity 1.0).
     """
-    n = len(texts)
-    pairs: list[tuple[int, int, float]] = []
-    if n < 2:
-        return pairs
+    if len(texts) < 2:
+        return []
     if method == "simhash":
-        sigs = [simhash(t) for t in texts]
-        buckets: dict[tuple[int, int], list[int]] = defaultdict(list)
-        for i, s in enumerate(sigs):
-            for blk in range(4):
-                buckets[(blk, (s >> (16 * blk)) & 0xFFFF)].append(i)
-        seen: set[tuple[int, int]] = set()
-        for members in buckets.values():
-            for x in range(len(members)):
-                for y in range(x + 1, len(members)):
-                    i, j = members[x], members[y]
-                    if (i, j) in seen:
-                        continue
-                    seen.add((i, j))
-                    d = hamming(sigs[i], sigs[j])
-                    if d <= max_hamming and tokens(texts[i]) and tokens(texts[j]):
-                        pairs.append((i, j, 1.0 - d / 64))
-        return sorted(pairs)
+        return _simhash_pairs(texts, max_hamming)
     sets = [shingles(t, shingle_size) for t in texts]
     hasher = MinHasher(num_perm=num_perm)
-    sigs_m = [hasher.signature(s) for s in sets]
+    sigs = {i: hasher.signature(s) for i, s in enumerate(sets) if s}
     rows = max(1, num_perm // bands)
-    cand: set[tuple[int, int]] = set()
-    for b in range(bands):
-        table: dict[tuple[int, ...], list[int]] = defaultdict(list)
-        for i, sig in enumerate(sigs_m):
-            if not sets[i]:
-                continue
-            table[sig[b * rows : (b + 1) * rows]].append(i)
-        for members in table.values():
-            for x in range(len(members)):
-                for y in range(x + 1, len(members)):
-                    cand.add((members[x], members[y]))
-    for i, j in sorted(cand):
-        sim = jaccard(sets[i], sets[j])
-        if sim >= threshold:
-            pairs.append((i, j, sim))
-    return pairs
+    keys = (
+        ((b, sig[b * rows : (b + 1) * rows]), i) for b in range(bands) for i, sig in sigs.items()
+    )
+    scored = ((i, j, jaccard(sets[i], sets[j])) for i, j in sorted(_pairs_sharing(keys)))
+    return [pair for pair in scored if pair[2] >= threshold]
 
 
 # ── misc ─────────────────────────────────────────────────────────────────

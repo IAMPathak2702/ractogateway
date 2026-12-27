@@ -2,6 +2,13 @@
 
 The full history is in [CHANGELOG.md](https://github.com/IAMPathak2702/RactoGateway/blob/main/CHANGELOG.md).
 
+## [0.5.1] - 2026-12-28
+
+```{include} ../../CHANGELOG.md
+:start-after: "## [0.5.1] - 2026-12-28"
+:end-before: "## [0.5.0] - 2026-12-27"
+```
+
 ## [0.5.0] - 2026-12-27
 
 ```{include} ../../CHANGELOG.md

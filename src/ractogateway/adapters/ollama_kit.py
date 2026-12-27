@@ -12,17 +12,16 @@ Pull a model first::
 
 from __future__ import annotations
 
-import json as _json
-from typing import Any
+from typing import Any, ClassVar
 
-from ractogateway.adapters.base import (
-    BaseLLMAdapter,
-    ChatTurn,
-    FinishReason,
-    LLMResponse,
-    ToolCallResult,
+from ractogateway.adapters._request import (
+    OpenAIStyleAdapter,
+    drop_reasoning_kwargs,
+    parse_tool_calls,
+    token_usage,
 )
-from ractogateway.exceptions import provider_errors
+from ractogateway.adapters._tool_messages import ollama_tool_messages
+from ractogateway.adapters.base import ChatTurn, FinishReason, LLMResponse, ToolCallResult
 from ractogateway.prompts.engine import RactoPrompt
 from ractogateway.tools.registry import ToolRegistry
 
@@ -39,7 +38,7 @@ def _require_ollama() -> Any:
     return ollama
 
 
-class OllamaLLMKit(BaseLLMAdapter):
+class OllamaLLMKit(OpenAIStyleAdapter):
     """Low-level adapter for the Ollama local-inference REST API.
 
     Parameters
@@ -49,21 +48,32 @@ class OllamaLLMKit(BaseLLMAdapter):
         (e.g. ``"llama3.2"``, ``"mistral"``, ``"gemma3"``).
     base_url:
         Ollama server base URL.  Defaults to ``http://localhost:11434``.
+    num_ctx:
+        Context window in tokens (prompt + answer).  ``None`` keeps the
+        server's default, which can be the model's maximum and need far more
+        memory than the model itself.
     """
 
     provider: str = "ollama"
-    #: Receives ``tool_exchanges=`` and sends tool results as native messages.
-    supports_native_tool_messages: bool = True
+
+    _FINISH_REASONS: ClassVar[dict[str, FinishReason]] = {
+        "tool_calls": FinishReason.TOOL_CALL,
+        "length": FinishReason.LENGTH,
+    }
 
     def __init__(
         self,
         model: str = "llama3.2",
         *,
         base_url: str = "http://localhost:11434",
+        num_ctx: int | None = None,
         **kwargs: Any,
     ) -> None:
+        if num_ctx is not None and num_ctx < 1:
+            raise ValueError(f"num_ctx must be a positive number of tokens, got {num_ctx}.")
         super().__init__(model, api_key=None, **kwargs)
         self.base_url = base_url
+        self.num_ctx = num_ctx
 
     # ------------------------------------------------------------------
     # Client helpers
@@ -80,93 +90,37 @@ class OllamaLLMKit(BaseLLMAdapter):
         return ollama.Client(**params)
 
     # ------------------------------------------------------------------
-    # Tool translation  (OpenAI-compatible function-calling format)
-    # ------------------------------------------------------------------
-
-    def translate_tools(self, registry: ToolRegistry) -> list[dict[str, Any]]:
-        """Convert registry schemas to Ollama function-calling format."""
-        tools: list[dict[str, Any]] = []
-        for schema in registry.schemas:
-            tools.append(
-                {
-                    "type": "function",
-                    "function": {
-                        "name": schema.name,
-                        "description": schema.description,
-                        "parameters": schema.to_json_schema(),
-                    },
-                }
-            )
-        return tools
-
-    # ------------------------------------------------------------------
-    # Finish reason mapping
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _map_finish_reason(reason: str | None) -> FinishReason:
-        mapping: dict[str | None, FinishReason] = {
-            "stop": FinishReason.STOP,
-            "tool_calls": FinishReason.TOOL_CALL,
-            "length": FinishReason.LENGTH,
-        }
-        return mapping.get(reason, FinishReason.STOP)
-
-    # ------------------------------------------------------------------
     # Response normalisation
     # ------------------------------------------------------------------
 
+    def _send(self, client: Any, request: dict[str, Any]) -> Any:
+        return client.chat(**request)
+
     def _normalise(self, response: Any) -> LLMResponse:
         """Map an Ollama ChatResponse to a unified LLMResponse."""
-        msg = response.message
-        content: str | None = getattr(msg, "content", None) or None
-
-        # Tool calls
-        tool_calls: list[ToolCallResult] = []
-        raw_tcs = getattr(msg, "tool_calls", None)
-        if raw_tcs:
-            for tc in raw_tcs:
-                func = tc.function
-                raw_args = getattr(func, "arguments", {})
-                if isinstance(raw_args, str):
-                    try:
-                        args: dict[str, Any] = _json.loads(raw_args)
-                    except _json.JSONDecodeError:
-                        args = {"_raw": raw_args}
-                else:
-                    args = dict(raw_args) if raw_args else {}
-                tool_calls.append(
-                    ToolCallResult(
-                        id=str(getattr(tc, "id", "") or ""),
-                        name=str(func.name),
-                        arguments=args,
-                    )
-                )
-
-        # Usage (only populated on the final non-streaming response)
-        usage: dict[str, int] = {}
-        prompt_count = getattr(response, "prompt_eval_count", None)
-        eval_count = getattr(response, "eval_count", None)
-        if prompt_count is not None:
-            usage["prompt_tokens"] = int(prompt_count)
-        if eval_count is not None:
-            usage["completion_tokens"] = int(eval_count)
-        if usage:
-            usage["total_tokens"] = usage.get("prompt_tokens", 0) + usage.get(
-                "completion_tokens", 0
-            )
-
-        finish_reason = FinishReason.TOOL_CALL if tool_calls else FinishReason.STOP
-        done_reason = getattr(response, "done_reason", None)
-        if done_reason and not tool_calls:
-            finish_reason = self._map_finish_reason(done_reason)
-
+        content, tool_calls, finish_reason, usage = self._read_reply(response)
         return self._build_response(
             content=content,
             tool_calls=tool_calls,
             finish_reason=finish_reason,
             usage=usage,
             raw=response,
+        )
+
+    @classmethod
+    def _read_reply(
+        cls, reply: Any
+    ) -> tuple[str | None, list[ToolCallResult], FinishReason, dict[str, int]]:
+        """Text, tool calls, finish reason and usage of a reply or final stream event."""
+        tool_calls = parse_tool_calls(reply.message)
+        finish = cls._map_finish_reason(getattr(reply, "done_reason", None))
+        prompt = getattr(reply, "prompt_eval_count", None)
+        completion = getattr(reply, "eval_count", None)
+        return (
+            getattr(reply.message, "content", None) or None,
+            tool_calls,
+            FinishReason.TOOL_CALL if tool_calls else finish,
+            {} if prompt is None and completion is None else token_usage(prompt, completion),
         )
 
     # ------------------------------------------------------------------
@@ -185,87 +139,27 @@ class OllamaLLMKit(BaseLLMAdapter):
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Build the kwargs dict for ``client.chat(**request)``."""
-        from ractogateway.adapters._tool_messages import ollama_tool_messages, pop_tool_kwargs
-
-        exchanges, followup = pop_tool_kwargs(kwargs)
-        _atts = list(kwargs.pop("attachments", None) or [])
-        # No portable reasoning controls on this API: drop them instead of
-        # passing unknown keywords to the SDK (TypeError).
-        for key in ("native_thinking", "thinking_budget", "reasoning_effort"):
-            kwargs.pop(key, None)
-        messages = prompt.to_messages(user_message, attachments=_atts, provider="ollama")
-        if history:
-            messages = [
-                messages[0],
-                *[{"role": t["role"], "content": t["content"]} for t in history],
-                messages[-1],
-            ]
-
-        messages = [*messages, *ollama_tool_messages(exchanges)]
-        if followup:
-            messages.append({"role": "user", "content": followup})
+        # No portable reasoning controls on this API.
+        drop_reasoning_kwargs(kwargs)
+        messages = self._build_messages(
+            prompt,
+            user_message,
+            history,
+            kwargs,
+            image_format="ollama",
+            tool_messages=ollama_tool_messages,
+        )
+        options: dict[str, Any] = {"temperature": temperature, "num_predict": max_tokens}
+        if self.num_ctx is not None:
+            options["num_ctx"] = self.num_ctx
+        # Per-request options extend the defaults instead of replacing them.
+        options.update(kwargs.pop("options", None) or {})
         request: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "options": {"temperature": temperature, "num_predict": max_tokens},
+            "options": options,
         }
         if tools and len(tools) > 0:
             request["tools"] = self.translate_tools(tools)
         request.update(kwargs)
         return request
-
-    # ------------------------------------------------------------------
-    # Execution — sync / async
-    # ------------------------------------------------------------------
-
-    def run(
-        self,
-        prompt: RactoPrompt,
-        user_message: str,
-        *,
-        history: list[ChatTurn] | None = None,
-        tools: ToolRegistry | None = None,
-        temperature: float = 0.0,
-        max_tokens: int = 4096,
-        **kwargs: Any,
-    ) -> LLMResponse:
-        """Execute a chat request synchronously."""
-        client = self._shared_client()
-        request = self._build_request(
-            prompt,
-            user_message,
-            history=history,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        with provider_errors("ollama"):
-            response = client.chat(**request)
-        return self._normalise(response)
-
-    async def arun(
-        self,
-        prompt: RactoPrompt,
-        user_message: str,
-        *,
-        history: list[ChatTurn] | None = None,
-        tools: ToolRegistry | None = None,
-        temperature: float = 0.0,
-        max_tokens: int = 4096,
-        **kwargs: Any,
-    ) -> LLMResponse:
-        """Execute a chat request asynchronously."""
-        client = self._shared_client(async_=True)
-        request = self._build_request(
-            prompt,
-            user_message,
-            history=history,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        with provider_errors("ollama"):
-            response = await client.chat(**request)
-        return self._normalise(response)

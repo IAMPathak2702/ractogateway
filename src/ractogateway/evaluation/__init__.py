@@ -23,36 +23,66 @@ Families (lazy-loaded)::
 
 from __future__ import annotations
 
-from importlib import import_module
-from typing import Any
+from typing import TYPE_CHECKING
 
-from ractogateway.evaluation import _stats as stats
-from ractogateway.evaluation._base import BaseMetric, MetricResult
-from ractogateway.evaluation._dataset import (
-    FIELD_ALIASES,
-    GoldenDataset,
-    GoldenSample,
-    normalise_record,
-)
-from ractogateway.evaluation._errors import DatasetError, EvaluationError, JudgeError
-from ractogateway.evaluation._judge import LLMJudge, as_embed_fn, extract_json
-from ractogateway.evaluation._report import EvaluationReport, MetricSummary, SampleEvaluation
-from ractogateway.evaluation._runner import aevaluate, evaluate
+from ractogateway._lazy import lazy_exports
 
-_SUBMODULES = {
-    "rag": "ractogateway.evaluation.rag",
-    "retrieval": "ractogateway.evaluation.retrieval",
-    "ingestion": "ractogateway.evaluation.ingestion",
-    "agent": "ractogateway.evaluation.agent",
-    "llm": "ractogateway.evaluation.llm",
-    # descriptive aliases
-    "rag_evaluation": "ractogateway.evaluation.rag",
-    "retrieval_evaluation": "ractogateway.evaluation.retrieval",
-    "ingestion_evaluation": "ractogateway.evaluation.ingestion",
-    "agent_evaluation": "ractogateway.evaluation.agent",
-    "llm_evaluation": "ractogateway.evaluation.llm",
-    "ai_evaluation": "ractogateway.evaluation.llm",
-}
+if TYPE_CHECKING:
+    from ractogateway.evaluation import _stats as stats
+    from ractogateway.evaluation import agent, ingestion, llm, rag, retrieval
+    from ractogateway.evaluation import agent as agent_evaluation
+    from ractogateway.evaluation import ingestion as ingestion_evaluation
+    from ractogateway.evaluation import llm as ai_evaluation
+    from ractogateway.evaluation import llm as llm_evaluation
+    from ractogateway.evaluation import rag as rag_evaluation
+    from ractogateway.evaluation import retrieval as retrieval_evaluation
+    from ractogateway.evaluation._base import BaseMetric, MetricResult
+    from ractogateway.evaluation._dataset import (
+        FIELD_ALIASES,
+        GoldenDataset,
+        GoldenSample,
+        normalise_record,
+    )
+    from ractogateway.evaluation._errors import DatasetError, EvaluationError, JudgeError
+    from ractogateway.evaluation._judge import LLMJudge, as_embed_fn, extract_json
+    from ractogateway.evaluation._report import EvaluationReport, MetricSummary, SampleEvaluation
+    from ractogateway.evaluation._runner import aevaluate, evaluate
+else:
+    __getattr__, __dir__ = lazy_exports(
+        __name__,
+        {
+            "ractogateway.evaluation._base": ("BaseMetric", "MetricResult"),
+            "ractogateway.evaluation._dataset": (
+                "FIELD_ALIASES",
+                "GoldenDataset",
+                "GoldenSample",
+                "normalise_record",
+            ),
+            "ractogateway.evaluation._errors": ("DatasetError", "EvaluationError", "JudgeError"),
+            "ractogateway.evaluation._judge": ("LLMJudge", "as_embed_fn", "extract_json"),
+            "ractogateway.evaluation._report": (
+                "EvaluationReport",
+                "MetricSummary",
+                "SampleEvaluation",
+            ),
+            "ractogateway.evaluation._runner": ("aevaluate", "evaluate"),
+        },
+        modules={
+            "stats": "ractogateway.evaluation._stats",
+            "rag": "ractogateway.evaluation.rag",
+            "retrieval": "ractogateway.evaluation.retrieval",
+            "ingestion": "ractogateway.evaluation.ingestion",
+            "agent": "ractogateway.evaluation.agent",
+            "llm": "ractogateway.evaluation.llm",
+            "rag_evaluation": "ractogateway.evaluation.rag",
+            "retrieval_evaluation": "ractogateway.evaluation.retrieval",
+            "ingestion_evaluation": "ractogateway.evaluation.ingestion",
+            "agent_evaluation": "ractogateway.evaluation.agent",
+            "llm_evaluation": "ractogateway.evaluation.llm",
+            "ai_evaluation": "ractogateway.evaluation.llm",
+        },
+    )
+
 
 __all__ = [
     "FIELD_ALIASES",
@@ -86,15 +116,3 @@ __all__ = [
     "retrieval",
     "retrieval_evaluation",
 ]
-
-
-def __getattr__(name: str) -> Any:
-    if name in _SUBMODULES:
-        module = import_module(_SUBMODULES[name])
-        globals()[name] = module
-        return module
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))

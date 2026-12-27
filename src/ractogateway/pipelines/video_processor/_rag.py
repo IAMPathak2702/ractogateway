@@ -6,7 +6,10 @@ the existing RactoRAG pipeline for subsequent Q&A retrieval.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from typing import Any
+
+from ractogateway._steps import Steps, adrive, drive
 
 from ._models import TranscriptSegment, VideoProcessorResult, VideoSection
 
@@ -56,6 +59,65 @@ def _transcript_to_text(seg: TranscriptSegment, video_path: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _documents(result: VideoProcessorResult) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Text and metadata of every section, uncovered transcript segment and the summary."""
+    source = result.video_path
+    for section in result.sections:  # visual + audio: best for Q&A
+        yield (
+            _section_to_text(section, source),
+            {
+                "source": source,
+                "type": "video_section",
+                "timestamp_start": section.timestamp_start,
+                "timestamp_end": section.timestamp_end,
+                "frame_ids": section.frame_ids,
+            },
+        )
+    for seg in result.transcript:
+        covered = any(
+            sec.timestamp_start <= seg.start and sec.timestamp_end >= seg.end
+            for sec in result.sections
+        )
+        if not covered:
+            yield (
+                _transcript_to_text(seg, source),
+                {
+                    "source": source,
+                    "type": "transcript_segment",
+                    "timestamp_start": seg.start,
+                    "timestamp_end": seg.end,
+                },
+            )
+    if result.summary:
+        yield (
+            f"[Video: {source}]\n[Type: summary]\n\n{result.summary}",
+            {"source": source, "type": "video_summary"},
+        )
+
+
+def _adder(rag: Any, prefix: str) -> Callable[[str, dict[str, Any]], Any] | None:
+    """The method of *rag* that stores one text; *prefix* is ``"a"`` for the async one."""
+    for name in ("add_text", "add_document"):
+        add = getattr(rag, prefix + name, None)
+        if add is not None:
+            return lambda text, metadata: add(text, metadata=metadata)
+    ingest = getattr(rag, prefix + "ingest_text", None)  # RactoRAG
+    if ingest is None:
+        return None
+    return lambda text, metadata: ingest(text, **metadata)
+
+
+def _store_steps(
+    result: VideoProcessorResult, add: Callable[[str, dict[str, Any]], Any]
+) -> Steps[int]:
+    """Store every document and count the chunks."""
+    stored = 0
+    for text, metadata in _documents(result):
+        chunks = yield add(text, metadata)
+        stored += len(chunks) if isinstance(chunks, list) else 1
+    return stored
+
+
 def store_result_in_rag(
     result: VideoProcessorResult,
     rag_pipeline: Any,
@@ -67,8 +129,8 @@ def store_result_in_rag(
     result:
         The completed :class:`VideoProcessorResult` to store.
     rag_pipeline:
-        A :class:`ractogateway.rag.pipeline.RactoRAG` instance (or any object
-        with a compatible ``add_text(text, metadata)`` interface).
+        A :class:`ractogateway.rag.pipeline.RactoRAG` instance, or any object
+        with an ``add_text(text, metadata=...)`` method.
 
     Returns
     -------
@@ -77,64 +139,12 @@ def store_result_in_rag(
     """
     _require_ractorag()  # import guard / helpful error
 
-    chunks_stored = 0
-    video_path = result.video_path
-
-    # Store merged sections (visual + audio) — best for Q&A
-    for section in result.sections:
-        text = _section_to_text(section, video_path)
-        metadata = {
-            "source": video_path,
-            "type": "video_section",
-            "timestamp_start": section.timestamp_start,
-            "timestamp_end": section.timestamp_end,
-            "frame_ids": section.frame_ids,
-        }
-        try:
-            rag_pipeline.add_text(text, metadata=metadata)
-            chunks_stored += 1
-        except AttributeError:
-            # Fallback: try add_document interface
-            rag_pipeline.add_document(text, metadata=metadata)
-            chunks_stored += 1
-
-    # Also store raw transcript segments for audio-only retrieval
-    for seg in result.transcript:
-        # Skip if already covered by a section
-        if any(
-            sec.timestamp_start <= seg.start and sec.timestamp_end >= seg.end
-            for sec in result.sections
-        ):
-            continue
-        text = _transcript_to_text(seg, video_path)
-        metadata = {
-            "source": video_path,
-            "type": "transcript_segment",
-            "timestamp_start": seg.start,
-            "timestamp_end": seg.end,
-        }
-        try:
-            rag_pipeline.add_text(text, metadata=metadata)
-            chunks_stored += 1
-        except AttributeError:
-            rag_pipeline.add_document(text, metadata=metadata)
-            chunks_stored += 1
-
-    # Store summary as a single high-level document
-    if result.summary:
-        summary_text = f"[Video: {video_path}]\n[Type: summary]\n\n{result.summary}"
-        metadata = {
-            "source": video_path,
-            "type": "video_summary",
-        }
-        try:
-            rag_pipeline.add_text(summary_text, metadata=metadata)
-            chunks_stored += 1
-        except AttributeError:
-            rag_pipeline.add_document(summary_text, metadata=metadata)
-            chunks_stored += 1
-
-    return chunks_stored
+    add = _adder(rag_pipeline, "")
+    if add is None:
+        raise TypeError(
+            f"{type(rag_pipeline).__name__} has no ingest_text() or add_text() method."
+        )
+    return drive(_store_steps(result, add))
 
 
 async def store_result_in_rag_async(
@@ -146,48 +156,7 @@ async def store_result_in_rag_async(
     Falls back to the sync implementation if the rag_pipeline does not
     expose async add methods.
     """
-    # Check for async interface
-    if hasattr(rag_pipeline, "aadd_text") or hasattr(rag_pipeline, "aadd_document"):
-        chunks_stored = 0
-        video_path = result.video_path
-
-        for section in result.sections:
-            text = _section_to_text(section, video_path)
-            metadata = {
-                "source": video_path,
-                "type": "video_section",
-                "timestamp_start": section.timestamp_start,
-                "timestamp_end": section.timestamp_end,
-                "frame_ids": section.frame_ids,
-            }
-            add_fn = getattr(rag_pipeline, "aadd_text", None) or rag_pipeline.aadd_document
-            await add_fn(text, metadata=metadata)
-            chunks_stored += 1
-
-        for seg in result.transcript:
-            if any(
-                sec.timestamp_start <= seg.start and sec.timestamp_end >= seg.end
-                for sec in result.sections
-            ):
-                continue
-            text = _transcript_to_text(seg, video_path)
-            metadata = {
-                "source": video_path,
-                "type": "transcript_segment",
-                "timestamp_start": seg.start,
-                "timestamp_end": seg.end,
-            }
-            add_fn = getattr(rag_pipeline, "aadd_text", None) or rag_pipeline.aadd_document
-            await add_fn(text, metadata=metadata)
-            chunks_stored += 1
-
-        if result.summary:
-            summary_text = f"[Video: {video_path}]\n[Type: summary]\n\n{result.summary}"
-            add_fn = getattr(rag_pipeline, "aadd_text", None) or rag_pipeline.aadd_document
-            await add_fn(summary_text, metadata={"source": video_path, "type": "video_summary"})
-            chunks_stored += 1
-
-        return chunks_stored
-
-    # Sync fallback
-    return store_result_in_rag(result, rag_pipeline)
+    add = _adder(rag_pipeline, "a")
+    if add is None:
+        return store_result_in_rag(result, rag_pipeline)
+    return await adrive(_store_steps(result, add))

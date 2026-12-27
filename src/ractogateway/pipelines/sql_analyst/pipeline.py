@@ -53,9 +53,13 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
+from ractogateway._best_effort import best_effort
 from ractogateway._models.chat import ChatConfig
+from ractogateway._steps import Steps, adrive, drive
+from ractogateway.pipelines._shared import ConversationPipeline, check_rate_limit
 from ractogateway.pipelines.sql_analyst._guard import ReadOnlySQLGuard, SQLAccessPolicy
 from ractogateway.pipelines.sql_analyst._models import (
     PipelineUsage,
@@ -110,49 +114,73 @@ _DEFAULT_SQL_PROMPT = RactoPrompt(
     ),
     constraints=[
         # ── Security ────────────────────────────────────────────────────
-        "SECURITY: Only produce SELECT statements — never INSERT, UPDATE, DELETE, "
-        "DROP, CREATE, ALTER, TRUNCATE, EXEC, MERGE, CALL, GRANT, REVOKE, "
-        "REPLACE, or any other DDL/DML statement.",
+        (
+            "SECURITY: Only produce SELECT statements — never INSERT, UPDATE, DELETE, "
+            "DROP, CREATE, ALTER, TRUNCATE, EXEC, MERGE, CALL, GRANT, REVOKE, "
+            "REPLACE, or any other DDL/DML statement."
+        ),
         # ── Schema fidelity ─────────────────────────────────────────────
-        "SCHEMA: Use column and table names EXACTLY as they appear in the schema — "
-        "no invented names, no assumptions about columns that are not listed.",
+        (
+            "SCHEMA: Use column and table names EXACTLY as they appear in the schema — "
+            "no invented names, no assumptions about columns that are not listed."
+        ),
         # ── Filtering ───────────────────────────────────────────────────
-        "FILTERING: Apply ALL row filters as SQL WHERE conditions. "
-        "Never return unfiltered rows expecting Python/pandas to filter them later. "
-        "If the question says 'active customers', add WHERE status = 'active' in SQL. "
-        "If it says 'last 30 days', add WHERE created_at >= NOW() - INTERVAL '30 days'.",
+        (
+            "FILTERING: Apply ALL row filters as SQL WHERE conditions. "
+            "Never return unfiltered rows expecting Python/pandas to filter them later. "
+            "If the question says 'active customers', add WHERE status = 'active' in SQL. "
+            "If it says 'last 30 days', add WHERE created_at >= NOW() - INTERVAL '30 days'."
+        ),
         # ── Aggregation ─────────────────────────────────────────────────
-        "AGGREGATION: Perform all counting, summing, averaging, and other "
-        "aggregations with SQL GROUP BY + aggregate functions (SUM, COUNT, AVG, "
-        "MAX, MIN, etc.). Never return raw rows for aggregation in Python.",
+        (
+            "AGGREGATION: Perform all counting, summing, averaging, and other "
+            "aggregations with SQL GROUP BY + aggregate functions (SUM, COUNT, AVG, "
+            "MAX, MIN, etc.). Never return raw rows for aggregation in Python."
+        ),
         # ── Post-group filtering ─────────────────────────────────────────
-        "HAVING: Use HAVING to filter on aggregated values "
-        "(e.g. customers with more than 5 orders → HAVING COUNT(*) > 5).",
+        (
+            "HAVING: Use HAVING to filter on aggregated values "
+            "(e.g. customers with more than 5 orders → HAVING COUNT(*) > 5)."
+        ),
         # ── Joins ───────────────────────────────────────────────────────
-        "JOINS: Use SQL JOINs to combine tables when the question spans multiple "
-        "tables. Never return separate tables for Python to merge. "
-        "Use the foreign key relationships shown in the schema as join hints.",
+        (
+            "JOINS: Use SQL JOINs to combine tables when the question spans multiple "
+            "tables. Never return separate tables for Python to merge. "
+            "Use the foreign key relationships shown in the schema as join hints."
+        ),
         # ── Ordering & ranking ───────────────────────────────────────────
-        "ORDERING: Always add ORDER BY for 'top N', 'highest', 'lowest', 'most', "
-        "'least', 'newest', 'oldest', or any ranking question. "
-        "Combine ORDER BY with LIMIT to return ONLY the required rows.",
+        (
+            "ORDERING: Always add ORDER BY for 'top N', 'highest', 'lowest', 'most', "
+            "'least', 'newest', 'oldest', or any ranking question. "
+            "Combine ORDER BY with LIMIT to return ONLY the required rows."
+        ),
         # ── Column selection ─────────────────────────────────────────────
-        "COLUMNS: Select ONLY the columns the question needs. "
-        "Never use SELECT * — name each column explicitly.",
+        (
+            "COLUMNS: Select ONLY the columns the question needs. "
+            "Never use SELECT * — name each column explicitly."
+        ),
         # ── CTEs and subqueries ──────────────────────────────────────────
-        "READABILITY: Use Common Table Expressions (CTEs with WITH …) or "
-        "subqueries when the logic involves multiple steps — they make the query "
-        "correct and easy to verify.",
+        (
+            "READABILITY: Use Common Table Expressions (CTEs with WITH …) or "
+            "subqueries when the logic involves multiple steps — they make the query "
+            "correct and easy to verify."
+        ),
         # ── NULL handling ────────────────────────────────────────────────
-        "NULLS: Handle NULLs explicitly where relevant "
-        "(e.g. use IS NOT NULL, COALESCE, or NULLIF as needed).",
+        (
+            "NULLS: Handle NULLs explicitly where relevant "
+            "(e.g. use IS NOT NULL, COALESCE, or NULLIF as needed)."
+        ),
         # ── Output format ────────────────────────────────────────────────
-        "OUTPUT: Return the SQL query inside a ```sql code block and NOTHING else "
-        "outside that block.",
+        (
+            "OUTPUT: Return the SQL query inside a ```sql code block and NOTHING else "
+            "outside that block."
+        ),
         # ── Unsolvable questions ─────────────────────────────────────────
-        "UNSOLVABLE: If the question cannot be answered with the available schema, "
-        "return a SQL comment inside the code block explaining why "
-        "(e.g. -- Cannot answer: no 'email' column exists in the schema).",
+        (
+            "UNSOLVABLE: If the question cannot be answered with the available schema, "
+            "return a SQL comment inside the code block explaining why "
+            "(e.g. -- Cannot answer: no 'email' column exists in the schema)."
+        ),
     ],
     tone="precise, methodical, and technically rigorous",
     output_format=(
@@ -172,8 +200,10 @@ _DEFAULT_PANDAS_PROMPT = RactoPrompt(
     constraints=[
         "Use only `df` (the DataFrame) and `pd` (pandas) — no other imports.",
         "Assign the final answer to a variable named `result`.",
-        "Sandboxed: no file/network I/O (read_*/to_csv/write_*), no .query()/.eval(), "
-        "no while-loops, no dunder or underscore-prefixed names.",
+        (
+            "Sandboxed: no file/network I/O (read_*/to_csv/write_*), no .query()/.eval(), "
+            "no while-loops, no dunder or underscore-prefixed names."
+        ),
         "Return code inside a ```python code block and nothing else outside it.",
         "Keep the code concise and efficient.",
     ],
@@ -216,8 +246,10 @@ _DEFAULT_POLARS_PROMPT = RactoPrompt(
     constraints=[
         "Use only `df` (the Polars DataFrame) and `pl` (the polars module) — no other imports.",
         "Assign the final answer to a variable named `result`.",
-        "Sandboxed: no file/network I/O (read_*/to_csv/write_*), no .query()/.eval(), "
-        "no while-loops, no dunder or underscore-prefixed names.",
+        (
+            "Sandboxed: no file/network I/O (read_*/to_csv/write_*), no .query()/.eval(), "
+            "no while-loops, no dunder or underscore-prefixed names."
+        ),
         "Return code inside a ```python code block and nothing else outside it.",
         "Use Polars-native operations — do NOT use pandas syntax or methods.",
         "Keep the code concise and efficient.",
@@ -306,7 +338,7 @@ def _build_sql_message(
 # ---------------------------------------------------------------------------
 
 
-class SQLAnalystPipeline:
+class SQLAnalystPipeline(ConversationPipeline):
     """Natural-language to SQL + pandas + Markdown answer + chart pipeline.
 
     Converts a plain-English question into:
@@ -439,6 +471,11 @@ class SQLAnalystPipeline:
             print(result.usage.total_tokens)
             result.to_csv("output.csv")
     """
+
+    _NAME = "sql_analyst"
+    _LOG = logger
+    _MEMORY_HEADING = "Prior conversation context (use for follow-up questions):"
+    _MEMORY_TURN_CHARS = 500
 
     def __init__(
         self,
@@ -642,12 +679,7 @@ class SQLAnalystPipeline:
             user_id=user_id,
             session_id=session_id,
         )
-        if self._safe_mode:
-            try:
-                return self._execute_pipeline(user_query, schema, cfg)
-            except Exception as exc:  # noqa: BLE001
-                return SQLAnalystResult(user_query=user_query, error=str(exc))
-        return self._execute_pipeline(user_query, schema, cfg)
+        return drive(self._run_steps(user_query, schema, cfg, _direct, "chat"))
 
     # ------------------------------------------------------------------
     # Public async API
@@ -708,253 +740,114 @@ class SQLAnalystPipeline:
             user_id=user_id,
             session_id=session_id,
         )
-        if self._safe_mode:
-            try:
-                return await self._aexecute_pipeline(user_query, schema, cfg)
-            except Exception as exc:  # noqa: BLE001
-                return SQLAnalystResult(user_query=user_query, error=str(exc))
-        return await self._aexecute_pipeline(user_query, schema, cfg)
+        return await adrive(self._run_steps(user_query, schema, cfg, asyncio.to_thread, "achat"))
 
     # ------------------------------------------------------------------
     # Core sync pipeline logic
     # ------------------------------------------------------------------
 
-    def _execute_pipeline(
-        self, user_query: str, schema_override: str | None, cfg: dict[str, Any]
-    ) -> SQLAnalystResult:
+    def _run_steps(
+        self,
+        user_query: str,
+        schema_override: str | None,
+        cfg: dict[str, Any],
+        call: Callable[..., Any],
+        chat: str,
+    ) -> Steps[SQLAnalystResult]:
+        """Body of :meth:`run` and :meth:`arun`.
+
+        *call* runs a blocking function (directly, or in a worker thread) and
+        *chat* names the kit method to use.
+        """
+        try:
+            return (yield from self._pipeline_steps(user_query, schema_override, cfg, call, chat))
+        except Exception as exc:  # safe mode: returned in the result, otherwise re-raised
+            if not self._safe_mode:
+                raise
+            return SQLAnalystResult(user_query=user_query, error=str(exc))
+
+    def _pipeline_steps(
+        self,
+        user_query: str,
+        schema_override: str | None,
+        cfg: dict[str, Any],
+        call: Callable[..., Any],
+        chat: str,
+    ) -> Steps[SQLAnalystResult]:
         sa = _require_sqlalchemy()
         use_polars = cfg["analysis_engine"] == "polars"
-        pd_module: Any = None
-        pl_module: Any = None
+        frames = _require_polars() if use_polars else _require_pandas()
 
-        if use_polars:
-            pl_module = _require_polars()
-        else:
-            pd_module = _require_pandas()
+        check_rate_limit(self._rate_limiter, cfg["user_id"], 1000, RateLimitExceededError, logger)
 
-        # ── Rate limiting ──────────────────────────────────────────────
-        self._check_rate_limit(cfg["user_id"])
-
-        # ── Build / resolve engine ─────────────────────────────────────
-        db_engine = cfg["engine"] or sa.create_engine(cfg["conn_str"])
-
-        # ── Schema (cache → fetch → filter) ───────────────────────────
-        schema_text = self._get_schema(
-            schema_override, db_engine, cfg["conn_str"], cfg["schema_cache_ttl"]
+        db_engine = cfg["engine"]
+        if db_engine is None:
+            db_engine = yield call(sa.create_engine, cfg["conn_str"])
+        schema_text = yield call(
+            self._get_schema, schema_override, db_engine, cfg["conn_str"], cfg["schema_cache_ttl"]
         )
-
-        # ── Memory context ─────────────────────────────────────────────
-        memory_ctx = self._get_memory_context(cfg["session_id"])
-
         usage = PipelineUsage()
 
-        # ── Step 1: SQL generation with retry loop ─────────────────────
-        sql_query, columns, rows = self._sql_with_retry(
-            user_query, schema_text, memory_ctx, db_engine, sa, cfg, usage
+        # Step 1: SQL, corrected by the model when the database rejects it.
+        sql_query, columns, rows = yield from self._sql_steps(
+            user_query, schema_text, db_engine, sa, cfg, usage, call, chat
         )
-
-        # ── Masking ────────────────────────────────────────────────────
         rows = _mask_rows(rows, self._mask_columns)
+        df = frames.DataFrame(rows) if use_polars else frames.DataFrame(rows, columns=columns)
 
-        # ── Build DataFrame (pandas or Polars) ─────────────────────────
-        if use_polars:
-            df = pl_module.DataFrame(rows)
-        else:
-            df = pd_module.DataFrame(rows, columns=columns)
-
-        # ── Step 2: Analysis (pandas or Polars) ───────────────────────
-        pandas_code: str | None = None
-        pandas_result: Any | None = None
-
+        # Step 2: analysis code, run in the sandbox.
+        code: str | None = None
+        analysis: Any | None = None
         if cfg["run_pandas"]:
-            if use_polars:
-                pandas_code, pd_usg = self._generate_analysis_code(
-                    user_query,
-                    columns,
-                    df,
-                    cfg["pd_temp"],
-                    cfg["pd_tok"],
-                    engine="polars",
-                )
-                usage.pandas_input_tokens = pd_usg.get("prompt_tokens", 0)
-                usage.pandas_output_tokens = pd_usg.get("completion_tokens", 0)
-                pandas_result = _execute_polars(pandas_code, df, pl_module)
-            else:
-                pandas_code, pd_usg = self._generate_analysis_code(
-                    user_query,
-                    columns,
-                    df,
-                    cfg["pd_temp"],
-                    cfg["pd_tok"],
-                    engine="pandas",
-                )
-                usage.pandas_input_tokens = pd_usg.get("prompt_tokens", 0)
-                usage.pandas_output_tokens = pd_usg.get("completion_tokens", 0)
-                pandas_result = _execute_pandas(pandas_code, df, pd_module)
+            content, tokens = yield from self._ask_steps(
+                "pandas",
+                "pandas_generation",
+                _analysis_message(user_query, columns, df, use_polars),
+                _DEFAULT_POLARS_PROMPT if use_polars else self._pandas_prompt,
+                cfg["pd_temp"],
+                cfg["pd_tok"],
+                chat,
+            )
+            code = _extract_code(content)
+            usage.pandas_input_tokens = tokens.get("prompt_tokens", 0)
+            usage.pandas_output_tokens = tokens.get("completion_tokens", 0)
+            execute = _execute_polars if use_polars else _execute_pandas
+            analysis = yield call(execute, code, df, frames)
 
-        # ── Step 3: Markdown answer ────────────────────────────────────
+        # Step 3: Markdown answer.
         answer: str | None = None
-
         if cfg["run_answer"]:
-            result_str = self._result_to_str_any(pandas_result, df, use_polars, pd_module)
-            answer, ans_usg = self._generate_answer(
-                user_query, columns, result_str, cfg["ans_temp"], cfg["ans_tok"]
+            result_str = self._result_to_str_any(
+                analysis, df, use_polars, None if use_polars else frames
             )
-            usage.answer_input_tokens = ans_usg.get("prompt_tokens", 0)
-            usage.answer_output_tokens = ans_usg.get("completion_tokens", 0)
-
-        # ── Step 4: Chart (zero LLM calls) ────────────────────────────
-        # Plotly Express works best with pandas — convert Polars if needed
-        if use_polars:
-            pd_module = self._try_get_pandas()
-            chart_spec_dict, plotly_figure = self._build_chart_any(
-                cfg["chart"], pandas_result, df, pd_module, use_polars
-            )
-        else:
-            chart_spec_dict, plotly_figure = self._build_chart(
-                cfg["chart"], pandas_result, df, pd_module
-            )
-
-        # ── Save memory + emit metrics ─────────────────────────────────
-        self._save_memory(cfg["session_id"], user_query, answer)
-        self._emit_metrics(usage)
-
-        return SQLAnalystResult(
-            user_query=user_query,
-            schema_used=schema_text,
-            sql_query=sql_query,
-            columns=columns,
-            row_count=len(rows),
-            raw_rows=rows,
-            pandas_code=pandas_code,
-            pandas_result=pandas_result,
-            answer=answer,
-            chart_spec=chart_spec_dict,
-            plotly_figure=plotly_figure,
-            usage=usage,
-        )
-
-    # ------------------------------------------------------------------
-    # Core async pipeline logic
-    # ------------------------------------------------------------------
-
-    async def _aexecute_pipeline(
-        self, user_query: str, schema_override: str | None, cfg: dict[str, Any]
-    ) -> SQLAnalystResult:
-        sa = _require_sqlalchemy()
-        use_polars = cfg["analysis_engine"] == "polars"
-        pd_module: Any = None
-        pl_module: Any = None
-
-        if use_polars:
-            pl_module = _require_polars()
-        else:
-            pd_module = _require_pandas()
-
-        loop = asyncio.get_running_loop()
-
-        # ── Rate limiting ──────────────────────────────────────────────
-        self._check_rate_limit(cfg["user_id"])
-
-        # ── Build / resolve engine ─────────────────────────────────────
-        if cfg["engine"] is not None:
-            db_engine = cfg["engine"]
-        else:
-            db_engine = await loop.run_in_executor(None, lambda: sa.create_engine(cfg["conn_str"]))
-
-        # ── Schema (cache → fetch → filter) ───────────────────────────
-        schema_text = await loop.run_in_executor(
-            None,
-            lambda: self._get_schema(
-                schema_override, db_engine, cfg["conn_str"], cfg["schema_cache_ttl"]
-            ),
-        )
-
-        # ── Memory context ─────────────────────────────────────────────
-        memory_ctx = self._get_memory_context(cfg["session_id"])
-
-        usage = PipelineUsage()
-
-        # ── Step 1: SQL generation with retry loop (async) ────────────
-        sql_query, columns, rows = await self._asql_with_retry(
-            user_query, schema_text, memory_ctx, db_engine, sa, cfg, usage, loop
-        )
-
-        # ── Masking ────────────────────────────────────────────────────
-        rows = _mask_rows(rows, self._mask_columns)
-
-        # ── Build DataFrame (pandas or Polars) ─────────────────────────
-        if use_polars:
-            df = pl_module.DataFrame(rows)
-        else:
-            df = pd_module.DataFrame(rows, columns=columns)
-
-        # ── Step 2: Analysis (async LLM) ──────────────────────────────
-        pandas_code: str | None = None
-        pandas_result: Any | None = None
-
-        if cfg["run_pandas"]:
-            if use_polars:
-                pandas_code, pd_usg = await self._agenerate_analysis_code(
-                    user_query,
-                    columns,
-                    df,
-                    cfg["pd_temp"],
-                    cfg["pd_tok"],
-                    engine="polars",
-                )
-                usage.pandas_input_tokens = pd_usg.get("prompt_tokens", 0)
-                usage.pandas_output_tokens = pd_usg.get("completion_tokens", 0)
-                pandas_result = await loop.run_in_executor(
-                    None,
-                    lambda: _execute_polars(pandas_code, df, pl_module),  # type: ignore[arg-type]
-                )
-            else:
-                pandas_code, pd_usg = await self._agenerate_analysis_code(
-                    user_query,
-                    columns,
-                    df,
-                    cfg["pd_temp"],
-                    cfg["pd_tok"],
-                    engine="pandas",
-                )
-                usage.pandas_input_tokens = pd_usg.get("prompt_tokens", 0)
-                usage.pandas_output_tokens = pd_usg.get("completion_tokens", 0)
-                pandas_result = await loop.run_in_executor(
-                    None,
-                    lambda: _execute_pandas(pandas_code, df, pd_module),
-                )
-
-        # ── Step 3: Markdown answer (async LLM) ───────────────────────
-        answer: str | None = None
-
-        if cfg["run_answer"]:
-            result_str = self._result_to_str_any(pandas_result, df, use_polars, pd_module)
-            answer, ans_usg = await self._agenerate_answer(
-                user_query, columns, result_str, cfg["ans_temp"], cfg["ans_tok"]
-            )
-            usage.answer_input_tokens = ans_usg.get("prompt_tokens", 0)
-            usage.answer_output_tokens = ans_usg.get("completion_tokens", 0)
-
-        # ── Step 4: Chart in thread (Plotly is blocking) ──────────────
-        if use_polars:
-            pd_mod_for_chart = self._try_get_pandas()
-            chart_spec_dict, plotly_figure = await loop.run_in_executor(
-                None,
-                lambda: self._build_chart_any(
-                    cfg["chart"], pandas_result, df, pd_mod_for_chart, use_polars
+            answer, tokens = yield from self._ask_steps(
+                "answer",
+                "answer_generation",
+                (
+                    f"Columns: {columns}\n\n"
+                    f"Query result:\n{result_str}\n\n"
+                    f"User question: {user_query}\n\n"
+                    "Write a clear Markdown answer with a results table and key insights."
                 ),
+                self._answer_prompt,
+                cfg["ans_temp"],
+                cfg["ans_tok"],
+                chat,
             )
-        else:
-            chart_spec_dict, plotly_figure = await loop.run_in_executor(
-                None,
-                lambda: self._build_chart(cfg["chart"], pandas_result, df, pd_module),
-            )
+            usage.answer_input_tokens = tokens.get("prompt_tokens", 0)
+            usage.answer_output_tokens = tokens.get("completion_tokens", 0)
 
-        # ── Save memory + emit metrics ─────────────────────────────────
-        self._save_memory(cfg["session_id"], user_query, answer)
-        self._emit_metrics(usage)
+        # Step 4: chart, without a model call.
+        chart_spec, figure = yield call(self._draw_chart, cfg["chart"], analysis, df, use_polars)
 
+        self._save_memory(cfg["session_id"], user_query, (answer or "")[:1000])
+        self._record_request(
+            self._NAME,
+            "pipeline",
+            0.0,
+            input_tokens=usage.total_input_tokens,
+            output_tokens=usage.total_output_tokens,
+        )
         return SQLAnalystResult(
             user_query=user_query,
             schema_used=schema_text,
@@ -962,11 +855,11 @@ class SQLAnalystPipeline:
             columns=columns,
             row_count=len(rows),
             raw_rows=rows,
-            pandas_code=pandas_code,
-            pandas_result=pandas_result,
+            pandas_code=code,
+            pandas_result=analysis,
             answer=answer,
-            chart_spec=chart_spec_dict,
-            plotly_figure=plotly_figure,
+            chart_spec=chart_spec,
+            plotly_figure=figure,
             usage=usage,
         )
 
@@ -974,121 +867,64 @@ class SQLAnalystPipeline:
     # SQL retry helpers (sync + async)
     # ------------------------------------------------------------------
 
-    def _sql_with_retry(
+    def _sql_steps(
         self,
         user_query: str,
         schema_text: str,
-        memory_ctx: str,
         db_engine: Any,
         sa: Any,
         cfg: dict[str, Any],
         usage: PipelineUsage,
-    ) -> tuple[str, list[str], list[dict[str, Any]]]:
-        """Generate SQL and execute it, retrying on DB error up to max_sql_retries."""
-        last_error: str | None = None
-        sql: str = ""
-
-        for attempt in range(self._max_sql_retries + 1):
-            # On retries, the error + prior SQL are embedded inside the message
-            sql, sql_usg = self._generate_sql(
-                user_query,
-                schema_text,
-                memory_ctx,
+        call: Callable[..., Any],
+        chat: str,
+    ) -> Steps[tuple[str, list[str], list[dict[str, Any]]]]:
+        """Generate SQL and run it; a database error goes back to the model to correct."""
+        memory_ctx = self._get_memory_context(cfg["session_id"])
+        attempts_left = self._max_sql_retries
+        sql = last_error = ""
+        while True:
+            content, tokens = yield from self._ask_steps(
+                "sql",
+                "sql_generation",
+                _build_sql_message(user_query, schema_text, memory_ctx, sql, last_error),
+                self._sql_prompt,
                 cfg["sql_temp"],
                 cfg["sql_tok"],
-                prior_sql=sql if attempt > 0 else "",
-                error_msg=last_error or "",
+                chat,
             )
-            # Accumulate usage across retries
-            usage.sql_input_tokens += sql_usg.get("prompt_tokens", 0)
-            usage.sql_output_tokens += sql_usg.get("completion_tokens", 0)
+            sql = _extract_sql(content)
+            usage.sql_input_tokens += tokens.get("prompt_tokens", 0)
+            usage.sql_output_tokens += tokens.get("completion_tokens", 0)
 
             self._check_generated_sql(sql, cfg, dialect=_engine_dialect(db_engine))
-
             final_sql = _inject_limit(sql, cfg["max_rows"])
-
             try:
-                with db_engine.connect() as conn:
-                    restore = _enter_read_only(conn, cfg["force_ro"], self._statement_timeout_s)
-                    try:
-                        rp = conn.execute(sa.text(final_sql))
-                        columns = list(rp.keys())
-                        rows = [
-                            dict(zip(columns, row, strict=True))
-                            for row in _fetch_capped(rp, cfg["max_rows"])
-                        ]
-                    finally:
-                        restore()
-                columns, rows = self._drop_blocked_columns(columns, rows)
+                columns, rows = yield call(self._execute_sql, db_engine, sa, final_sql, cfg)
                 return final_sql, columns, rows
-            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-                last_error = str(exc)
-                if attempt >= self._max_sql_retries:
+            except (
+                Exception
+            ) as exc:  # boundary: sent to the model to fix, re-raised when out of tries
+                if attempts_left <= 0:
                     raise
+                attempts_left -= 1
+                last_error = str(exc)
 
-        raise RuntimeError("unreachable")  # pragma: no cover
-
-    async def _asql_with_retry(
-        self,
-        user_query: str,
-        schema_text: str,
-        memory_ctx: str,
-        db_engine: Any,
-        sa: Any,
-        cfg: dict[str, Any],
-        usage: PipelineUsage,
-        loop: Any,
-    ) -> tuple[str, list[str], list[dict[str, Any]]]:
-        """Async version of :meth:`_sql_with_retry`."""
-        last_error: str | None = None
-        sql: str = ""
-
-        for attempt in range(self._max_sql_retries + 1):
-            sql, sql_usg = await self._agenerate_sql(
-                user_query,
-                schema_text,
-                memory_ctx,
-                cfg["sql_temp"],
-                cfg["sql_tok"],
-                prior_sql=sql if attempt > 0 else "",
-                error_msg=last_error or "",
-            )
-            usage.sql_input_tokens += sql_usg.get("prompt_tokens", 0)
-            usage.sql_output_tokens += sql_usg.get("completion_tokens", 0)
-
-            self._check_generated_sql(sql, cfg, dialect=_engine_dialect(db_engine))
-
-            final_sql = _inject_limit(sql, cfg["max_rows"])
-
+    def _execute_sql(
+        self, db_engine: Any, sa: Any, sql: str, cfg: dict[str, Any]
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        """Run *sql* under the read-only mode, deadline and row cap; drop blocked columns."""
+        with db_engine.connect() as conn:
+            restore = _enter_read_only(conn, cfg["force_ro"], self._statement_timeout_s)
             try:
-
-                def _exec(
-                    engine: Any = db_engine, fsql: str = final_sql
-                ) -> tuple[list[str], list[dict[str, Any]]]:
-                    with engine.connect() as conn:
-                        restore = _enter_read_only(
-                            conn, cfg["force_ro"], self._statement_timeout_s
-                        )
-                        try:
-                            rp = conn.execute(sa.text(fsql))
-                            cols = list(rp.keys())
-                            rws = [
-                                dict(zip(cols, row, strict=True))
-                                for row in _fetch_capped(rp, cfg["max_rows"])
-                            ]
-                        finally:
-                            restore()
-                    return cols, rws
-
-                columns, rows = await loop.run_in_executor(None, _exec)
-                columns, rows = self._drop_blocked_columns(columns, rows)
-                return final_sql, columns, rows
-            except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-                last_error = str(exc)
-                if attempt >= self._max_sql_retries:
-                    raise
-
-        raise RuntimeError("unreachable")  # pragma: no cover
+                result = conn.execute(sa.text(sql))
+                columns = list(result.keys())
+                rows = [
+                    dict(zip(columns, row, strict=True))
+                    for row in _fetch_capped(result, cfg["max_rows"])
+                ]
+            finally:
+                restore()
+        return self._drop_blocked_columns(columns, rows)
 
     # ------------------------------------------------------------------
     # Internal: config resolution
@@ -1218,29 +1054,6 @@ class SQLAnalystPipeline:
         return filtered
 
     # ------------------------------------------------------------------
-    # Internal: rate limiting
-    # ------------------------------------------------------------------
-
-    def _check_rate_limit(self, user_id: str | None) -> None:
-        """Raise :exc:`RateLimitExceededError` if the rate limiter denies the request."""
-        if self._rate_limiter is None or not user_id:
-            return
-        try:
-            allowed: bool = self._rate_limiter.check_and_consume(user_id, 1000)
-        except Exception as exc:  # boundary: cleaned up / converted, then re-raised
-            raise RateLimitExceededError(
-                f"Rate limiter error for user '{user_id}': {exc}"
-            ) from exc
-        if not allowed:
-            try:
-                remaining = self._rate_limiter.get_remaining(user_id)
-            except Exception:  # noqa: BLE001
-                remaining = 0
-            raise RateLimitExceededError(
-                f"Rate limit exceeded for user '{user_id}'. Remaining quota: {remaining} tokens."
-            )
-
-    # ------------------------------------------------------------------
     # Internal: memory helpers
     # ------------------------------------------------------------------
 
@@ -1280,248 +1093,35 @@ class SQLAnalystPipeline:
             return columns, rows
         return keep, [{k: v for k, v in r.items() if k.lower() not in blocked} for r in rows]
 
-    def _get_memory_context(self, session_id: str | None) -> str:
-        """Return a formatted string of prior conversation turns, or empty string."""
-        if self._memory is None or not session_id:
-            return ""
-        try:
-            history: list[dict[str, Any]] = self._memory.get_history(session_id)
-        except Exception:  # noqa: BLE001
-            return ""
-        if not history:
-            return ""
-        parts = ["Prior conversation context (use for follow-up questions):"]
-        for turn in history[-6:]:  # last 3 Q&A pairs maximum
-            role = str(turn.get("role", "unknown")).upper()
-            content = str(turn.get("content", ""))[:500]
-            parts.append(f"  {role}: {content}")
-        return "\n".join(parts) + "\n\n"
-
-    def _save_memory(self, session_id: str | None, user_query: str, answer: str | None) -> None:
-        """Append this turn to the conversation memory (non-fatal on error)."""
-        if self._memory is None or not session_id:
-            return
-        try:
-            self._memory.append(session_id, "user", user_query)
-            if answer:
-                self._memory.append(session_id, "assistant", answer[:1000])
-        except Exception as exc:  # noqa: BLE001 - memory persistence is non-fatal
-            logger.warning("SQL analyst memory write failed for session %r: %s", session_id, exc)
-
     # ------------------------------------------------------------------
     # Internal: sync step helpers
     # ------------------------------------------------------------------
 
-    def _generate_sql(
+    def _ask_steps(
         self,
-        user_query: str,
-        schema_text: str,
-        memory_ctx: str,
-        temp: float,
-        max_tok: int,
-        *,
-        prior_sql: str = "",
-        error_msg: str = "",
-    ) -> tuple[str, dict[str, int]]:
+        step: str,
+        operation: str,
+        message: str,
+        prompt: RactoPrompt,
+        temperature: float,
+        max_tokens: int,
+        chat: str,
+    ) -> Steps[tuple[str, dict[str, int]]]:
+        """One model call with the kit of *step*; returns the text and the token usage."""
         start = time.perf_counter()
-        config = ChatConfig(
-            user_message=_build_sql_message(
-                user_query, schema_text, memory_ctx, prior_sql, error_msg
-            ),
-            prompt=self._sql_prompt,
-            temperature=temp,
-            max_tokens=max_tok,
+        response = yield getattr(self._get_kit(step), chat)(
+            ChatConfig(
+                user_message=message,
+                prompt=prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
         )
-        response = self._get_kit("sql").chat(config)
-        latency_ms = (time.perf_counter() - start) * 1000
         usage: dict[str, int] = response.usage or {}
-        sql = _extract_sql(response.content or "")
-        self._record_span("sql_generation", latency_ms, usage)
-        return sql, usage
-
-    def _generate_analysis_code(
-        self,
-        user_query: str,
-        columns: list[str],
-        df: Any,
-        temp: float,
-        max_tok: int,
-        engine: str = "pandas",
-    ) -> tuple[str, dict[str, int]]:
-        """Generate analysis code for either pandas or Polars engine."""
-        start = time.perf_counter()
-        # Build a concise sample regardless of DataFrame type
-        try:
-            sample = df.head(5).to_string(index=False)  # pandas
-        except AttributeError:
-            sample = str(df.head(5))  # polars
-
-        lib_name = "polars (`pl`)" if engine == "polars" else "pandas (`pd`)"
-        prompt = _DEFAULT_POLARS_PROMPT if engine == "polars" else self._pandas_prompt
-        config = ChatConfig(
-            user_message=(
-                f"DataFrame columns: {columns}\n"
-                f"First rows sample:\n{sample}\n\n"
-                f"User question: {user_query}\n\n"
-                f"Write {lib_name} code to answer the question. "
-                "Assign the final result to a variable named `result`."
-            ),
-            prompt=prompt,
-            temperature=temp,
-            max_tokens=max_tok,
-        )
-        response = self._get_kit("pandas").chat(config)
-        latency_ms = (time.perf_counter() - start) * 1000
-        usage: dict[str, int] = response.usage or {}
-        code = _extract_code(response.content or "")
-        self._record_span("pandas_generation", latency_ms, usage)
-        return code, usage
+        self._record_span(operation, (time.perf_counter() - start) * 1000, usage)
+        return response.content or "", usage
 
     # kept as an alias for backward-compat
-    def _generate_pandas_code(
-        self,
-        user_query: str,
-        columns: list[str],
-        df: Any,
-        temp: float,
-        max_tok: int,
-    ) -> tuple[str, dict[str, int]]:
-        return self._generate_analysis_code(user_query, columns, df, temp, max_tok, "pandas")
-
-    def _generate_answer(
-        self,
-        user_query: str,
-        columns: list[str],
-        result_str: str,
-        temp: float,
-        max_tok: int,
-    ) -> tuple[str, dict[str, int]]:
-        start = time.perf_counter()
-        config = ChatConfig(
-            user_message=(
-                f"Columns: {columns}\n\n"
-                f"Query result:\n{result_str}\n\n"
-                f"User question: {user_query}\n\n"
-                "Write a clear Markdown answer with a results table and key insights."
-            ),
-            prompt=self._answer_prompt,
-            temperature=temp,
-            max_tokens=max_tok,
-        )
-        response = self._get_kit("answer").chat(config)
-        latency_ms = (time.perf_counter() - start) * 1000
-        usage: dict[str, int] = response.usage or {}
-        answer = response.content or ""
-        self._record_span("answer_generation", latency_ms, usage)
-        return answer, usage
-
-    # ------------------------------------------------------------------
-    # Internal: async step helpers
-    # ------------------------------------------------------------------
-
-    async def _agenerate_sql(
-        self,
-        user_query: str,
-        schema_text: str,
-        memory_ctx: str,
-        temp: float,
-        max_tok: int,
-        *,
-        prior_sql: str = "",
-        error_msg: str = "",
-    ) -> tuple[str, dict[str, int]]:
-        start = time.perf_counter()
-        config = ChatConfig(
-            user_message=_build_sql_message(
-                user_query, schema_text, memory_ctx, prior_sql, error_msg
-            ),
-            prompt=self._sql_prompt,
-            temperature=temp,
-            max_tokens=max_tok,
-        )
-        response = await self._get_kit("sql").achat(config)
-        latency_ms = (time.perf_counter() - start) * 1000
-        usage: dict[str, int] = response.usage or {}
-        sql = _extract_sql(response.content or "")
-        self._record_span("sql_generation", latency_ms, usage)
-        return sql, usage
-
-    async def _agenerate_analysis_code(
-        self,
-        user_query: str,
-        columns: list[str],
-        df: Any,
-        temp: float,
-        max_tok: int,
-        engine: str = "pandas",
-    ) -> tuple[str, dict[str, int]]:
-        """Async version of :meth:`_generate_analysis_code`."""
-        start = time.perf_counter()
-        try:
-            sample = df.head(5).to_string(index=False)
-        except AttributeError:
-            sample = str(df.head(5))
-
-        lib_name = "polars (`pl`)" if engine == "polars" else "pandas (`pd`)"
-        prompt = _DEFAULT_POLARS_PROMPT if engine == "polars" else self._pandas_prompt
-        config = ChatConfig(
-            user_message=(
-                f"DataFrame columns: {columns}\n"
-                f"First rows sample:\n{sample}\n\n"
-                f"User question: {user_query}\n\n"
-                f"Write {lib_name} code to answer the question. "
-                "Assign the final result to a variable named `result`."
-            ),
-            prompt=prompt,
-            temperature=temp,
-            max_tokens=max_tok,
-        )
-        response = await self._get_kit("pandas").achat(config)
-        latency_ms = (time.perf_counter() - start) * 1000
-        usage: dict[str, int] = response.usage or {}
-        code = _extract_code(response.content or "")
-        self._record_span("pandas_generation", latency_ms, usage)
-        return code, usage
-
-    async def _agenerate_pandas_code(
-        self,
-        user_query: str,
-        columns: list[str],
-        df: Any,
-        temp: float,
-        max_tok: int,
-    ) -> tuple[str, dict[str, int]]:
-        return await self._agenerate_analysis_code(
-            user_query, columns, df, temp, max_tok, "pandas"
-        )
-
-    async def _agenerate_answer(
-        self,
-        user_query: str,
-        columns: list[str],
-        result_str: str,
-        temp: float,
-        max_tok: int,
-    ) -> tuple[str, dict[str, int]]:
-        start = time.perf_counter()
-        config = ChatConfig(
-            user_message=(
-                f"Columns: {columns}\n\n"
-                f"Query result:\n{result_str}\n\n"
-                f"User question: {user_query}\n\n"
-                "Write a clear Markdown answer with a results table and key insights."
-            ),
-            prompt=self._answer_prompt,
-            temperature=temp,
-            max_tokens=max_tok,
-        )
-        response = await self._get_kit("answer").achat(config)
-        latency_ms = (time.perf_counter() - start) * 1000
-        usage: dict[str, int] = response.usage or {}
-        answer = response.content or ""
-        self._record_span("answer_generation", latency_ms, usage)
-        return answer, usage
-
     # ------------------------------------------------------------------
     # Internal: chart builder
     # ------------------------------------------------------------------
@@ -1567,14 +1167,6 @@ class SQLAnalystPipeline:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _result_to_str(pandas_result: Any, df: Any, pd_module: Any) -> str:
-        """Convert the pandas result (or raw df) to a compact string for the LLM."""
-        target = pandas_result if isinstance(pandas_result, pd_module.DataFrame) else df
-        if isinstance(target, pd_module.DataFrame):
-            return str(target.to_string(index=False, max_rows=50))
-        return str(target)
-
-    @staticmethod
     def _result_to_str_any(analysis_result: Any, df: Any, use_polars: bool, pd_module: Any) -> str:
         """Convert analysis result to string for the answer LLM.
 
@@ -1587,57 +1179,24 @@ class SQLAnalystPipeline:
                 return str(target.head(50))
             except AttributeError:
                 return str(target)
-        # pandas path
-        if pd_module is not None:
-            try:
-                if isinstance(target, pd_module.DataFrame):
-                    return str(target.to_string(index=False, max_rows=50))
-            except Exception as exc:  # noqa: BLE001 - fall back to str() below
-                logger.debug("DataFrame.to_string failed, using str(): %s", exc)
+        if pd_module is not None and isinstance(target, pd_module.DataFrame):
+            with best_effort("DataFrame.to_string", logger, logging.DEBUG):
+                return str(target.to_string(index=False, max_rows=50))
         return str(target)
 
-    @staticmethod
-    def _try_get_pandas() -> Any | None:
-        """Return the pandas module, or ``None`` if not installed."""
-        try:
-            import pandas as pd
-
-            return pd
-        except ImportError:
-            return None
-
-    def _build_chart_any(
-        self,
-        chart_cfg: Any,
-        analysis_result: Any,
-        df: Any,
-        pd_module: Any | None,
-        use_polars: bool,
+    def _draw_chart(
+        self, chart_cfg: Any, analysis: Any, df: Any, use_polars: bool
     ) -> tuple[dict[str, Any] | None, Any]:
-        """Build a Plotly chart from a pandas or Polars DataFrame.
-
-        For Polars DataFrames, converts to pandas via Arrow before building.
-        When pandas is not available, returns the spec dict with no figure.
-        """
-        if chart_cfg is None or pd_module is None:
+        """Build the chart; Plotly Express needs pandas, so Polars frames are converted."""
+        if chart_cfg is None:
             return None, None
-
-        # Convert Polars result → pandas for Plotly Express
-        def _to_pd(frame: Any) -> Any:
-            try:
-                return frame.to_pandas()
-            except Exception:  # noqa: BLE001
-                return None
-
-        pd_result: Any = None
-        if use_polars and analysis_result is not None:
-            pd_result = _to_pd(analysis_result)
-        elif not use_polars:
-            pd_result = analysis_result
-
-        pd_df: Any = _to_pd(df) if use_polars else df
-
-        return self._build_chart(chart_cfg, pd_result, pd_df, pd_module)
+        try:
+            pd_module = _require_pandas()
+        except ImportError:
+            return None, None
+        if use_polars:
+            analysis, df = _to_pandas(analysis), _to_pandas(df)
+        return self._build_chart(chart_cfg, analysis, df, pd_module)
 
     @staticmethod
     def _resolve_connection_string(
@@ -1653,38 +1212,6 @@ class SQLAnalystPipeline:
                 "Either 'connection_string', 'engine', or 'database' must be provided."
             )
         return _build_connection_string(host, port, database, username, password, driver)
-
-    def _record_span(self, operation: str, latency_ms: float, usage: dict[str, int]) -> None:
-        if self._tracer is not None:
-            self._tracer.record_chat_span(
-                provider="pipeline",
-                model=f"sql_analyst.{operation}",
-                latency_ms=latency_ms,
-                input_tokens=usage.get("prompt_tokens", 0),
-                output_tokens=usage.get("completion_tokens", 0),
-            )
-        if self._metrics is not None:
-            self._metrics.record_request(
-                provider="pipeline",
-                model=f"sql_analyst.{operation}",
-                operation="chat",
-                status="ok",
-                latency_s=latency_ms / 1000,
-                input_tokens=usage.get("prompt_tokens", 0),
-                output_tokens=usage.get("completion_tokens", 0),
-            )
-
-    def _emit_metrics(self, usage: PipelineUsage) -> None:
-        if self._metrics is not None:
-            self._metrics.record_request(
-                provider="pipeline",
-                model="sql_analyst",
-                operation="pipeline",
-                status="ok",
-                latency_s=0.0,
-                input_tokens=usage.total_input_tokens,
-                output_tokens=usage.total_output_tokens,
-            )
 
 
 # ---------------------------------------------------------------------------
@@ -1734,6 +1261,34 @@ class AsyncSQLAnalystPipeline(SQLAnalystPipeline):
         return await self.arun(user_query, **kwargs)
 
 
+def _direct(fn: Callable[..., Any], *args: Any) -> Any:
+    """Sync counterpart of :func:`asyncio.to_thread`."""
+    return fn(*args)
+
+
+def _to_pandas(frame: Any) -> Any | None:
+    """Convert a Polars frame; ``None`` for scalars and when pyarrow is missing."""
+    if not hasattr(frame, "to_pandas"):
+        return None
+    converted = None
+    with best_effort("Converting the Polars result to pandas", logger, logging.DEBUG):
+        converted = frame.to_pandas()
+    return converted
+
+
+def _analysis_message(user_query: str, columns: list[str], df: Any, use_polars: bool) -> str:
+    """The request for analysis code, with a five-row sample of the data."""
+    sample = str(df.head(5)) if use_polars else df.head(5).to_string(index=False)
+    library = "polars (`pl`)" if use_polars else "pandas (`pd`)"
+    return (
+        f"DataFrame columns: {columns}\n"
+        f"First rows sample:\n{sample}\n\n"
+        f"User question: {user_query}\n\n"
+        f"Write {library} code to answer the question. "
+        "Assign the final result to a variable named `result`."
+    )
+
+
 def _engine_dialect(engine: Any) -> str | None:
     """sqlglot dialect name for a SQLAlchemy engine (``None`` when unknown)."""
     from ractogateway.pipelines.sql_analyst._ast_guard import to_sqlglot_dialect
@@ -1761,7 +1316,7 @@ def _enter_read_only(conn: Any, enabled: bool, timeout_s: float | None = None) -
 
     name = getattr(getattr(conn, "dialect", None), "name", "") or ""
     ms = int(timeout_s * 1000) if timeout_s else 0
-    try:
+    with best_effort(f"Read-only mode / timeout on {name}", logger, logging.DEBUG):
         if name == "postgresql":
             if enabled:
                 conn.exec_driver_sql("SET TRANSACTION READ ONLY")
@@ -1779,8 +1334,6 @@ def _enter_read_only(conn: Any, enabled: bool, timeout_s: float | None = None) -
                 undo.append(lambda: conn.exec_driver_sql("PRAGMA query_only = OFF"))
             if ms:
                 _sqlite_deadline(conn, timeout_s or 0.0, undo)
-    except Exception:  # best-effort: logged with traceback, never fatal
-        logger.debug("Could not apply read-only mode / timeout on %s", name, exc_info=True)
     return _restore
 
 
